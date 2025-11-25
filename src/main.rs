@@ -5,6 +5,7 @@ use pointer_mk14::model::ConstraintType;
 use pointer_mk14::model::Model;
 use pointer_mk14::rigid_transform::RigidTransform;
 use pointer_mk14::translation::Translation;
+mod constraint;
 
 mod dual;
 mod gradient_solver;
@@ -31,10 +32,9 @@ mod translation;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Start with an empty model
-    let model = Model::new();
-    model
-        .start_server(2012)
+    
+    // Start the server
+    crate::server::start_server(2014)
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 

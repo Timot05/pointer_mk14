@@ -1,3 +1,4 @@
+pub mod constraint;
 pub mod dual;
 pub mod gradient_solver;
 pub mod loads;

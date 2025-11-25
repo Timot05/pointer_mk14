@@ -658,7 +658,8 @@ impl Model {
         self,
         port: u16,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        server::start_server(self.into_shared(), port).await
+        // server::start_server(port).await
+        Ok(())
     }
 }
 
