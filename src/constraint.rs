@@ -73,7 +73,7 @@ pub fn build_five_bar_linkage() -> Model {
     let constraint2_idx = model.constraints.len();
     model.constraints.push(Constraint {
         reference: 0, // origin
-        position: Operation::Rotation(Rotation { x: true, y: true, z: false, mag: 1.5 }),
+        position: Operation::Rotation(Rotation { x: false, y: false, z: false, mag: 0.0 }),
     });
     model.positions.push(Position {
         transform: RigidTransform::identity(),
@@ -86,9 +86,19 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 1, // first_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
     });
+    let constraint44_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        reference: 1, // origin
+        position: Operation::Rotation(Rotation { x: false, y: true, z: false, mag: 0.0 }),
+    });
+    let constraint444_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        reference: 1, // origin
+        position: Operation::Rotation(Rotation { x: true, y: false, z: true, mag: std::f64::consts::PI / 2.0 }),
+    });
     model.positions.push(Position {
         transform: RigidTransform::identity(),
-        constraints: vec![constraint3_idx],
+        constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx],
     });
 
     // Index 3: third_link
@@ -258,7 +268,8 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             // Compute relative rotation between t1 and t2
             // rel_rotation = t2.rotation * t1.rotation.conjugate()
             // This gives the rotation needed to go from t1 to t2
-            let rel_rotation = t2.rotation.multiply(t1.rotation.conjugate());
+            // let rel_rotation = t2.rotation.multiply(t1.rotation.conjugate());
+            let rel_rotation = t1.rotation.conjugate().multiply(t2.rotation);
             let rot_delta = rel_rotation.log();
             
             // Extract rotation components: [rx, ry, rz]
@@ -418,6 +429,8 @@ pub fn solve_model(
     let lambda_down = 0.5;
     let lambda_up = 2.0;
     let max_retries = 6;
+    let mut consecutive_failures = 0;
+    const MAX_CONSECUTIVE_FAILURES: usize = 20; // Stop after 20 consecutive failures
     
     let residual_fn = make_residual_fn(model);
     
@@ -507,10 +520,23 @@ pub fn solve_model(
         }
         
         if !step_taken {
-            eprintln!("No step taken at iteration {}, stopping", iteration);
-            break;
-        } else if iteration < 5 || iteration % 10 == 0 {
-            eprintln!("Iteration {}: residual norm = {}", iteration, residual_norm);
+            consecutive_failures += 1;
+            eprintln!("No step taken at iteration {}, residual norm = {} (consecutive failures: {})", 
+                iteration, residual_norm, consecutive_failures);
+            // Increase lambda and continue, but stop if we've had too many consecutive failures
+            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
+                eprintln!("Stopping after {} consecutive failures without progress", consecutive_failures);
+                break;
+            }
+            // Increase lambda and continue
+            lambda *= lambda_up * 2.0;
+            eprintln!("Increasing lambda to {} and continuing", lambda);
+            continue;
+        } else {
+            consecutive_failures = 0; // Reset counter on successful step
+            if iteration < 5 || iteration % 10 == 0 {
+                eprintln!("Iteration {}: residual norm = {}", iteration, residual_norm);
+            }
         }
     }
     
@@ -545,18 +571,22 @@ fn test_solve_five_bar_linkage() {
     
     // first_link: 0.1 unit along X from origin
     initial_x[0] = 0.1; // tx
+    initial_x[5] = 0.1; // ty
     
     // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
     initial_x[6] = 0.1; // tx
     initial_x[7] = 0.1; // ty
+    initial_x[8] = 0.1; // z rotation is zero
     
     // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
     initial_x[12] = 0.0; // tx
     initial_x[13] = 0.1; // ty
+    initial_x[14] = 0.1; // z rotation is zero
     
     // fourth_link: try to close the loop
     initial_x[18] = 0.05; // tx
     initial_x[19] = 0.05; // ty
+    initial_x[20] = 0.05; // z rotation is zero
     
     // Solve the system
     let (solved_x, final_residual) = solve_model(
@@ -620,6 +650,41 @@ fn test_simple_example_jacobian() {
     initial_x[0] = 5.0;
     initial_x[1] = 5.0;
     initial_x[5] = 0.00001;
+    
+    let residual_fn = make_residual_fn(&model);
+    let inputs: Vec<Dual> = initial_x.iter().map(|&v| Dual::constant(v)).collect();
+    let jacobian = dual::jacobian(&residual_fn, &inputs);
+    
+    println!("\nJacobian:");
+    for row in &jacobian {
+        println!("{:?}", row);
+    }
+}
+
+#[test]
+fn test_five_bar_linkage_jacobian() {
+    use crate::dual;
+    
+    let model = build_five_bar_linkage();
+    let mut initial_x = vec![0.0; 24];
+    initial_x[0] = 0.1; // tx
+    initial_x[5] = 0.99; // ty
+    initial_x[5] = 0.3; // ty
+    
+    // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
+    initial_x[6] = 0.1; // tx
+    initial_x[7] = 0.1; // ty
+    initial_x[8] = 0.1; // z rotation is zero
+    initial_x[9] = 0.9; // z rotation is zero
+
+    
+    // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
+    initial_x[12] = 0.0; // tx
+    initial_x[13] = 0.1; // ty
+    initial_x[14] = 0.2; // z rotation is zero
+    // fourth_link: try to close the loop
+    initial_x[18] = 0.05; // tx
+    initial_x[19] = 0.05; // ty
     
     let residual_fn = make_residual_fn(&model);
     let inputs: Vec<Dual> = initial_x.iter().map(|&v| Dual::constant(v)).collect();
@@ -741,15 +806,19 @@ pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
     
     // first_link: 0.1 unit along X from origin
     initial_x[0] = 0.1; // tx
+    initial_x[4] = 0.99; // ty
+    initial_x[5] = 0.3; // ty
     
     // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
     initial_x[6] = 0.1; // tx
     initial_x[7] = 0.1; // ty
+    initial_x[8] = 0.1; // z rotation is zero
+    initial_x[9] = 0.9; // z rotation is zero
     
     // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
     initial_x[12] = 0.0; // tx
     initial_x[13] = 0.1; // ty
-    
+    initial_x[14] = 0.2; // z rotation is zero
     // fourth_link: try to close the loop
     initial_x[18] = 0.05; // tx
     initial_x[19] = 0.05; // ty
