@@ -144,7 +144,7 @@ pub fn simple_example() -> Model {
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
+        position: Operation::Translation(Translation { x: true, y: false, z: false, mag: 0.1 }),
     });
     // let constraint2_idx = model.constraints.len();
     // model.constraints.push(Constraint {
@@ -157,49 +157,6 @@ pub fn simple_example() -> Model {
     });
 
     model
-}
-
-/// Compute error and return gradient with respect to t2's 6 DOF
-/// Returns [d(error)/d(tx), d(error)/d(ty), d(error)/d(tz), d(error)/d(rx), d(error)/d(ry), d(error)/d(rz)]
-fn error(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation) -> [f64; 6] {
-    // Get t2's current values in log space
-    let t2_log = t2.log();
-    let t2_values = [
-        t2_log[0].value(),
-        t2_log[1].value(),
-        t2_log[2].value(),
-        t2_log[3].value(),
-        t2_log[4].value(),
-        t2_log[5].value(),
-    ];
-    
-    // Compute gradient for each DOF using automatic differentiation
-    let mut gradient = [0.0; 6];
-    
-    for i in 0..6 {
-        // Create a version of t2's log where DOF i is a Dual variable
-        let mut t2_log_dual = [
-            Dual::constant(t2_values[0]),
-            Dual::constant(t2_values[1]),
-            Dual::constant(t2_values[2]),
-            Dual::constant(t2_values[3]),
-            Dual::constant(t2_values[4]),
-            Dual::constant(t2_values[5]),
-        ];
-        // Make DOF i a variable with derivative = 1.0
-        t2_log_dual[i] = Dual::new(t2_values[i], 1.0);
-        
-        // Reconstruct t2 from the dual log representation
-        let t2_dual = RigidTransform::from_tangent(&t2_log_dual);
-        
-        // Compute scalar error with t2_dual
-        let error_scalar = error_scalar(t1, &t2_dual, constraint);
-        
-        // Extract the derivative: this is d(error)/d(DOF_i)
-        gradient[i] = error_scalar.derivative();
-    }
-    
-    gradient
 }
 
 /// Compute scalar error value (used internally by error function)
@@ -243,7 +200,8 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             // Handle near-zero distance to avoid division by zero in sqrt derivative
             // If dist_sq is exactly zero (all constrained components are zero), return zero
             // Otherwise, use epsilon for numerical stability
-            let distance = if dist_sq_val < 1e-10 {
+            // Use a much smaller epsilon to avoid creating an artificial residual floor
+            let distance = if dist_sq_val < 1e-20 {
                 // Check if dist_sq is exactly zero (or very close) by checking if all components are zero
                 let has_constrained_components = (!trans.x && dx.value().abs() > 1e-12)
                     || (!trans.y && dy.value().abs() > 1e-12)
@@ -253,8 +211,9 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
                     // All constrained components are zero, distance is exactly zero
                     Dual::constant(0.0)
                 } else {
-                    // Near zero but not exactly zero, use epsilon for derivative stability
-                    let epsilon = Dual::constant(1e-10);
+                    // Near zero but not exactly zero, use a very small epsilon for derivative stability
+                    // Use 1e-20 so sqrt(epsilon) = 1e-10, which is much smaller than typical residuals
+                    let epsilon = Dual::constant(1e-20);
                     (dist_sq + epsilon).sqrt()
                 }
             } else {
@@ -301,7 +260,8 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             
             // Handle near-zero rotation to avoid division by zero in sqrt derivative
             // If rot_sq is exactly zero (all constrained components are zero), return zero
-            let rotation_mag = if rot_sq_val < 1e-10 {
+            // Use a much smaller epsilon to avoid creating an artificial residual floor
+            let rotation_mag = if rot_sq_val < 1e-20 {
                 // Check if rot_sq is exactly zero by checking if all constrained components are zero
                 let has_constrained_components = (!rot.x && rx.value().abs() > 1e-12)
                     || (!rot.y && ry.value().abs() > 1e-12)
@@ -311,8 +271,9 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
                     // All constrained components are zero, rotation magnitude is exactly zero
                     Dual::constant(0.0)
                 } else {
-                    // Near zero but not exactly zero, use epsilon for derivative stability
-                    let epsilon = Dual::constant(1e-10);
+                    // Near zero but not exactly zero, use a very small epsilon for derivative stability
+                    // Use 1e-20 so sqrt(epsilon) = 1e-10, which is much smaller than typical residuals
+                    let epsilon = Dual::constant(1e-20);
                     (rot_sq + epsilon).sqrt()
                 }
             } else {
@@ -796,32 +757,102 @@ pub struct SerializedPosition {
     pub transform: SerializedTransform,
 }
 
+// /// Solve the five-bar linkage and return the serialized positions
+// pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
+//     // Build the five-bar linkage model
+//     let model = build_five_bar_linkage();
+    
+//     // Initial guess: place links to match constraints (0.1 distance)
+//     let mut initial_x = vec![0.0; 24]; // 4 positions * 6 DOF
+    
+//     // first_link: 0.1 unit along X from origin
+//     initial_x[0] = 0.1; // tx
+//     initial_x[4] = 0.99; // ty
+//     initial_x[5] = 0.3; // ty
+    
+//     // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
+//     initial_x[6] = 0.1; // tx
+//     initial_x[7] = 0.1; // ty
+//     initial_x[8] = 0.1; // z rotation is zero
+//     initial_x[9] = 0.9; // z rotation is zero
+    
+//     // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
+//     initial_x[12] = 0.0; // tx
+//     initial_x[13] = 0.1; // ty
+//     initial_x[14] = 0.2; // z rotation is zero
+//     // fourth_link: try to close the loop
+//     initial_x[18] = 0.05; // tx
+//     initial_x[19] = 0.05; // ty
+    
+//     // Solve the system
+//     let (solved_x, _final_residual) = solve_model(
+//         &model,
+//         &initial_x,
+//         200,
+//         1e-6,
+//     ).map_err(|e| format!("Solver failed: {}", e))?;
+    
+//     // Build transforms from solved values
+//     let mut transforms: Vec<RigidTransform> = Vec::new();
+//     transforms.push(RigidTransform::identity()); // origin
+    
+//     let num_variable_positions = model.positions.len() - 1;
+//     for i in 0..num_variable_positions {
+//         let offset = i * 6;
+//         transforms.push(transform_from_slice(&solved_x, offset));
+//     }
+    
+//     // Convert to serializable format
+//     let mut serialized_positions = Vec::new();
+    
+//     for (idx, transform) in transforms.iter().enumerate() {
+//         // Get translation from transform
+//         let trans = transform.translation;
+//         let pos = [
+//             trans.x.value(),
+//             trans.y.value(),
+//             trans.z.value(),
+//         ];
+        
+//         // Get quaternion representation [w, x, y, z]
+//         let quat = transform.rotation;
+//         let quat_array = [
+//             quat.w.value(),
+//             quat.x.value(),
+//             quat.y.value(),
+//             quat.z.value(),
+//         ];
+        
+//         // Generate tag: "origin" for index 0, "_pos_0", "_pos_1", etc. for others
+//         let tag = if idx == 0 {
+//             "origin".to_string()
+//         } else {
+//             format!("_pos_{}", idx - 1)
+//         };
+        
+//         serialized_positions.push(SerializedPosition {
+//             tag,
+//             transform: SerializedTransform {
+//                 pos,
+//                 quat: quat_array,
+//             },
+//         });
+//     }
+    
+//     Ok(serialized_positions)
+// }
+
 /// Solve the five-bar linkage and return the serialized positions
 pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
     // Build the five-bar linkage model
-    let model = build_five_bar_linkage();
+    let model = simple_example();
     
     // Initial guess: place links to match constraints (0.1 distance)
-    let mut initial_x = vec![0.0; 24]; // 4 positions * 6 DOF
+    let mut initial_x = vec![0.0; 6]; // 1 position * 6 DOF
     
-    // first_link: 0.1 unit along X from origin
-    initial_x[0] = 0.1; // tx
-    initial_x[4] = 0.99; // ty
-    initial_x[5] = 0.3; // ty
-    
-    // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
-    initial_x[6] = 0.1; // tx
-    initial_x[7] = 0.1; // ty
-    initial_x[8] = 0.1; // z rotation is zero
-    initial_x[9] = 0.9; // z rotation is zero
-    
-    // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
-    initial_x[12] = 0.0; // tx
-    initial_x[13] = 0.1; // ty
-    initial_x[14] = 0.2; // z rotation is zero
-    // fourth_link: try to close the loop
-    initial_x[18] = 0.05; // tx
-    initial_x[19] = 0.05; // ty
+    initial_x[0] = 0.3; // tx
+    initial_x[1] = 0.0; // ty
+    initial_x[2] = 0.3; // ty
     
     // Solve the system
     let (solved_x, _final_residual) = solve_model(
