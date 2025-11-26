@@ -28,13 +28,15 @@ type ConstraintID = usize;
 type PositionID = usize;
 
 pub struct Constraint {
-    reference: PositionID, // Index of the reference position
-    position: Operation,
+    pub tag: Option<String>,
+    pub reference: PositionID, // Index of the reference position
+    pub position: Operation,
 }
 
 pub struct Position {
-    transform: RigidTransform, // want to figure out the value of those positions for the error to be minimized.
-    constraints: Vec<ConstraintID>,
+    pub tag: Option<String>,
+    pub transform: RigidTransform, // want to figure out the value of those positions for the error to be minimized.
+    pub constraints: Vec<ConstraintID>,
 }
 
 type PositionStore = Vec<Position>;
@@ -56,10 +58,10 @@ pub struct PointerConfig {
     pub translation: [f64; 3],
 }
 
-struct Model {
-    positions: PositionStore,
-    constraints: ConstraintStore,
-    pointer_target: Option<PointerTarget>,
+pub struct Model {
+    pub positions: PositionStore,
+    pub constraints: ConstraintStore,
+    pub pointer_target: Option<PointerTarget>,
 }
 
 impl Model {
@@ -70,6 +72,51 @@ impl Model {
             pointer_target: None,
         }
     }
+
+    /// Solve the model using the current transforms as the initial guess
+    /// Updates the model's positions with the solved transforms
+    pub fn solve(&mut self) -> Result<f64, String> {
+        // Extract current transforms from positions (skip position 0 which is the origin)
+        let num_variable_positions = self.positions.len().saturating_sub(1);
+        if num_variable_positions == 0 {
+            return Ok(0.0); // No variable positions to solve
+        }
+        
+        // Convert current transforms to initial guess in log space
+        let mut initial_x = Vec::with_capacity(num_variable_positions * 6);
+        for i in 1..self.positions.len() {
+            let transform = self.positions[i].transform;
+            let log_space = transform.log();
+            // Extract f64 values from Dual numbers
+            initial_x.push(log_space[0].value()); // tx
+            initial_x.push(log_space[1].value()); // ty
+            initial_x.push(log_space[2].value()); // tz
+            initial_x.push(log_space[3].value()); // rx
+            initial_x.push(log_space[4].value()); // ry
+            initial_x.push(log_space[5].value()); // rz
+        }
+        
+        // Solve the model
+        let (solved_x, final_residual) = solve_model(
+            self,
+            &initial_x,
+            200,
+            1e-6,
+        )?;
+        
+        // Convert solved_x back to transforms
+        let solved_transforms = transforms_from_solution(self, &solved_x);
+        
+        // Update positions with solved transforms (skip position 0 which is the origin)
+        for (i, transform) in solved_transforms.into_iter().skip(1).enumerate() {
+            let pos_idx = i + 1;
+            if pos_idx < self.positions.len() {
+                self.positions[pos_idx].transform = transform;
+            }
+        }
+        
+        Ok(final_residual)
+    }
 }
 
 pub fn build_five_bar_linkage() -> Model {
@@ -77,6 +124,7 @@ pub fn build_five_bar_linkage() -> Model {
     
     // Index 0: origin
     model.positions.push(Position {
+        tag: Some("Origin".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![],
     });
@@ -84,15 +132,18 @@ pub fn build_five_bar_linkage() -> Model {
     // Index 1: first_link
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 0, // origin
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
     });
     let constraint2_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 0, // origin
         position: Operation::Rotation(Rotation { x: false, y: false, z: false, mag: 0.0 }),
     });
     model.positions.push(Position {
+        tag: Some("First Link".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![constraint1_idx, constraint2_idx],
     });
@@ -100,20 +151,24 @@ pub fn build_five_bar_linkage() -> Model {
     // Index 2: second_link
     let constraint3_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 1, // first_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
     });
     let constraint44_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 1, // origin
         position: Operation::Rotation(Rotation { x: false, y: true, z: false, mag: 0.0 }),
     });
     let constraint444_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 1, // origin
         position: Operation::Rotation(Rotation { x: true, y: false, z: true, mag: std::f64::consts::PI / 2.0 }),
     });
     model.positions.push(Position {
+        tag: Some("Second Link".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx],
     });
@@ -121,10 +176,12 @@ pub fn build_five_bar_linkage() -> Model {
     // Index 3: third_link
     let constraint4_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 2, // second_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
     });
     model.positions.push(Position {
+        tag: Some("Third Link".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![constraint4_idx],
     });
@@ -132,15 +189,18 @@ pub fn build_five_bar_linkage() -> Model {
     // Index 4: fourth_link
     let constraint5_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 3, // third_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
     });
     let constraint6_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 0, // origin
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
     });
     model.positions.push(Position {
+        tag: Some("Fourth Link".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![constraint5_idx, constraint6_idx],
     });
@@ -180,6 +240,7 @@ pub fn simple_example() -> Model {
     
     // Index 0: origin
     model.positions.push(Position {
+        tag: Some("Origin".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![],
     });
@@ -187,6 +248,7 @@ pub fn simple_example() -> Model {
     // Index 1: first_link
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
+        tag: None,
         reference: 0, // origin
         position: Operation::Translation(Translation { x: true, y: false, z: false, mag: 0.1 }),
     });
@@ -196,6 +258,7 @@ pub fn simple_example() -> Model {
     //     position: Operation::Rotation(Rotation { x: true, y: true, z: false, mag: 0.1 }),
     // });
     model.positions.push(Position {
+        tag: Some("First Link".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![constraint1_idx],
     });
@@ -906,6 +969,15 @@ pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
         .collect();
 
     Ok(serialized_positions)
+}
+
+pub fn five_bar_position_tags() -> Vec<Option<String>> {
+    let model = build_five_bar_linkage();
+    model
+        .positions
+        .iter()
+        .map(|p| p.tag.as_ref().cloned())
+        .collect()
 }
 
 // /// Solve the five-bar linkage and return the serialized positions

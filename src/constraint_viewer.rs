@@ -4,17 +4,15 @@ use bevy::math::primitives::{Cuboid, Sphere};
 use bevy::prelude::*;
 use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
+use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 use bevy_picking::prelude::{Click, Drag, MeshPickingPlugin, Out, Over, Pickable, Pointer};
-use pointer_mk14::constraint::{solve_five_bar, PointerConfig};
+use pointer_mk14::constraint::{five_bar_position_tags, solve_five_bar, PointerConfig, Model, build_five_bar_linkage};
 use pointer_mk14::rigid_transform::RigidTransform;
 
 const POINTER_AXIS_SCALE: f32 = 1.25;
 
 fn main() {
-    let initial_transforms = solve_five_bar(None).expect("failed to solve five bar linkage");
-    let points = point_data_from_transforms(&initial_transforms);
-    let scene_state = ConstraintSceneState::new(points);
-
+    let scene_state = ConstraintSceneState::new();
     App::new()
         .insert_resource(scene_state)
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
@@ -29,6 +27,7 @@ fn main() {
                 ..default()
             }),
             MeshPickingPlugin,
+            EguiPlugin::default(),
         ))
         .add_systems(Startup, setup_scene)
         .add_systems(
@@ -43,94 +42,41 @@ fn main() {
                 draw_position_axes.after(update_hover_highlights),
             ),
         )
+        .add_systems(EguiPrimaryContextPass, draw_ui)
         .run();
 }
 
 #[derive(Resource)]
 struct ConstraintSceneState {
-    points: Vec<PointData>,
-    pointer: Option<PointerState>,
-    centroid: Vec3,
-    axis_length: f32,
+    model: Model,
     camera_offset: Vec3,
-}
-
-#[derive(Clone)]
-struct PointData {
-    position: Vec3,
-    is_origin: bool,
-    hovered_point: bool,
-    axis_hover: [bool; 3],
-}
-
-struct PointerState {
-    target_position: usize,
-    translation: Vec3,
-    hovered_center: bool,
-    axis_hover: [bool; 3],
+    selected_position: Option<usize>,
+    selected_constraint: Option<usize>,
+    centroid: Vec3,
 }
 
 impl ConstraintSceneState {
-    fn new(points: Vec<PointData>) -> Self {
-        let mut centroid = Vec3::ZERO;
-        for point in &points {
-            centroid += point.position;
-        }
-        centroid /= points.len().max(1) as f32;
-
-        let mut max_distance: f32 = 0.1;
-        for point in &points {
-            max_distance = max_distance.max(point.position.distance(centroid));
-        }
-
-        let axis_length = (max_distance * 0.35).max(0.05);
-        let camera_offset = Vec3::new(
-            max_distance * 2.0 + axis_length,
-            max_distance * 1.5 + axis_length,
-            max_distance * 2.25 + axis_length,
-        );
-
+    fn new() -> Self {
+        let model = build_five_bar_linkage();
         Self {
-            points,
-            pointer: None,
-            centroid,
-            axis_length,
-            camera_offset,
+            model,
+            camera_offset: Vec3::new(0.0, 0.0, 5.0),
+            selected_position: None,
+            selected_constraint: None,
+            centroid: Vec3::ZERO,
         }
     }
 
-    fn pointer_config(&self) -> Option<PointerConfig> {
-        self.pointer.as_ref().map(|pointer| PointerConfig {
-            target_position: pointer.target_position,
-            translation: [
-                pointer.translation.x as f64,
-                pointer.translation.y as f64,
-                pointer.translation.z as f64,
-            ],
-        })
+    fn define_selected_position(&mut self, index: usize) {
+        self.selected_position = Some(index);
+    }
+
+    fn define_selected_constraint(&mut self, index: usize) {
+        self.selected_constraint = Some(index);
     }
 
     fn resolve(&mut self) {
-        let pointer_cfg = self.pointer_config();
-        match solve_five_bar(pointer_cfg) {
-            Ok(transforms) => self.apply_solution(&transforms),
-            Err(err) => eprintln!("Failed to resolve system: {err}"),
-        }
-    }
-
-    fn apply_solution(&mut self, transforms: &[RigidTransform]) {
-        for (point, transform) in self.points.iter_mut().zip(transforms.iter()) {
-            point.position = translation_vec3(transform);
-        }
-    }
-
-    fn set_pointer_target(&mut self, index: usize) {
-        if index >= self.points.len() {
-            return;
-        }
-        let translation = self.points[index].position;
-        self.pointer = Some(PointerState::new(index, translation));
-        println!("Pointer target set to position {index}");
+        self.model.solve();
     }
 }
 
@@ -225,14 +171,6 @@ impl AxisKind {
     }
 }
 
-fn point_data_from_transforms(transforms: &[RigidTransform]) -> Vec<PointData> {
-    transforms
-        .iter()
-        .enumerate()
-        .map(|(idx, transform)| PointData::new(translation_vec3(transform), idx == 0))
-        .collect()
-}
-
 fn translation_vec3(transform: &RigidTransform) -> Vec3 {
     let trans = &transform.translation;
     Vec3::new(
@@ -257,6 +195,7 @@ fn setup_scene(
     commands.spawn((
         Camera3d::default(),
         Transform::from_translation(focus + camera_offset).looking_at(focus, Vec3::Y),
+        PrimaryEguiContext,
         OrbitCamera {
             focus,
             radius,
@@ -280,21 +219,13 @@ fn setup_scene(
         affects_lightmapped_meshes: true,
     });
 
-    let axis_length = state.axis_length;
+    let axis_length = state.centroid.length().max(0.1);
     let axis_thickness = (axis_length * 0.18).max(0.005);
 
-    for (index, point) in state.points.iter().enumerate() {
-        let radius = if point.is_origin {
-            (axis_length * 0.6).max(0.01)
-        } else {
-            (axis_length * 0.4).max(0.01)
-        };
+    for (index, point) in state.model.positions.iter().enumerate() {
+        let radius = (axis_length * 0.4).max(0.01);
         let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
-        let base_color = if point.is_origin {
-            Color::srgb(1.0, 0.9, 0.4).with_alpha(0.3)
-        } else {
-            Color::srgb(0.5, 0.8, 1.0).with_alpha(0.18)
-        };
+        let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.18);
         let material = materials.add(StandardMaterial {
             base_color,
             unlit: true,
@@ -305,7 +236,7 @@ fn setup_scene(
         commands.spawn((
             Mesh3d(mesh),
             MeshMaterial3d(material),
-            Transform::from_translation(point.position),
+            Transform::from_translation(translation_vec3(&point.transform)),
             NotShadowCaster,
             NotShadowReceiver,
             PointVisualizer { index },
@@ -317,7 +248,7 @@ fn setup_scene(
                 axis.cuboid_size(axis_length, axis_thickness),
             )));
             let material_handle = materials.add(StandardMaterial {
-                base_color: axis_material_color(axis, point.is_origin).with_alpha(0.35),
+                base_color: axis_material_color(axis, false).with_alpha(0.35),
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
                 ..default()
@@ -326,7 +257,7 @@ fn setup_scene(
             commands.spawn((
                 Mesh3d(mesh_handle),
                 MeshMaterial3d(material_handle),
-                Transform::from_translation(point.position + offset),
+                Transform::from_translation(translation_vec3(&point.transform) + offset),
                 NotShadowCaster,
                 NotShadowReceiver,
                 PointAxis {
@@ -428,7 +359,7 @@ fn handle_selection_clicks(
     let mut updated = false;
     for event in click_events.read() {
         if let Ok(marker) = point_visuals.get(event.entity) {
-            state.set_pointer_target(marker.index);
+            state.define_selected_position(marker.index);
             updated = true;
         }
     }
@@ -654,7 +585,10 @@ fn sync_pointer_gizmo(
 }
 
 fn draw_position_axes(mut gizmos: Gizmos, state: Res<ConstraintSceneState>) {
-    for point in &state.points {
+    for (idx, point) in state.points.iter().enumerate() {
+        if !state.visible_positions[idx] {
+            continue;
+        }
         let origin = point.position;
         let axis = state.axis_length;
         let axis_hovered = point.axis_hover;
@@ -752,6 +686,60 @@ fn draw_position_axes(mut gizmos: Gizmos, state: Res<ConstraintSceneState>) {
         };
         gizmos.sphere(pointer.translation, axis_length * 0.2, color);
     }
+}
+
+fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) {
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    egui::SidePanel::left("constraint-panel")
+        .default_width(260.0)
+        .show(ctx, |ui| {
+            ui.heading("Positions");
+            ui.add_space(8.0);
+            let mut delete_position = None;
+            for idx in 0..state.points.len() {
+                let name = state
+                    .position_names
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Position {idx}"));
+                ui.horizontal(|ui| {
+                    let selected = state.selected_position == Some(idx);
+                    if ui
+                        .selectable_label(selected, format!("{name} ({idx})"))
+                        .clicked()
+                    {
+                        state.selected_position = Some(idx);
+                    }
+                    if ui.button("✕").clicked() {
+                        delete_position = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = delete_position {
+                state.delete_position(idx);
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.heading("Constraints");
+            ui.add_space(8.0);
+            let mut delete_constraint = None;
+            for (idx, constraint) in state.constraints.iter().enumerate() {
+                if !constraint.active {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.label(&constraint.description);
+                    if ui.button("✕").clicked() {
+                        delete_constraint = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = delete_constraint {
+                state.delete_constraint(idx);
+            }
+        });
 }
 
 fn axis_material_color(axis: AxisKind, is_origin: bool) -> Color {

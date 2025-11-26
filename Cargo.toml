@@ -33,3 +33,11 @@ path = "src/main.rs"
 [[bin]]
 name = "constraint_viewer"
 path = "src/constraint_viewer.rs"
+
+[[bin]]
+name = "test"
+path = "src/test.rs"
+
+[[bin]]
+name = "viewer"
+path = "src/viewer.rs"

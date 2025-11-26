@@ -160,7 +160,7 @@ impl ModelWorkspace {
 
     fn from_model(mut model: Model) -> Self {
         let origin = model.origin();
-        let viewer_pos_id = model.compose(Vec::new(), &origin);
+        let viewer_pos_id = model.compose("identity".to_string(), &origin);
         let position_chain = vec![viewer_pos_id.clone()];
         Self {
             model,
@@ -195,7 +195,7 @@ impl ModelWorkspace {
     fn ensure_viewer_pos(&mut self) {
         if !self.model.positions.contains_key(&self.viewer_pos_id) {
             let origin = self.model.origin();
-            self.viewer_pos_id = self.model.compose(Vec::new(), &origin);
+            self.viewer_pos_id = self.model.compose("identity".to_string(), &origin);
             self.position_chain.clear();
             self.position_chain.push(self.viewer_pos_id.clone());
             self.operations.clear();
@@ -207,7 +207,7 @@ impl ModelWorkspace {
         self.ensure_viewer_pos();
         let new_pos_id = self
             .model
-            .compose(Vec::new(), &self.viewer_pos_id);
+            .compose("identity".to_string(), &self.viewer_pos_id);
         self.viewer_pos_id = new_pos_id.clone();
         self.position_chain.push(new_pos_id.clone());
         new_pos_id
@@ -216,7 +216,7 @@ impl ModelWorkspace {
     fn append_operation(&mut self, op_id: OperationId) {
         self.ensure_viewer_pos();
         if let Some(pos) = self.model.positions.get_mut(&self.viewer_pos_id) {
-            pos.current.push(op_id);
+            pos.current = Some(op_id);
         }
     }
 
@@ -878,7 +878,7 @@ fn compute_compiled_nodes(model: &Model) -> Vec<CompiledNode> {
     }
 
     println!("Building compiled model");
-    let compiled_model = model.build_compiled_model();
+    let compiled_model = model.build_compiled_model().expect("Failed to build compiled model");
     println!("Compiled model built");
     let mut cache: HashMap<PositionId, RigidTransform> = HashMap::new();
     let mut ordered_ids: Vec<PositionId> = model.positions.keys().cloned().collect();
@@ -1196,7 +1196,7 @@ fn viewer_ui(
                                     .as_deref()
                                     .filter(|id| !id.is_empty())
                                     .unwrap_or("—");
-                                let op_count = pos.current.len();
+                                let op_count = pos.current.is_some() as usize;
                                 format!(
                                     "#{:02} {} | prev {} | ops {}",
                                     index, pos_id, prev, op_count
