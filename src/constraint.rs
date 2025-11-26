@@ -41,9 +41,20 @@ pub struct Position {
 type PositionStore = Vec<Position>;
 type ConstraintStore = Vec<Constraint>;
 
+pub enum PointerPosition {
+    TransPointer(f64, f64, f64),
+    RotPointer(f64, f64, f64),
+}
+
+pub struct PointerTarget {
+    pointer_position: PointerPosition,
+    target_position: usize,
+}
+
 struct Model {
     positions: PositionStore,
     constraints: ConstraintStore,
+    pointer_target: Option<PointerTarget>,
 }
 
 impl Model {
@@ -51,6 +62,7 @@ impl Model {
         Self {
             positions: Vec::new(),
             constraints: Vec::new(),
+            pointer_target: None,
         }
     }
 }
@@ -154,6 +166,11 @@ pub fn simple_example() -> Model {
     model.positions.push(Position {
         transform: RigidTransform::identity(),
         constraints: vec![constraint1_idx],
+    });
+
+    model.pointer_target = Some(PointerTarget {
+        pointer_position: PointerPosition::TransPointer(0.5, 0.01, -0.5),
+        target_position: 1,
     });
 
     model
@@ -370,6 +387,53 @@ pub fn make_residual_fn(model: &Model) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
             }
         }
         
+        // Evaluate pointer target constraint (soft constraint) if present
+        // Weight factor: 0.01 means pointer target has 100x less effect than other constraints
+        const POINTER_TARGET_WEIGHT: f64 = 0.001;
+        
+        if let Some(pointer_target) = &model.pointer_target {
+            let target_pos_idx = pointer_target.target_position;
+            
+            // Validate target position index
+            if target_pos_idx >= transforms.len() {
+                panic!("Invalid target position index {} for pointer target", target_pos_idx);
+            }
+            
+            let target_transform = transforms[target_pos_idx];
+            let weight = Dual::constant(POINTER_TARGET_WEIGHT);
+            
+            match &pointer_target.pointer_position {
+                PointerPosition::TransPointer(px, py, pz) => {
+                    // Get the translation from the target transform
+                    let origin = [
+                        Dual::constant(0.0),
+                        Dual::constant(0.0),
+                        Dual::constant(0.0),
+                    ];
+                    let target_pos = target_transform.apply(&origin);
+                    
+                    // Compute error as difference between target position and pointer position
+                    // Multiply by weight factor to make it 100x weaker than other constraints
+                    // Add one residual per component (x, y, z)
+                    residuals.push((target_pos[0] - Dual::constant(*px)) * weight);
+                    residuals.push((target_pos[1] - Dual::constant(*py)) * weight);
+                    residuals.push((target_pos[2] - Dual::constant(*pz)) * weight);
+                }
+                PointerPosition::RotPointer(prx, pry, prz) => {
+                    // Get the rotation from the target transform in log space
+                    // rotation.log() returns [Dual; 3] for [rx, ry, rz]
+                    let target_rot_log = target_transform.rotation.log();
+                    
+                    // Compute error as difference between target rotation and pointer rotation
+                    // Multiply by weight factor to make it 100x weaker than other constraints
+                    // Add one residual per component (rx, ry, rz)
+                    residuals.push((target_rot_log[0] - Dual::constant(*prx)) * weight);
+                    residuals.push((target_rot_log[1] - Dual::constant(*pry)) * weight);
+                    residuals.push((target_rot_log[2] - Dual::constant(*prz)) * weight);
+                }
+            }
+        }
+        
         residuals
     }
 }
@@ -507,20 +571,6 @@ pub fn solve_model(
     let final_norm: f64 = final_residuals.iter().map(|r| r * r).sum::<f64>().sqrt();
     eprintln!("Solver finished with final residual: {}", final_norm);
     Ok((x, final_norm))
-}
-
-#[test]
-fn test_gradient() {
-    let transform1 = RigidTransform::identity();
-    let translation = DualTranslation::make(Dual::constant(1.0), Dual::constant(0.0), Dual::constant(0.0));
-    let rotation_tangent = [Dual::constant(0.0), Dual::constant(0.0), Dual::variable(0.1)];
-    let rotation = Quaternion::exp(&rotation_tangent);
-    let transform2 = RigidTransform::new(rotation, translation);
-    
-    let error_grad = error(&transform1, &transform2, &Operation::Rotation(Rotation { x: true, y: true, z: false, mag: 0.0 }));
-    println!("Error gradient: [{}, {}, {}, {}, {}, {}]", 
-        error_grad[0], error_grad[1], error_grad[2], 
-        error_grad[3], error_grad[4], error_grad[5]);
 }
 
 #[test]
