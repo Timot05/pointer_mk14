@@ -4622,6 +4622,7 @@ dependencies = [
  "axum",
  "bevy",
  "bevy_egui",
+ "bevy_picking",
  "crossbeam-channel",
  "crossterm",
  "glam 0.25.0",

@@ -3,7 +3,6 @@ use crate::quaternion::Quaternion;
 use crate::rigid_transform::RigidTransform;
 use crate::translation::Translation as DualTranslation;
 use serde::{Deserialize, Serialize};
-use std::fs;
 
 pub struct Translation {
     pub x: bool, // true means it's no free
@@ -49,6 +48,12 @@ pub enum PointerPosition {
 pub struct PointerTarget {
     pointer_position: PointerPosition,
     target_position: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PointerConfig {
+    pub target_position: usize,
+    pub translation: [f64; 3],
 }
 
 struct Model {
@@ -140,12 +145,34 @@ pub fn build_five_bar_linkage() -> Model {
         constraints: vec![constraint5_idx, constraint6_idx],
     });
 
-    model.pointer_target = Some(PointerTarget {
-        pointer_position: PointerPosition::TransPointer(0.5, 0.01, -2.0),
-        target_position: 3,
-    });
-
     model
+}
+
+fn initial_guess_for_five_bar() -> Vec<f64> {
+    let mut initial_x = vec![0.0; 24]; // 4 variable positions * 6 DOF
+
+    // first_link translation roughly along +X
+    initial_x[0] = 0.1;
+    initial_x[1] = 0.0;
+    initial_x[2] = 0.0;
+    initial_x[5] = 0.1;
+
+    // second_link offset from first
+    initial_x[6] = 0.2;
+    initial_x[7] = 0.05;
+    initial_x[8] = 0.0;
+
+    // third_link extend arc
+    initial_x[12] = 0.25;
+    initial_x[13] = 0.15;
+    initial_x[14] = 0.0;
+
+    // fourth_link closing loop roughly back towards origin
+    initial_x[18] = 0.15;
+    initial_x[19] = 0.2;
+    initial_x[20] = 0.0;
+
+    initial_x
 }
 
 pub fn simple_example() -> Model {
@@ -171,11 +198,6 @@ pub fn simple_example() -> Model {
     model.positions.push(Position {
         transform: RigidTransform::identity(),
         constraints: vec![constraint1_idx],
-    });
-
-    model.pointer_target = Some(PointerTarget {
-        pointer_position: PointerPosition::TransPointer(0.5, 0.01, -0.5),
-        target_position: 1,
     });
 
     model
@@ -342,6 +364,19 @@ fn transform_from_slice(x: &[f64], offset: usize) -> RigidTransform {
     ];
     let rotation = Quaternion::exp(&rotation_tangent);
     RigidTransform::new(rotation, translation)
+}
+
+fn transforms_from_solution(model: &Model, solved_x: &[f64]) -> Vec<RigidTransform> {
+    let mut transforms = Vec::with_capacity(model.positions.len());
+    transforms.push(RigidTransform::identity());
+
+    let num_variable_positions = model.positions.len().saturating_sub(1);
+    for i in 0..num_variable_positions {
+        let offset = i * 6;
+        transforms.push(transform_from_slice(solved_x, offset));
+    }
+
+    transforms
 }
 
 /// Create a residual function for the model
@@ -798,6 +833,30 @@ fn test_solve_simple_example() {
     }
 }
 
+fn apply_pointer_config(model: &mut Model, pointer: Option<PointerConfig>) {
+    model.pointer_target = pointer.map(|cfg| PointerTarget {
+        pointer_position: PointerPosition::TransPointer(
+            cfg.translation[0],
+            cfg.translation[1],
+            cfg.translation[2],
+        ),
+        target_position: cfg.target_position,
+    });
+}
+
+pub fn solve_five_bar(pointer: Option<PointerConfig>) -> Result<Vec<RigidTransform>, String> {
+    let mut model = build_five_bar_linkage();
+    apply_pointer_config(&mut model, pointer);
+    let initial_x = initial_guess_for_five_bar();
+    let (solved_x, _final_residual) =
+        solve_model(&model, &initial_x, 200, 1e-6).map_err(|e| format!("Solver failed: {}", e))?;
+    Ok(transforms_from_solution(&model, &solved_x))
+}
+
+pub fn solve_five_bar_transforms() -> Result<Vec<RigidTransform>, String> {
+    solve_five_bar(None)
+}
+
 /// Serializable representation of a position transform
 #[derive(Serialize, Deserialize, Debug)]
 pub struct SerializedTransform {
@@ -814,86 +873,38 @@ pub struct SerializedPosition {
 
 /// Solve the five-bar linkage and return the serialized positions
 pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
-    // Build the five-bar linkage model
-    let model = build_five_bar_linkage();
-    
-    // Initial guess: place links to match constraints (0.1 distance)
-    let mut initial_x = vec![0.0; 24]; // 4 positions * 6 DOF
-    
-    // first_link: 0.1 unit along X from origin
-    initial_x[0] = 0.1; // tx
-    initial_x[4] = 0.99; // ty
-    initial_x[5] = 0.3; // ty
-    
-    // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
-    initial_x[6] = 0.1; // tx
-    initial_x[7] = 0.1; // ty
-    initial_x[8] = 0.1; // z rotation is zero
-    initial_x[9] = 0.9; // z rotation is zero
-    
-    // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
-    initial_x[12] = 0.0; // tx
-    initial_x[13] = 0.1; // ty
-    initial_x[14] = 0.2; // z rotation is zero
-    // fourth_link: try to close the loop
-    initial_x[18] = 0.05; // tx
-    initial_x[19] = 0.05; // ty
-    
-    // Solve the system
-    let (solved_x, _final_residual) = solve_model(
-        &model,
-        &initial_x,
-        200,
-        1e-6,
-    ).map_err(|e| format!("Solver failed: {}", e))?;
-    
-    // Build transforms from solved values
-    let mut transforms: Vec<RigidTransform> = Vec::new();
-    transforms.push(RigidTransform::identity()); // origin
-    
-    let num_variable_positions = model.positions.len() - 1;
-    for i in 0..num_variable_positions {
-        let offset = i * 6;
-        transforms.push(transform_from_slice(&solved_x, offset));
-    }
-    
-    // Convert to serializable format
-    let mut serialized_positions = Vec::new();
-    
-    for (idx, transform) in transforms.iter().enumerate() {
-        // Get translation from transform
-        let trans = transform.translation;
-        let pos = [
-            trans.x.value(),
-            trans.y.value(),
-            trans.z.value(),
-        ];
-        
-        // Get quaternion representation [w, x, y, z]
-        let quat = transform.rotation;
-        let quat_array = [
-            quat.w.value(),
-            quat.x.value(),
-            quat.y.value(),
-            quat.z.value(),
-        ];
-        
-        // Generate tag: "origin" for index 0, "_pos_0", "_pos_1", etc. for others
-        let tag = if idx == 0 {
-            "origin".to_string()
-        } else {
-            format!("_pos_{}", idx - 1)
-        };
-        
-        serialized_positions.push(SerializedPosition {
-            tag,
-            transform: SerializedTransform {
-                pos,
-                quat: quat_array,
-            },
-        });
-    }
-    
+    let transforms = solve_five_bar(None)?;
+
+    let serialized_positions = transforms
+        .into_iter()
+        .enumerate()
+        .map(|(idx, transform)| {
+            let trans = transform.translation;
+            let pos = [
+                trans.x.value(),
+                trans.y.value(),
+                trans.z.value(),
+            ];
+            let quat = transform.rotation;
+            let quat_array = [
+                quat.w.value(),
+                quat.x.value(),
+                quat.y.value(),
+                quat.z.value(),
+            ];
+            let tag = if idx == 0 {
+                "origin".to_string()
+            } else {
+                format!("_pos_{}", idx - 1)
+            };
+
+            SerializedPosition {
+                tag,
+                transform: SerializedTransform { pos, quat: quat_array },
+            }
+        })
+        .collect();
+
     Ok(serialized_positions)
 }
 
@@ -966,4 +977,3 @@ pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
     
 //     Ok(serialized_positions)
 // }
-
