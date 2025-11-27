@@ -1,12 +1,12 @@
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::math::primitives::{Cuboid, Sphere};
+use bevy::math::primitives::{Cuboid, Rectangle, Sphere};
 use bevy::prelude::*;
 use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
-use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation, simple_example};
+use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation};
 use pointer_mk14::rigid_transform::RigidTransform;
 
 fn main() {
@@ -37,6 +37,10 @@ fn main() {
                 handle_drag,
                 handle_drag_end,
                 sync_point_transforms,
+                update_position_colors,
+                update_worksheet_plane,
+                update_constraint_lines,
+                update_constraint_line_colors,
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_ui)
@@ -52,6 +56,7 @@ struct ConstraintSceneState {
     centroid: Vec3,
     dragging_position: Option<usize>,
     drag_plane_offset: f32,
+    worksheet_position: Option<usize>,
 }
 
 impl ConstraintSceneState {
@@ -71,6 +76,7 @@ impl ConstraintSceneState {
             centroid,
             dragging_position: None,
             drag_plane_offset: 0.0,
+            worksheet_position: None,
         }
     }
 
@@ -101,6 +107,16 @@ struct PointAxis {
     point_index: usize,
     axis: AxisKind,
     length: f32,
+}
+
+#[derive(Component)]
+struct WorksheetPlane;
+
+#[derive(Component)]
+struct ConstraintLine {
+    constraint_index: usize,
+    reference_position: usize,
+    target_position: usize,
 }
 
 #[derive(Component)]
@@ -269,6 +285,29 @@ fn setup_scene(
             ));
         }
     }
+    
+    // Create worksheet plane entity (will be positioned/updated by system)
+    let worksheet_size = axis_length * 3.0; // Make it large enough to be visible
+    let worksheet_mesh = meshes.add(Mesh::from(Rectangle::new(worksheet_size, worksheet_size)));
+    let worksheet_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.3, 0.7, 0.9).with_alpha(0.2),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None, // Make it visible from both sides
+        ..default()
+    });
+    
+    commands.spawn((
+        Mesh3d(worksheet_mesh),
+        MeshMaterial3d(worksheet_material),
+        Transform::default(),
+        NotShadowCaster,
+        NotShadowReceiver,
+        WorksheetPlane,
+        Visibility::Hidden, // Hidden by default until worksheet_position is set
+    ));
+    
+    // Constraint lines will be spawned/updated by the update_constraint_lines system
 }
 
 fn orbit_camera_controls(
@@ -454,6 +493,207 @@ fn sync_point_transforms(
             let offset = rotation * axis_dir * (axis_marker.length * 0.5);
             transform.translation = origin + offset;
             transform.rotation = rotation;
+        }
+    }
+}
+
+fn update_position_colors(
+    state: Res<ConstraintSceneState>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    point_visuals: Query<(&PointVisualizer, &MeshMaterial3d<StandardMaterial>)>,
+) {
+    // Update colors based on selection - run whenever state changes (including selection changes)
+    for (marker, material_handle) in point_visuals.iter() {
+        if let Some(material) = materials.get_mut(&material_handle.0) {
+            let is_selected = state.selected_position == Some(marker.index);
+            let target_color = if is_selected {
+                // Selected color: brighter, more saturated orange
+                Color::srgb(1.0, 0.6, 0.2).with_alpha(0.9)
+            } else {
+                // Default color: blue
+                Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8)
+            };
+            // Only update if color changed to avoid unnecessary work
+            if material.base_color != target_color {
+                material.base_color = target_color;
+            }
+        }
+    }
+}
+
+fn update_worksheet_plane(
+    state: Res<ConstraintSceneState>,
+    mut worksheet_query: Query<(&mut Transform, &mut Visibility), With<WorksheetPlane>>,
+) {
+    if let Ok((mut transform, mut visibility)) = worksheet_query.single_mut() {
+        if let Some(worksheet_pos_idx) = state.worksheet_position {
+            if let Some(position) = state.model.positions.get(worksheet_pos_idx) {
+                // Show the plane
+                *visibility = Visibility::Visible;
+                
+                // Position the plane at the worksheet position
+                let pos_translation = translation_vec3(&position.transform);
+                let pos_rotation = rotation_quat(&position.transform);
+                
+                // The plane should be in the XY plane of the position's local coordinate system
+                // Rectangle is created in the XY plane by default, so we just need to apply the position's transform
+                transform.translation = pos_translation;
+                transform.rotation = pos_rotation;
+            } else {
+                // Invalid position index, hide the plane
+                *visibility = Visibility::Hidden;
+            }
+        } else {
+            // No worksheet position set, hide the plane
+            *visibility = Visibility::Hidden;
+        }
+    }
+}
+
+fn update_constraint_lines(
+    state: Res<ConstraintSceneState>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut existing_lines: Query<(Entity, &ConstraintLine, &mut Transform)>,
+) {
+    // Build a set of expected constraint lines: (constraint_index, reference_position, target_position)
+    let mut expected_lines: Vec<(usize, usize, usize)> = Vec::new();
+    
+    for (constraint_idx, constraint) in state.model.constraints.iter().enumerate() {
+        let ref_pos = constraint.reference;
+        
+        // Find all positions that have this constraint
+        for (target_pos_idx, position) in state.model.positions.iter().enumerate() {
+            if position.constraints.contains(&constraint_idx) {
+                expected_lines.push((constraint_idx, ref_pos, target_pos_idx));
+            }
+        }
+    }
+    
+    // Create a map of existing lines by their key
+    let mut existing_map: std::collections::HashMap<(usize, usize, usize), Entity> = std::collections::HashMap::new();
+    for (entity, line, _) in existing_lines.iter() {
+        let key = (line.constraint_index, line.reference_position, line.target_position);
+        existing_map.insert(key, entity);
+    }
+    
+    // Remove lines that are no longer needed
+    for (key, entity) in &existing_map {
+        if !expected_lines.contains(key) {
+            commands.entity(*entity).despawn();
+        }
+    }
+    
+    // Update transforms for existing lines
+    for (_, line, mut transform) in existing_lines.iter_mut() {
+        let key = (line.constraint_index, line.reference_position, line.target_position);
+        if expected_lines.contains(&key) {
+            if let (Some(ref_pos_data), Some(target_pos_data)) = (
+                state.model.positions.get(line.reference_position),
+                state.model.positions.get(line.target_position),
+            ) {
+                let ref_translation = translation_vec3(&ref_pos_data.transform);
+                let target_translation = translation_vec3(&target_pos_data.transform);
+                
+                let direction = target_translation - ref_translation;
+                let distance = direction.length();
+                
+                if distance > 1e-6 {
+                    let midpoint = (ref_translation + target_translation) * 0.5;
+                    let rotation = Quat::from_rotation_arc(Vec3::Z, direction.normalize());
+                    
+                    transform.translation = midpoint;
+                    transform.rotation = rotation;
+                    transform.scale = Vec3::new(0.025, 0.025, distance);
+                }
+            }
+        }
+    }
+    
+    // Add new lines that should exist
+    for (constraint_idx, ref_pos, target_pos) in &expected_lines {
+        let key = (*constraint_idx, *ref_pos, *target_pos);
+        
+        if !existing_map.contains_key(&key) {
+            // Need to spawn a new line
+            if let (Some(ref_pos_data), Some(target_pos_data)) = (
+                state.model.positions.get(*ref_pos),
+                state.model.positions.get(*target_pos),
+            ) {
+                let ref_translation = translation_vec3(&ref_pos_data.transform);
+                let target_translation = translation_vec3(&target_pos_data.transform);
+                
+                let direction = target_translation - ref_translation;
+                let distance = direction.length();
+                
+                if distance > 1e-6 {
+                    let midpoint = (ref_translation + target_translation) * 0.5;
+                    let rotation = Quat::from_rotation_arc(Vec3::Z, direction.normalize());
+                    
+                    // Create a visible cylinder mesh for the line
+                    let line_thickness = 0.025;
+                    let line_mesh = meshes.add(Mesh::from(Cuboid::new(
+                        line_thickness,
+                        line_thickness,
+                        distance,
+                    )));
+                    
+                    // Color based on constraint selection
+                    let is_selected = state.selected_constraint == Some(*constraint_idx);
+                    let line_color = if is_selected {
+                        Color::srgb(1.0, 0.7, 0.0).with_alpha(0.95) // Bright orange for selected
+                    } else {
+                        Color::srgb(0.4, 0.6, 1.0).with_alpha(0.85) // More vibrant blue for unselected
+                    };
+                    
+                    let line_material = materials.add(StandardMaterial {
+                        base_color: line_color,
+                        unlit: true,
+                        alpha_mode: AlphaMode::Blend,
+                        ..default()
+                    });
+                    
+                    commands.spawn((
+                        Mesh3d(line_mesh),
+                        MeshMaterial3d(line_material),
+                        Transform {
+                            translation: midpoint,
+                            rotation,
+                            scale: Vec3::new(0.025, 0.025, distance),
+                        },
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        ConstraintLine {
+                            constraint_index: *constraint_idx,
+                            reference_position: *ref_pos,
+                            target_position: *target_pos,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn update_constraint_line_colors(
+    state: Res<ConstraintSceneState>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    constraint_lines: Query<(&ConstraintLine, &MeshMaterial3d<StandardMaterial>)>,
+) {
+    for (line, material_handle) in constraint_lines.iter() {
+        if let Some(material) = materials.get_mut(&material_handle.0) {
+            let is_selected = state.selected_constraint == Some(line.constraint_index);
+            let target_color = if is_selected {
+                Color::srgb(1.0, 0.7, 0.0).with_alpha(0.95) // Bright orange for selected
+            } else {
+                Color::srgb(0.4, 0.6, 1.0).with_alpha(0.85) // More vibrant blue for unselected
+            };
+            
+            // Only update if color changed to avoid unnecessary work
+            if material.base_color != target_color {
+                material.base_color = target_color;
+            }
         }
     }
 }
@@ -951,6 +1191,69 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                 ui.add_space(8.0);
                 ui.label("Select a position or constraint to view details.");
             }
+        });
+    
+    // Floating panel at the bottom for worksheet control
+    let screen_rect = ctx.content_rect();
+    let panel_height = 70.0;
+    let panel_width = 350.0;
+    let panel_x = (screen_rect.width() - panel_width) / 2.0;
+    let panel_y = screen_rect.height() - panel_height - 20.0;
+    
+    egui::Area::new(egui::Id::new("worksheet_panel"))
+        .fixed_pos(egui::pos2(panel_x, panel_y))
+        .show(ctx, |ui| {
+            ui.set_width(panel_width);
+            ui.set_height(panel_height);
+            // Add a frame to make it more visible
+            egui::Frame::popup(ui.style())
+                .fill(egui::Color32::from_rgba_unmultiplied(30, 30, 40, 240))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 100, 120, 200)))
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.heading("Worksheet");
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Pos:");
+                            
+                            // Build position names
+                            let worksheet_names: Vec<String> = state.model.positions
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, pos)| {
+                                    pos.tag
+                                        .as_deref()
+                                        .map(|t| format!("{t} ({idx})"))
+                                        .unwrap_or_else(|| format!("Position {idx}"))
+                                })
+                                .collect();
+                            
+                            let worksheet_display = if let Some(ws_idx) = state.worksheet_position {
+                                if ws_idx < worksheet_names.len() {
+                                    worksheet_names[ws_idx].clone()
+                                } else {
+                                    format!("Position {ws_idx} (invalid)")
+                                }
+                            } else {
+                                "None".to_string()
+                            };
+                            
+                            egui::ComboBox::from_id_source("worksheet_position_float")
+                                .selected_text(worksheet_display)
+                                .width(180.0)
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(state.worksheet_position.is_none(), "None").clicked() {
+                                        state.worksheet_position = None;
+                                    }
+                                    for (idx, name) in worksheet_names.iter().enumerate() {
+                                        if ui.selectable_value(&mut state.worksheet_position, Some(idx), name.as_str()).clicked() {
+                                            // Value is already set by selectable_value
+                                        }
+                                    }
+                                });
+                        });
+                    });
+                });
         });
 }
 
