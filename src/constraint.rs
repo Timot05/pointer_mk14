@@ -258,6 +258,13 @@ pub fn build_five_bar_linkage() -> Model {
         transform: RigidTransform::identity(),
         constraints: vec![],
     });
+
+    let vertical_constraint_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        tag: Some("Vertical".to_string()),
+        reference: 0, // origin
+        position: Operation::Rotation(Rotation { x: false, y: true, z: false, mag: 0.0 }),
+    });
     
     // Create a single constraint to fix all positions to the XY plane (Z = 0)
     let constraint_xy_plane_idx = model.constraints.len();
@@ -271,80 +278,63 @@ pub fn build_five_bar_linkage() -> Model {
     // Initial guess: roughly 0.1 units from origin, slightly rotated
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
-        tag: Some("First Link Translation".to_string()),
+        tag: Some("Dist 1".to_string()),
         reference: 0, // origin
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
-    let constraint2_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 0, // origin
-        position: Operation::Rotation(Rotation { x: false, y: false, z: false, mag: 0.0 }),
-    });
     model.positions.push(Position {
         tag: Some("First Link".to_string()),
-        transform: create_initial_transform(0.1, 0.0, 0.0, 0.0, 0.0, 0.1),
-        constraints: vec![constraint1_idx, constraint2_idx, constraint_xy_plane_idx],
+        transform: create_initial_transform(0.1, 0.0, 0.0, 0.1, 0.05, 0.3),
+        constraints: vec![constraint1_idx, vertical_constraint_idx, constraint_xy_plane_idx],
     });
 
     // Index 2: second_link
     // Initial guess: offset from first link
     let constraint3_idx = model.constraints.len();
     model.constraints.push(Constraint {
-        tag: None,
+        tag: Some("Dist 2".to_string()),
         reference: 1, // first_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
-    let constraint44_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 1, // origin
-        position: Operation::Rotation(Rotation { x: false, y: true, z: false, mag: 0.0 }),
-    });
     let constraint444_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 1, // origin
-        position: Operation::Rotation(Rotation { x: true, y: false, z: true, mag: std::f64::consts::PI / 2.0 }),
-    });
     model.positions.push(Position {
         tag: Some("Second Link".to_string()),
-        transform: create_initial_transform(0.2, 0.05, 0.0, 0.0, 0.0, 0.0),
-        constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx, constraint_xy_plane_idx],
+        transform: create_initial_transform(0.2, 0.05, 0.0, 0.15, 0.1, 0.5),
+        constraints: vec![constraint3_idx, vertical_constraint_idx, constraint444_idx, constraint_xy_plane_idx],
     });
 
     // Index 3: third_link
     // Initial guess: extend arc from second link
     let constraint4_idx = model.constraints.len();
     model.constraints.push(Constraint {
-        tag: None,
+        tag: Some("Dist 3".to_string()),
         reference: 2, // second_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
     model.positions.push(Position {
         tag: Some("Third Link".to_string()),
-        transform: create_initial_transform(0.25, 0.15, 0.0, 0.0, 0.0, 0.0),
-        constraints: vec![constraint4_idx, constraint_xy_plane_idx],
+        transform: create_initial_transform(0.25, 0.15, 0.0, 0.2, 0.15, 0.7),
+        constraints: vec![constraint4_idx, constraint_xy_plane_idx, vertical_constraint_idx],
     });
 
     // Index 4: fourth_link
     // Initial guess: closing loop back towards origin
     let constraint5_idx = model.constraints.len();
     model.constraints.push(Constraint {
-        tag: None,
+        tag: Some("Dist 4".to_string()),
         reference: 3, // third_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
     let constraint6_idx = model.constraints.len();
     model.constraints.push(Constraint {
-        tag: None,
+        tag: Some("Dist 5".to_string()),
         reference: 0, // origin
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
     model.positions.push(Position {
         tag: Some("Fourth Link".to_string()),
-        transform: create_initial_transform(0.15, 0.2, 0.0, 0.0, 0.0, 0.0),
-        constraints: vec![constraint5_idx, constraint6_idx, constraint_xy_plane_idx],
+        transform: create_initial_transform(0.15, 0.2, 0.0, -0.1, -0.05, -0.2),
+        constraints: vec![constraint5_idx, constraint6_idx, constraint_xy_plane_idx, vertical_constraint_idx],
     });
 
     model
@@ -392,7 +382,7 @@ pub fn simple_example() -> Model {
     model.constraints.push(Constraint {
         tag: None,
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: true, y: false, z: false, mag: 0.1 }),
+        position: Operation::Rotation(Rotation { x: true, y: false, z: false, mag: 0.5 }),
     });
     // let constraint2_idx = model.constraints.len();
     // model.constraints.push(Constraint {
@@ -1076,42 +1066,42 @@ pub struct SerializedPosition {
     pub transform: SerializedTransform,
 }
 
-/// Solve the five-bar linkage and return the serialized positions
-pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
-    let transforms = solve_five_bar(None)?;
+// /// Solve the five-bar linkage and return the serialized positions
+// pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
+//     let transforms = solve_five_bar(None)?;
 
-    let serialized_positions = transforms
-        .into_iter()
-        .enumerate()
-        .map(|(idx, transform)| {
-            let trans = transform.translation;
-            let pos = [
-                trans.x.value(),
-                trans.y.value(),
-                trans.z.value(),
-            ];
-            let quat = transform.rotation;
-            let quat_array = [
-                quat.w.value(),
-                quat.x.value(),
-                quat.y.value(),
-                quat.z.value(),
-            ];
-            let tag = if idx == 0 {
-                "origin".to_string()
-            } else {
-                format!("_pos_{}", idx - 1)
-            };
+//     let serialized_positions = transforms
+//         .into_iter()
+//         .enumerate()
+//         .map(|(idx, transform)| {
+//             let trans = transform.translation;
+//             let pos = [
+//                 trans.x.value(),
+//                 trans.y.value(),
+//                 trans.z.value(),
+//             ];
+//             let quat = transform.rotation;
+//             let quat_array = [
+//                 quat.w.value(),
+//                 quat.x.value(),
+//                 quat.y.value(),
+//                 quat.z.value(),
+//             ];
+//             let tag = if idx == 0 {
+//                 "origin".to_string()
+//             } else {
+//                 format!("_pos_{}", idx - 1)
+//             };
 
-            SerializedPosition {
-                tag,
-                transform: SerializedTransform { pos, quat: quat_array },
-            }
-        })
-        .collect();
+//             SerializedPosition {
+//                 tag,
+//                 transform: SerializedTransform { pos, quat: quat_array },
+//             }
+//         })
+//         .collect();
 
-    Ok(serialized_positions)
-}
+//     Ok(serialized_positions)
+// }
 
 pub fn five_bar_position_tags() -> Vec<Option<String>> {
     let model = build_five_bar_linkage();
@@ -1122,72 +1112,72 @@ pub fn five_bar_position_tags() -> Vec<Option<String>> {
         .collect()
 }
 
-// /// Solve the five-bar linkage and return the serialized positions
-// pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
-//     // Build the five-bar linkage model
-//     let model = simple_example();
+/// Solve the five-bar linkage and return the serialized positions
+pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
+    // Build the five-bar linkage model
+    let model = simple_example();
     
-//     // Initial guess: place links to match constraints (0.1 distance)
-//     let mut initial_x = vec![0.0; 6]; // 1 position * 6 DOF
+    // Initial guess: place links to match constraints (0.1 distance)
+    let mut initial_x = vec![0.0; 6]; // 1 position * 6 DOF
     
-//     initial_x[0] = 0.3; // tx
-//     initial_x[1] = 0.0; // ty
-//     initial_x[2] = 0.3; // ty
+    initial_x[0] = 0.3; // tx
+    initial_x[1] = 0.0; // ty
+    initial_x[2] = 0.3; // ty
     
-//     // Solve the system
-//     let (solved_x, _final_residual) = solve_model(
-//         &model,
-//         &initial_x,
-//         200,
-//         1e-6,
-//     ).map_err(|e| format!("Solver failed: {}", e))?;
+    // Solve the system
+    let (solved_x, _final_residual) = solve_model(
+        &model,
+        &initial_x,
+        200,
+        1e-6,
+    ).map_err(|e| format!("Solver failed: {}", e))?;
     
-//     // Build transforms from solved values
-//     let mut transforms: Vec<RigidTransform> = Vec::new();
-//     transforms.push(RigidTransform::identity()); // origin
+    // Build transforms from solved values
+    let mut transforms: Vec<RigidTransform> = Vec::new();
+    transforms.push(RigidTransform::identity()); // origin
     
-//     let num_variable_positions = model.positions.len() - 1;
-//     for i in 0..num_variable_positions {
-//         let offset = i * 6;
-//         transforms.push(transform_from_slice(&solved_x, offset));
-//     }
+    let num_variable_positions = model.positions.len() - 1;
+    for i in 0..num_variable_positions {
+        let offset = i * 6;
+        transforms.push(transform_from_slice(&solved_x, offset));
+    }
     
-//     // Convert to serializable format
-//     let mut serialized_positions = Vec::new();
+    // Convert to serializable format
+    let mut serialized_positions = Vec::new();
     
-//     for (idx, transform) in transforms.iter().enumerate() {
-//         // Get translation from transform
-//         let trans = transform.translation;
-//         let pos = [
-//             trans.x.value(),
-//             trans.y.value(),
-//             trans.z.value(),
-//         ];
+    for (idx, transform) in transforms.iter().enumerate() {
+        // Get translation from transform
+        let trans = transform.translation;
+        let pos = [
+            trans.x.value(),
+            trans.y.value(),
+            trans.z.value(),
+        ];
         
-//         // Get quaternion representation [w, x, y, z]
-//         let quat = transform.rotation;
-//         let quat_array = [
-//             quat.w.value(),
-//             quat.x.value(),
-//             quat.y.value(),
-//             quat.z.value(),
-//         ];
+        // Get quaternion representation [w, x, y, z]
+        let quat = transform.rotation;
+        let quat_array = [
+            quat.w.value(),
+            quat.x.value(),
+            quat.y.value(),
+            quat.z.value(),
+        ];
         
-//         // Generate tag: "origin" for index 0, "_pos_0", "_pos_1", etc. for others
-//         let tag = if idx == 0 {
-//             "origin".to_string()
-//         } else {
-//             format!("_pos_{}", idx - 1)
-//         };
+        // Generate tag: "origin" for index 0, "_pos_0", "_pos_1", etc. for others
+        let tag = if idx == 0 {
+            "origin".to_string()
+        } else {
+            format!("_pos_{}", idx - 1)
+        };
         
-//         serialized_positions.push(SerializedPosition {
-//             tag,
-//             transform: SerializedTransform {
-//                 pos,
-//                 quat: quat_array,
-//             },
-//         });
-//     }
+        serialized_positions.push(SerializedPosition {
+            tag,
+            transform: SerializedTransform {
+                pos,
+                quat: quat_array,
+            },
+        });
+    }
     
-//     Ok(serialized_positions)
-// }
+    Ok(serialized_positions)
+}

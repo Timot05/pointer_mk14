@@ -6,7 +6,7 @@ use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
-use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation};
+use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation, simple_example};
 use pointer_mk14::rigid_transform::RigidTransform;
 
 fn main() {
@@ -57,6 +57,7 @@ struct ConstraintSceneState {
 impl ConstraintSceneState {
     fn new() -> Self {
         let mut model = build_five_bar_linkage();
+        // let mut model = simple_example();
         // Solve the model initially so positions are placed correctly
         if let Err(err) = model.solve() {
             eprintln!("Initial model solve failed: {err}");
@@ -145,6 +146,17 @@ fn translation_vec3(transform: &RigidTransform) -> Vec3 {
     )
 }
 
+fn rotation_quat(transform: &RigidTransform) -> Quat {
+    let q = &transform.rotation;
+    // Convert from (w, x, y, z) to Bevy's Quat which uses (x, y, z, w)
+    Quat::from_xyzw(
+        q.x.value() as f32,
+        q.y.value() as f32,
+        q.z.value() as f32,
+        q.w.value() as f32,
+    )
+}
+
 fn model_centroid(model: &Model) -> Vec3 {
     if model.positions.is_empty() {
         return Vec3::ZERO;
@@ -209,10 +221,16 @@ fn setup_scene(
             ..default()
         });
 
+        let pos_translation = translation_vec3(&point.transform);
+        let pos_rotation = rotation_quat(&point.transform);
         commands.spawn((
             Mesh3d(mesh),
             MeshMaterial3d(material),
-            Transform::from_translation(translation_vec3(&point.transform)),
+            Transform {
+                translation: pos_translation,
+                rotation: pos_rotation,
+                scale: Vec3::ONE,
+            },
             NotShadowCaster,
             NotShadowReceiver,
             PointVisualizer { index },
@@ -229,11 +247,17 @@ fn setup_scene(
                 alpha_mode: AlphaMode::Blend,
                 ..default()
             });
-            let offset = axis.direction() * (axis_length * 0.5);
+            // Rotate the offset by the position's rotation, then add to translation
+            let axis_dir = axis.direction();
+            let offset = pos_rotation * axis_dir * (axis_length * 0.5);
             commands.spawn((
                 Mesh3d(mesh_handle),
                 MeshMaterial3d(material_handle),
-                Transform::from_translation(translation_vec3(&point.transform) + offset),
+                Transform {
+                    translation: pos_translation + offset,
+                    rotation: pos_rotation,
+                    scale: Vec3::ONE,
+                },
                 NotShadowCaster,
                 NotShadowReceiver,
                 PointAxis {
@@ -418,13 +442,18 @@ fn sync_point_transforms(
     for (marker, mut transform) in queries.p0().iter_mut() {
         if let Some(point) = state.model.positions.get(marker.index) {
             transform.translation = translation_vec3(&point.transform);
+            transform.rotation = rotation_quat(&point.transform);
         }
     }
     for (axis_marker, mut transform) in queries.p1().iter_mut() {
         if let Some(point) = state.model.positions.get(axis_marker.point_index) {
             let origin = translation_vec3(&point.transform);
-            transform.translation =
-                origin + axis_marker.axis.direction() * (axis_marker.length * 0.5);
+            let rotation = rotation_quat(&point.transform);
+            // Rotate the axis direction by the position's rotation
+            let axis_dir = axis_marker.axis.direction();
+            let offset = rotation * axis_dir * (axis_marker.length * 0.5);
+            transform.translation = origin + offset;
+            transform.rotation = rotation;
         }
     }
 }
@@ -453,20 +482,20 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
             for idx in 0..state.model.positions.len() {
                 ui.horizontal(|ui| {
                     let name = {
-                        let position = &state.model.positions[idx];
+                    let position = &state.model.positions[idx];
                         position
-                            .tag
-                            .as_deref()
-                            .map(|tag| tag.to_string())
+                        .tag
+                        .as_deref()
+                        .map(|tag| tag.to_string())
                             .unwrap_or_else(|| format!("Position {idx}"))
-                    };
-                    let selected = state.selected_position == Some(idx);
-                    if ui
-                        .selectable_label(selected, format!("{name} ({idx})"))
-                        .clicked()
-                    {
-                        state.define_selected_position(idx);
-                    }
+                };
+                let selected = state.selected_position == Some(idx);
+                if ui
+                    .selectable_label(selected, format!("{name} ({idx})"))
+                    .clicked()
+                {
+                    state.define_selected_position(idx);
+                }
                     // Only show remove button for non-origin positions
                     if idx > 0 {
                         if ui.small_button("×").clicked() {
@@ -508,10 +537,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                             mag: 0.1,
                         }),
                     );
-                    // Add the constraint to the first non-origin position if possible
-                    if ref_pos < state.model.positions.len() {
-                        state.model.positions[ref_pos].constraints.push(new_idx);
-                    }
+                    // Don't automatically add the constraint to any position
+                    // User can add it manually from the position properties panel
                     state.define_selected_constraint(new_idx);
                     state.resolve();
                 }
@@ -520,14 +547,14 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
             let mut constraints_to_remove = Vec::new();
             for idx in 0..state.model.constraints.len() {
                 ui.horizontal(|ui| {
-                    let tag = {
-                        let constraint = &state.model.constraints[idx];
-                        constraint.tag.clone()
-                    }.unwrap_or_else(|| format!("{idx}"));
-                    let selected = state.selected_constraint == Some(idx);
-                    if ui.selectable_label(selected, format!("Constraint {idx}: {tag}")).clicked() {
-                        state.define_selected_constraint(idx);
-                    }
+                let tag = {
+                    let constraint = &state.model.constraints[idx];
+                    constraint.tag.clone()
+                }.unwrap_or_else(|| format!("{idx}"));
+                let selected = state.selected_constraint == Some(idx);
+                if ui.selectable_label(selected, format!("Constraint {idx}: {tag}")).clicked() {
+                    state.define_selected_constraint(idx);
+                }
                     if ui.small_button("×").clicked() {
                         constraints_to_remove.push(idx);
                     }
@@ -554,19 +581,20 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
         .show(ctx, |ui| {
             if let Some(pos_idx) = state.selected_position {
                 // Show position details
-                ui.heading("Position Properties");
-                ui.add_space(8.0);
-                
+                    ui.heading("Position Properties");
+                    ui.add_space(8.0);
+                    
                 // Get the current tag and position data first
-                let (current_tag, trans, constraint_indices) = {
+                let (current_tag, trans, rot, constraint_indices) = {
                     if let Some(position) = state.model.positions.get(pos_idx) {
                         (
                             position.tag.clone(),
                             translation_vec3(&position.transform),
+                            rotation_quat(&position.transform),
                             position.constraints.clone(),
                         )
                     } else {
-                        (None, Vec3::ZERO, Vec::new())
+                        (None, Vec3::ZERO, Quat::IDENTITY, Vec::new())
                     }
                 };
                 
@@ -585,29 +613,103 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                 ui.add_space(8.0);
                 
                 // Display position
-                ui.label("Position:");
+                ui.label("Translation:");
                 ui.label(format!("X: {:.4}", trans.x));
                 ui.label(format!("Y: {:.4}", trans.y));
                 ui.label(format!("Z: {:.4}", trans.z));
                 
                 ui.add_space(8.0);
                 
-                // Show associated constraints
-                ui.label(format!("Constraints: {}", constraint_indices.len()));
-                for &constraint_idx in &constraint_indices {
-                    if let Some(constraint) = state.model.constraints.get(constraint_idx) {
-                        let constraint_tag = constraint
+                // Display rotation
+                ui.label("Rotation:");
+                let euler = rot.to_euler(bevy::math::EulerRot::XYZ);
+                ui.label(format!("X (pitch): {:.4}°", euler.0.to_degrees()));
+                ui.label(format!("Y (yaw): {:.4}°", euler.1.to_degrees()));
+                ui.label(format!("Z (roll): {:.4}°", euler.2.to_degrees()));
+                ui.add_space(4.0);
+                // Also show quaternion components
+                ui.label("Quaternion:");
+                ui.label(format!("W: {:.4}", rot.w));
+                ui.label(format!("X: {:.4}", rot.x));
+                ui.label(format!("Y: {:.4}", rot.y));
+                ui.label(format!("Z: {:.4}", rot.z));
+                
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+                
+                // Constraints section
+                ui.label(format!("Constraints ({})", constraint_indices.len()));
+                ui.add_space(4.0);
+                
+                // Add constraint dropdown
+                let available_constraints: Vec<(usize, String)> = state.model.constraints
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| !constraint_indices.contains(idx))
+                    .map(|(idx, constraint)| {
+                        let tag = constraint
                             .tag
                             .as_deref()
                             .unwrap_or("Unnamed");
-                        ui.label(format!("  • Constraint {constraint_idx}: {constraint_tag}"));
+                        (idx, format!("Constraint {idx}: {tag}"))
+                    })
+                    .collect();
+                
+                if !available_constraints.is_empty() {
+                    egui::ComboBox::from_id_source("add_constraint")
+                        .selected_text("Add constraint...")
+                        .show_ui(ui, |ui| {
+                            for (constraint_idx, name) in &available_constraints {
+                                if ui.selectable_label(false, name.as_str()).clicked() {
+                                    // Add the constraint when clicked
+                                    if let Some(position) = state.model.positions.get_mut(pos_idx) {
+                                        if !position.constraints.contains(constraint_idx) {
+                                            position.constraints.push(*constraint_idx);
+                                            state.resolve();
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                } else {
+                    ui.label("No available constraints to add");
+                }
+                
+                ui.add_space(8.0);
+                
+                // List of assigned constraints with remove buttons
+                let mut constraints_to_remove = Vec::new();
+                for &constraint_idx in &constraint_indices {
+                    ui.horizontal(|ui| {
+                        if let Some(constraint) = state.model.constraints.get(constraint_idx) {
+                            let constraint_tag = constraint
+                                .tag
+                                .as_deref()
+                                .unwrap_or("Unnamed");
+                            ui.label(format!("Constraint {constraint_idx}: {constraint_tag}"));
+                        } else {
+                            ui.label(format!("Constraint {constraint_idx} (invalid)"));
+                        }
+                        if ui.small_button("×").clicked() {
+                            constraints_to_remove.push(constraint_idx);
+                        }
+                    });
+                    ui.add_space(2.0);
+                }
+                
+                // Handle constraint removals
+                for &constraint_idx in &constraints_to_remove {
+                    if let Some(position) = state.model.positions.get_mut(pos_idx) {
+                        position.constraints.retain(|&idx| idx != constraint_idx);
+                        state.resolve();
                     }
                 }
             } else if let Some(constraint_idx) = state.selected_constraint {
                 // Show constraint details
                 ui.heading("Constraint Properties");
-                ui.add_space(8.0);
-                
+                    ui.add_space(8.0);
+                    
                 // Extract constraint data first to avoid borrow conflicts
                 use pointer_mk14::constraint::{Translation, Rotation};
                 let (current_tag, current_ref, current_op) = {
@@ -675,9 +777,9 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                 let mut new_op = current_op;
                 
                 // Editable tag field
-                ui.label("Tag:");
+                    ui.label("Tag:");
                 let mut tag_text = new_tag.clone().unwrap_or_default();
-                let response = ui.text_edit_singleline(&mut tag_text);
+                    let response = ui.text_edit_singleline(&mut tag_text);
                 if response.changed() {
                     new_tag = if tag_text.is_empty() {
                         None
@@ -692,7 +794,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                 ui.label("Acts on:");
                 let ref_display = if new_ref < ref_names.len() {
                     ref_names[new_ref].clone()
-                } else {
+                            } else {
                     format!("Position {new_ref} (invalid)")
                 };
                 egui::ComboBox::from_id_source("ref_position")
