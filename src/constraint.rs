@@ -73,6 +73,120 @@ impl Model {
         }
     }
 
+    /// Add a new position to the model
+    pub fn add_position(&mut self, tag: Option<String>, transform: RigidTransform) -> usize {
+        let index = self.positions.len();
+        self.positions.push(Position {
+            tag,
+            transform,
+            constraints: vec![],
+        });
+        index
+    }
+
+    /// Remove a position from the model
+    /// Also removes all constraints that reference this position or are owned by it
+    /// Returns true if the position was removed, false if index is invalid or is the origin
+    pub fn remove_position(&mut self, index: usize) -> bool {
+        if index == 0 || index >= self.positions.len() {
+            return false; // Can't remove origin or invalid index
+        }
+
+        // Collect constraint indices to remove
+        let mut constraints_to_remove: Vec<usize> = Vec::new();
+        
+        // Remove constraints owned by this position
+        if let Some(position) = self.positions.get(index) {
+            constraints_to_remove.extend_from_slice(&position.constraints);
+        }
+
+        // Remove constraints that reference this position
+        for (constraint_idx, constraint) in self.constraints.iter().enumerate() {
+            if constraint.reference == index {
+                constraints_to_remove.push(constraint_idx);
+            }
+        }
+
+        // Remove constraints in reverse order to maintain indices
+        constraints_to_remove.sort();
+        constraints_to_remove.reverse();
+        for &constraint_idx in &constraints_to_remove {
+            self.constraints.remove(constraint_idx);
+        }
+
+        // Remove the position
+        self.positions.remove(index);
+
+        // Update all constraint references and position constraint lists
+        // References to positions after the removed one need to be decremented
+        for constraint in &mut self.constraints {
+            if constraint.reference > index {
+                constraint.reference -= 1;
+            }
+        }
+
+        // Update position constraint lists (constraint indices may have shifted)
+        // Since we removed constraints in reverse order, we need to adjust indices
+        for position in &mut self.positions {
+            position.constraints.retain_mut(|constraint_idx| {
+                // Check if this constraint was removed
+                if constraints_to_remove.contains(constraint_idx) {
+                    return false; // This constraint was removed
+                }
+                // Adjust index: count how many removed constraints came before this one
+                let mut adjustment = 0;
+                for &removed_idx in &constraints_to_remove {
+                    if removed_idx < *constraint_idx {
+                        adjustment += 1;
+                    }
+                }
+                *constraint_idx -= adjustment;
+                true
+            });
+        }
+
+        true
+    }
+
+    /// Add a new constraint to the model
+    pub fn add_constraint(&mut self, tag: Option<String>, reference: PositionID, position: Operation) -> usize {
+        let index = self.constraints.len();
+        self.constraints.push(Constraint {
+            tag,
+            reference,
+            position,
+        });
+        index
+    }
+
+    /// Remove a constraint from the model
+    /// Also removes it from the position's constraint list that owns it
+    /// Returns true if the constraint was removed, false if index is invalid
+    pub fn remove_constraint(&mut self, index: usize) -> bool {
+        if index >= self.constraints.len() {
+            return false;
+        }
+
+        // Remove the constraint
+        self.constraints.remove(index);
+
+        // Remove the constraint from all positions' constraint lists and adjust indices
+        for position in &mut self.positions {
+            position.constraints.retain_mut(|constraint_idx| {
+                if *constraint_idx == index {
+                    false // Remove this constraint reference
+                } else if *constraint_idx > index {
+                    *constraint_idx -= 1; // Adjust index for constraints after the removed one
+                    true
+                } else {
+                    true // Keep constraints before the removed one
+                }
+            });
+        }
+
+        true
+    }
+
     /// Solve the model using the current transforms as the initial guess
     /// Updates the model's positions with the solved transforms
     pub fn solve(&mut self) -> Result<f64, String> {
@@ -145,11 +259,19 @@ pub fn build_five_bar_linkage() -> Model {
         constraints: vec![],
     });
     
+    // Create a single constraint to fix all positions to the XY plane (Z = 0)
+    let constraint_xy_plane_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        tag: Some("XY Plane".to_string()),
+        reference: 0, // origin
+        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
+    });
+    
     // Index 1: first_link
     // Initial guess: roughly 0.1 units from origin, slightly rotated
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
-        tag: None,
+        tag: Some("First Link Translation".to_string()),
         reference: 0, // origin
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
@@ -159,17 +281,10 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 0, // origin
         position: Operation::Rotation(Rotation { x: false, y: false, z: false, mag: 0.0 }),
     });
-    // Constraint to fix Z to 0 (XY plane constraint)
-    let constraint_z1_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 0, // origin
-        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
-    });
     model.positions.push(Position {
         tag: Some("First Link".to_string()),
         transform: create_initial_transform(0.1, 0.0, 0.0, 0.0, 0.0, 0.1),
-        constraints: vec![constraint1_idx, constraint2_idx, constraint_z1_idx],
+        constraints: vec![constraint1_idx, constraint2_idx, constraint_xy_plane_idx],
     });
 
     // Index 2: second_link
@@ -192,17 +307,10 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 1, // origin
         position: Operation::Rotation(Rotation { x: true, y: false, z: true, mag: std::f64::consts::PI / 2.0 }),
     });
-    // Constraint to fix Z to 0 (XY plane constraint)
-    let constraint_z2_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 0, // origin
-        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
-    });
     model.positions.push(Position {
         tag: Some("Second Link".to_string()),
         transform: create_initial_transform(0.2, 0.05, 0.0, 0.0, 0.0, 0.0),
-        constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx, constraint_z2_idx],
+        constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx, constraint_xy_plane_idx],
     });
 
     // Index 3: third_link
@@ -213,17 +321,10 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 2, // second_link
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
-    // Constraint to fix Z to 0 (XY plane constraint)
-    let constraint_z3_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 0, // origin
-        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
-    });
     model.positions.push(Position {
         tag: Some("Third Link".to_string()),
         transform: create_initial_transform(0.25, 0.15, 0.0, 0.0, 0.0, 0.0),
-        constraints: vec![constraint4_idx, constraint_z3_idx],
+        constraints: vec![constraint4_idx, constraint_xy_plane_idx],
     });
 
     // Index 4: fourth_link
@@ -240,17 +341,10 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 0, // origin
         position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
-    // Constraint to fix Z to 0 (XY plane constraint)
-    let constraint_z4_idx = model.constraints.len();
-    model.constraints.push(Constraint {
-        tag: None,
-        reference: 0, // origin
-        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
-    });
     model.positions.push(Position {
         tag: Some("Fourth Link".to_string()),
         transform: create_initial_transform(0.15, 0.2, 0.0, 0.0, 0.0, 0.0),
-        constraints: vec![constraint5_idx, constraint6_idx, constraint_z4_idx],
+        constraints: vec![constraint5_idx, constraint6_idx, constraint_xy_plane_idx],
     });
 
     model

@@ -437,39 +437,116 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
         .default_width(260.0)
         .show(ctx, |ui| {
             ui.heading("Positions");
-            ui.add_space(8.0);
-            for idx in 0..state.model.positions.len() {
-                let name = {
-                    let position = &state.model.positions[idx];
-                    position
-                        .tag
-                        .as_deref()
-                        .map(|tag| tag.to_string())
-                        .unwrap_or_else(|| format!("Position {idx}"))
-                };
-                let selected = state.selected_position == Some(idx);
-                if ui
-                    .selectable_label(selected, format!("{name} ({idx})"))
-                    .clicked()
-                {
-                    state.define_selected_position(idx);
+            ui.horizontal(|ui| {
+                if ui.button("+ Add").clicked() {
+                    use pointer_mk14::rigid_transform::RigidTransform;
+                    let new_idx = state.model.add_position(
+                        None,
+                        RigidTransform::identity(),
+                    );
+                    state.define_selected_position(new_idx);
+                    state.resolve();
                 }
+            });
+            ui.add_space(8.0);
+            let mut positions_to_remove = Vec::new();
+            for idx in 0..state.model.positions.len() {
+                ui.horizontal(|ui| {
+                    let name = {
+                        let position = &state.model.positions[idx];
+                        position
+                            .tag
+                            .as_deref()
+                            .map(|tag| tag.to_string())
+                            .unwrap_or_else(|| format!("Position {idx}"))
+                    };
+                    let selected = state.selected_position == Some(idx);
+                    if ui
+                        .selectable_label(selected, format!("{name} ({idx})"))
+                        .clicked()
+                    {
+                        state.define_selected_position(idx);
+                    }
+                    // Only show remove button for non-origin positions
+                    if idx > 0 {
+                        if ui.small_button("×").clicked() {
+                            positions_to_remove.push(idx);
+                        }
+                    }
+                });
                 ui.add_space(4.0);
+            }
+            // Handle position removals
+            for &idx in &positions_to_remove {
+                if state.model.remove_position(idx) {
+                    // Update selection if needed
+                    if state.selected_position == Some(idx) {
+                        state.selected_position = None;
+                    } else if let Some(selected) = state.selected_position {
+                        if selected > idx {
+                            state.selected_position = Some(selected - 1);
+                        }
+                    }
+                    state.resolve();
+                }
             }
             ui.add_space(12.0);
             ui.separator();
             ui.heading("Constraints");
-            ui.add_space(8.0);
-            for idx in 0..state.model.constraints.len() {
-                let tag = {
-                    let constraint = &state.model.constraints[idx];
-                    constraint.tag.clone()
-                }.unwrap_or_else(|| format!("{idx}"));
-                let selected = state.selected_constraint == Some(idx);
-                if ui.selectable_label(selected, format!("Constraint {idx}: {tag}")).clicked() {
-                    state.define_selected_constraint(idx);
+            ui.horizontal(|ui| {
+                if ui.button("+ Add").clicked() {
+                    use pointer_mk14::constraint::{Operation, Translation};
+                    // Add a default constraint referencing the first position
+                    let ref_pos = if state.model.positions.len() > 1 { 1 } else { 0 };
+                    let new_idx = state.model.add_constraint(
+                        None,
+                        ref_pos,
+                        Operation::Translation(Translation {
+                            x: false,
+                            y: false,
+                            z: false,
+                            mag: 0.1,
+                        }),
+                    );
+                    // Add the constraint to the first non-origin position if possible
+                    if ref_pos < state.model.positions.len() {
+                        state.model.positions[ref_pos].constraints.push(new_idx);
+                    }
+                    state.define_selected_constraint(new_idx);
+                    state.resolve();
                 }
+            });
+            ui.add_space(8.0);
+            let mut constraints_to_remove = Vec::new();
+            for idx in 0..state.model.constraints.len() {
+                ui.horizontal(|ui| {
+                    let tag = {
+                        let constraint = &state.model.constraints[idx];
+                        constraint.tag.clone()
+                    }.unwrap_or_else(|| format!("{idx}"));
+                    let selected = state.selected_constraint == Some(idx);
+                    if ui.selectable_label(selected, format!("Constraint {idx}: {tag}")).clicked() {
+                        state.define_selected_constraint(idx);
+                    }
+                    if ui.small_button("×").clicked() {
+                        constraints_to_remove.push(idx);
+                    }
+                });
                 ui.add_space(6.0);
+            }
+            // Handle constraint removals
+            for &idx in &constraints_to_remove {
+                if state.model.remove_constraint(idx) {
+                    // Update selection if needed
+                    if state.selected_constraint == Some(idx) {
+                        state.selected_constraint = None;
+                    } else if let Some(selected) = state.selected_constraint {
+                        if selected > idx {
+                            state.selected_constraint = Some(selected - 1);
+                        }
+                    }
+                    state.resolve();
+                }
             }
         });
     egui::SidePanel::right("properties")
@@ -531,21 +608,78 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                 ui.heading("Constraint Properties");
                 ui.add_space(8.0);
                 
-                // Get the current tag and reference position index first
-                let (current_tag, ref_pos_idx) = {
+                // Extract constraint data first to avoid borrow conflicts
+                use pointer_mk14::constraint::{Translation, Rotation};
+                let (current_tag, current_ref, current_op) = {
                     if let Some(constraint) = state.model.constraints.get(constraint_idx) {
-                        (constraint.tag.clone(), constraint.reference)
+                        let op_clone = match &constraint.position {
+                            Operation::Translation(t) => Operation::Translation(Translation {
+                                x: t.x,
+                                y: t.y,
+                                z: t.z,
+                                mag: t.mag,
+                            }),
+                            Operation::Rotation(r) => Operation::Rotation(Rotation {
+                                x: r.x,
+                                y: r.y,
+                                z: r.z,
+                                mag: r.mag,
+                            }),
+                            Operation::Fixed() => Operation::Fixed(),
+                        };
+                        (
+                            constraint.tag.clone(),
+                            constraint.reference,
+                            op_clone,
+                        )
                     } else {
-                        (None, 0)
+                        ui.label("Constraint not found");
+                        return;
                     }
                 };
                 
+                // Store original values for comparison
+                let original_tag = current_tag.clone();
+                let original_ref = current_ref;
+                let original_op = match &current_op {
+                    Operation::Translation(t) => Operation::Translation(Translation {
+                        x: t.x,
+                        y: t.y,
+                        z: t.z,
+                        mag: t.mag,
+                    }),
+                    Operation::Rotation(r) => Operation::Rotation(Rotation {
+                        x: r.x,
+                        y: r.y,
+                        z: r.z,
+                        mag: r.mag,
+                    }),
+                    Operation::Fixed() => Operation::Fixed(),
+                };
+                
+                // Prepare reference position names
+                let ref_names: Vec<String> = state.model.positions
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, pos)| {
+                        pos.tag
+                            .as_deref()
+                            .map(|t| format!("{t} ({idx})"))
+                            .unwrap_or_else(|| format!("Position {idx}"))
+                    })
+                    .collect();
+                
+                let mut needs_resolve = false;
+                let mut new_tag = current_tag;
+                let mut new_ref = current_ref;
+                let mut new_op = current_op;
+                
                 // Editable tag field
                 ui.label("Tag:");
-                let mut tag_text = current_tag.unwrap_or_default();
+                let mut tag_text = new_tag.clone().unwrap_or_default();
                 let response = ui.text_edit_singleline(&mut tag_text);
                 if response.changed() {
-                    state.model.constraints[constraint_idx].tag = if tag_text.is_empty() {
+                    new_tag = if tag_text.is_empty() {
                         None
                     } else {
                         Some(tag_text)
@@ -554,26 +688,160 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                 
                 ui.add_space(8.0);
                 
-                // Show what it acts on
+                // Editable reference position (acts on)
                 ui.label("Acts on:");
-                if let Some(ref_position) = state.model.positions.get(ref_pos_idx) {
-                    let ref_tag = ref_position
-                        .tag
-                        .as_deref()
-                        .map(|t| format!("{t} ({ref_pos_idx})"))
-                        .unwrap_or_else(|| format!("Position {ref_pos_idx}"));
-                    ui.label(format!("Reference: {ref_tag}"));
+                let ref_display = if new_ref < ref_names.len() {
+                    ref_names[new_ref].clone()
                 } else {
-                    ui.label(format!("Reference: Position {ref_pos_idx} (invalid)"));
-                }
+                    format!("Position {new_ref} (invalid)")
+                };
+                egui::ComboBox::from_id_source("ref_position")
+                    .selected_text(ref_display)
+                    .show_ui(ui, |ui| {
+                        for (idx, name) in ref_names.iter().enumerate() {
+                            if ui.selectable_value(&mut new_ref, idx, name.as_str()).clicked() {
+                                needs_resolve = true;
+                            }
+                        }
+                    });
                 
                 ui.add_space(8.0);
                 
-                // Show operation type
+                // Operation type dropdown
                 ui.label("Operation:");
-                if let Some(constraint) = state.model.constraints.get(constraint_idx) {
-                    let op_description = describe_operation(&constraint.position);
-                    ui.label(op_description);
+                let current_op_type = match &new_op {
+                    Operation::Translation(_) => "Translation",
+                    Operation::Rotation(_) => "Rotation",
+                    Operation::Fixed() => "Fixed",
+                };
+                
+                let mut selected_op = current_op_type;
+                egui::ComboBox::from_id_source("operation_type")
+                    .selected_text(selected_op)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(selected_op == "Translation", "Translation").clicked() {
+                            selected_op = "Translation";
+                        }
+                        if ui.selectable_label(selected_op == "Rotation", "Rotation").clicked() {
+                            selected_op = "Rotation";
+                        }
+                        if ui.selectable_label(selected_op == "Fixed", "Fixed").clicked() {
+                            selected_op = "Fixed";
+                        }
+                    });
+                
+                // If operation type changed, update the constraint
+                if selected_op != current_op_type {
+                    use pointer_mk14::constraint::{Translation, Rotation};
+                    // Preserve current values if switching between Translation and Rotation
+                    let (preserve_x, preserve_y, preserve_z, preserve_mag) = match &new_op {
+                        Operation::Translation(t) => (t.x, t.y, t.z, t.mag),
+                        Operation::Rotation(r) => (r.x, r.y, r.z, r.mag),
+                        Operation::Fixed() => (false, false, false, 0.0),
+                    };
+                    new_op = match selected_op {
+                        "Translation" => Operation::Translation(Translation {
+                            x: preserve_x,
+                            y: preserve_y,
+                            z: preserve_z,
+                            mag: preserve_mag,
+                        }),
+                        "Rotation" => Operation::Rotation(Rotation {
+                            x: preserve_x,
+                            y: preserve_y,
+                            z: preserve_z,
+                            mag: preserve_mag,
+                        }),
+                        "Fixed" => Operation::Fixed(),
+                        _ => new_op,
+                    };
+                    needs_resolve = true;
+                }
+                
+                // Show axis and magnitude controls for Translation and Rotation
+                match &mut new_op {
+                    Operation::Translation(trans) => {
+                        ui.add_space(8.0);
+                        ui.label("Axes:");
+                        ui.horizontal(|ui| {
+                            let mut x = !trans.x;
+                            let mut y = !trans.y;
+                            let mut z = !trans.z;
+                            if ui.checkbox(&mut x, "X").changed() {
+                                trans.x = !x;
+                                needs_resolve = true;
+                            }
+                            if ui.checkbox(&mut y, "Y").changed() {
+                                trans.y = !y;
+                                needs_resolve = true;
+                            }
+                            if ui.checkbox(&mut z, "Z").changed() {
+                                trans.z = !z;
+                                needs_resolve = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label("Magnitude:");
+                        let mut mag = trans.mag as f32;
+                        if ui.add(egui::Slider::new(&mut mag, 0.0..=10.0).text("mag")).changed() {
+                            trans.mag = mag as f64;
+                            needs_resolve = true;
+                        }
+                    }
+                    Operation::Rotation(rot) => {
+                        ui.add_space(8.0);
+                        ui.label("Axes:");
+                        ui.horizontal(|ui| {
+                            let mut x = !rot.x;
+                            let mut y = !rot.y;
+                            let mut z = !rot.z;
+                            if ui.checkbox(&mut x, "X").changed() {
+                                rot.x = !x;
+                                needs_resolve = true;
+                            }
+                            if ui.checkbox(&mut y, "Y").changed() {
+                                rot.y = !y;
+                                needs_resolve = true;
+                            }
+                            if ui.checkbox(&mut z, "Z").changed() {
+                                rot.z = !z;
+                                needs_resolve = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label("Magnitude:");
+                        let mut mag = rot.mag as f32;
+                        if ui.add(egui::Slider::new(&mut mag, 0.0..=std::f64::consts::PI as f32 * 2.0).text("mag")).changed() {
+                            rot.mag = mag as f64;
+                            needs_resolve = true;
+                        }
+                    }
+                    Operation::Fixed() => {
+                        // No additional controls for Fixed
+                    }
+                }
+                
+                // Apply changes if any were made
+                let tag_changed = new_tag != original_tag;
+                let ref_changed = new_ref != original_ref;
+                let op_changed = match (&new_op, &original_op) {
+                    (Operation::Translation(t1), Operation::Translation(t2)) => {
+                        t1.x != t2.x || t1.y != t2.y || t1.z != t2.z || (t1.mag - t2.mag).abs() > 1e-10
+                    }
+                    (Operation::Rotation(r1), Operation::Rotation(r2)) => {
+                        r1.x != r2.x || r1.y != r2.y || r1.z != r2.z || (r1.mag - r2.mag).abs() > 1e-10
+                    }
+                    (Operation::Fixed(), Operation::Fixed()) => false,
+                    _ => true, // Different operation types
+                };
+                
+                if needs_resolve || tag_changed || ref_changed || op_changed {
+                    if let Some(constraint) = state.model.constraints.get_mut(constraint_idx) {
+                        constraint.tag = new_tag;
+                        constraint.reference = new_ref;
+                        constraint.position = new_op;
+                    }
+                    state.resolve();
                 }
             } else {
                 // Nothing selected
