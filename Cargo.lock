@@ -4628,6 +4628,7 @@ dependencies = [
  "glam 0.25.0",
  "nalgebra",
  "notify",
+ "rand",
  "ratatui",
  "reqwest",
  "rhai",

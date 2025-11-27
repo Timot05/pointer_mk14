@@ -1,4 +1,4 @@
-use crate::constraint::{Model, ConstraintID, PositionID};
+use crate::constraint::{Model, ConstraintID, PositionID, Operation, Translation, Rotation, PointerTarget, PointerPosition};
 use crate::rigid_transform::RigidTransform;
 use tap::Pipe;
 
@@ -57,14 +57,24 @@ impl VisualModel {
         }
     }
 
-    pub fn add_axis_system(&mut self, transform: RigidTransform) {
-        self.model.add_position(None, transform)
-        .pipe(|position| self.positions.push(VisualPosition { position, position_type: VisualPositionType::AxisSystem }));
+    pub fn set_pointer_target(&mut self, pointer_target: PointerTarget) {
+        self.model.set_pointer_target(pointer_target);
     }
 
-    pub fn add_plane(&mut self, transform: RigidTransform) {
-        self.model.add_position(None, transform)
-        .pipe(|position| self.positions.push(VisualPosition { position, position_type: VisualPositionType::Plane }));
+    pub fn clear_pointer_target(&mut self) {
+        self.model.clear_pointer_target();
+    }
+
+    pub fn add_axis_system(&mut self, transform: RigidTransform) -> PositionID {
+        let position = self.model.add_position(None, transform);
+        self.positions.push(VisualPosition { position, position_type: VisualPositionType::AxisSystem });
+        position
+    }
+
+    pub fn add_plane(&mut self, transform: RigidTransform) -> PositionID {
+        let position = self.model.add_position(None, transform);
+        self.positions.push(VisualPosition { position, position_type: VisualPositionType::Plane });
+        position
     }
 
     pub fn add_axis(&mut self, transform: RigidTransform) {
@@ -83,8 +93,18 @@ impl VisualModel {
     }
 
     pub fn add_revolute_constraint(&mut self, position1: PositionID, position2: PositionID) {
+        let translation_constraint_id = Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.0 })
+        .pipe(|operation| self.model.add_constraint(None, position1, operation));
+        let rotation_constraint_id = Operation::Rotation(Rotation { x: false, y: false, z: true, mag: 0.0 })
+        .pipe(|operation| self.model.add_constraint(None, position1, operation));
+        self.model.add_constraint_to_position(position2, translation_constraint_id);
+        self.model.add_constraint_to_position(position2, rotation_constraint_id);
+        self.constraints.push(VisualConstraint { constraint_type: VisualConstraintType::Revolute(translation_constraint_id, rotation_constraint_id), runtime: false });
     }
-
+    
+    pub fn solve(&mut self) -> Result<f64, String> {
+        self.model.solve()
+    }
 }
 
 
@@ -142,4 +162,76 @@ fn test_add_and_remove_positions() {
     assert_eq!(visual_model.positions.len(), 2);
     assert!(matches!(visual_model.positions[0].position_type, VisualPositionType::Axis));
     assert!(matches!(visual_model.positions[1].position_type, VisualPositionType::Point));
+}
+
+#[test]
+fn test_revolute_constraint() {
+    let mut visual_model = VisualModel::new();
+    let pos1 = visual_model.add_axis_system(RigidTransform::identity());
+    let pos2 = visual_model.add_plane(RigidTransform::random());
+    visual_model.add_revolute_constraint(pos1, pos2);
+    
+    // Set pointer target: rotation log space [0.0, 0.0, 0.5]
+    let target_rotation = [0.0, 0.0, 0.5];
+    visual_model.set_pointer_target(PointerTarget { 
+        pointer_position: PointerPosition::RotPointer(target_rotation[0], target_rotation[1], target_rotation[2]), 
+        target_position: pos2 
+    });
+    
+    let result = visual_model.solve();
+    assert!(result.is_ok());
+    let residual = result.unwrap();
+    assert!(residual < 1e-6, "revolute constraint residual too large: {}", residual);
+    
+    // Verify that pos2 is at the expected pointer position
+    let actual_transform = visual_model.model.positions[pos2].transform;
+    
+    // Check rotation log space directly (pointer target is specified in log space)
+    let actual_rot_log = actual_transform.rotation.log();
+    let actual_rot_log_values = [
+        actual_rot_log[0].value(),
+        actual_rot_log[1].value(),
+        actual_rot_log[2].value(),
+    ];
+    
+    // Pointer target is a soft constraint (weight 0.001), so allow some tolerance
+    let pointer_tolerance = 1e-3;
+    let rot_tolerance = 1e-8; // 0.01 radians ≈ 0.57 degrees
+    assert!(
+        (actual_rot_log_values[0] - target_rotation[0]).abs() < rot_tolerance,
+        "Rotation X log space error too large: expected {}, got {}",
+        target_rotation[0],
+        actual_rot_log_values[0]
+    );
+    assert!(
+        (actual_rot_log_values[1] - target_rotation[1]).abs() < rot_tolerance,
+        "Rotation Y log space error too large: expected {}, got {}",
+        target_rotation[1],
+        actual_rot_log_values[1]
+    );
+    assert!(
+        (actual_rot_log_values[2] - target_rotation[2]).abs() < pointer_tolerance,
+        "Rotation Z log space error too large: expected {}, got {}",
+        target_rotation[2],
+        actual_rot_log_values[2]
+    );
+    
+    // Revolute constraint keeps translation at reference (pos1 is identity, so translation is zero)
+    let actual_trans = actual_transform.translation.to_array();
+    let trans_tolerance = 1e-8;
+    assert!(
+        actual_trans[0].value().abs() < trans_tolerance,
+        "Translation X error too large: {}",
+        actual_trans[0].value()
+    );
+    assert!(
+        actual_trans[1].value().abs() < trans_tolerance,
+        "Translation Y error too large: {}",
+        actual_trans[1].value()
+    );
+    assert!(
+        actual_trans[2].value().abs() < trans_tolerance,
+        "Translation Z error too large: {}",
+        actual_trans[2].value()
+    );
 }

@@ -48,14 +48,8 @@ pub enum PointerPosition {
 }
 
 pub struct PointerTarget {
-    pointer_position: PointerPosition,
-    target_position: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct PointerConfig {
+    pub pointer_position: PointerPosition,
     pub target_position: usize,
-    pub translation: [f64; 3],
 }
 
 pub struct Model {
@@ -71,6 +65,14 @@ impl Model {
             constraints: Vec::new(),
             pointer_target: None,
         }
+    }
+
+    pub fn set_pointer_target(&mut self, pointer_target: PointerTarget) {
+        self.pointer_target = Some(pointer_target);
+    }
+
+    pub fn clear_pointer_target(&mut self) {
+        self.pointer_target = None;
     }
 
     /// Add a new position to the model
@@ -157,6 +159,13 @@ impl Model {
             position,
         });
         index
+    }
+
+    pub fn add_constraint_to_position(&mut self, position_index: PositionID, constraint_index: ConstraintID) {
+        // Only add the constraint if it is not already present in the list
+        if !self.positions[position_index].constraints.contains(&constraint_index) {
+            self.positions[position_index].constraints.push(constraint_index);
+        }
     }
 
     /// Remove a constraint from the model
@@ -624,7 +633,7 @@ pub fn make_residual_fn(model: &Model) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
         
         // Evaluate pointer target constraint (soft constraint) if present
         // Weight factor: 0.01 means pointer target has 100x less effect than other constraints
-        const POINTER_TARGET_WEIGHT: f64 = 0.001;
+        const POINTER_TARGET_WEIGHT: f64 = 0.01;
         
         if let Some(pointer_target) = &model.pointer_target {
             let target_pos_idx = pointer_target.target_position;
@@ -1028,20 +1037,11 @@ fn test_solve_simple_example() {
     }
 }
 
-fn apply_pointer_config(model: &mut Model, pointer: Option<PointerConfig>) {
-    model.pointer_target = pointer.map(|cfg| PointerTarget {
-        pointer_position: PointerPosition::TransPointer(
-            cfg.translation[0],
-            cfg.translation[1],
-            cfg.translation[2],
-        ),
-        target_position: cfg.target_position,
-    });
-}
-
-pub fn solve_five_bar(pointer: Option<PointerConfig>) -> Result<Vec<RigidTransform>, String> {
+pub fn solve_five_bar(pointer: Option<PointerTarget>) -> Result<Vec<RigidTransform>, String> {
     let mut model = build_five_bar_linkage();
-    apply_pointer_config(&mut model, pointer);
+    if let Some(pointer) = pointer {
+        model.set_pointer_target(pointer);
+    }
     let initial_x = initial_guess_for_five_bar();
     let (solved_x, _final_residual) =
         solve_model(&model, &initial_x, 200, 1e-6).map_err(|e| format!("Solver failed: {}", e))?;
