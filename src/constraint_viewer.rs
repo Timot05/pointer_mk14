@@ -6,7 +6,7 @@ use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
-use pointer_mk14::constraint::{build_five_bar_linkage, Operation};
+use pointer_mk14::constraint::{build_five_bar_linkage, Operation, PointerTarget, PointerPosition};
 use pointer_mk14::rigid_transform::RigidTransform;
 use pointer_mk14::visual_model::VisualModel;
 
@@ -627,27 +627,25 @@ fn handle_drag(
                             let ray_dir = *ray.direction;
                             let new_pos = ray.origin + ray_dir * state.drag_plane_offset;
                             
-                            // Update the position transform
+                            // Check if position actually changed (avoid unnecessary solves)
                             let mut position_changed = false;
-                            if let Some(position) = state.visual_model.get_position_mut(pos_idx) {
+                            if let Some(position) = state.visual_model.get_position(pos_idx) {
                                 let current_pos = translation_vec3(&position.transform);
-                                // Only update if position actually changed (avoid unnecessary solves)
                                 if (current_pos - new_pos).length_squared() > 1e-6 {
-                                    // Update translation in the transform directly
-                                    use pointer_mk14::dual::Dual;
-                                    use pointer_mk14::translation::Translation as DualTranslation;
-                                    let new_translation = DualTranslation::make(
-                                        Dual::constant(new_pos.x as f64),
-                                        Dual::constant(new_pos.y as f64),
-                                        Dual::constant(new_pos.z as f64),
-                                    );
-                                    position.transform.translation = new_translation;
                                     position_changed = true;
                                 }
                             }
                             
-                            // Solve the model continuously as we drag
+                            // Use set_pointer_target to guide the position to the new location
                             if position_changed {
+                                state.visual_model.set_pointer_target(PointerTarget {
+                                    pointer_position: PointerPosition::TransPointer(
+                                        new_pos.x as f64,
+                                        new_pos.y as f64,
+                                        new_pos.z as f64,
+                                    ),
+                                    target_position: pos_idx,
+                                });
                                 state.resolve();
                             }
                         }
@@ -664,7 +662,9 @@ fn handle_drag_end(
 ) {
     if state.dragging_position.is_some() && mouse_buttons.just_released(MouseButton::Left) {
         state.dragging_position = None;
-        // Re-solve the model after dragging
+        // Clear the pointer target when dragging ends
+        state.visual_model.clear_pointer_target();
+        // Re-solve the model after dragging to settle into final position
         state.resolve();
     }
 }
