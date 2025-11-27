@@ -33,6 +33,9 @@ fn main() {
             (
                 orbit_camera_controls,
                 handle_selection_clicks,
+                handle_drag_start,
+                handle_drag,
+                handle_drag_end,
                 sync_point_transforms,
             ),
         )
@@ -47,11 +50,17 @@ struct ConstraintSceneState {
     selected_position: Option<usize>,
     selected_constraint: Option<usize>,
     centroid: Vec3,
+    dragging_position: Option<usize>,
+    drag_plane_offset: f32,
 }
 
 impl ConstraintSceneState {
     fn new() -> Self {
-        let model = build_five_bar_linkage();
+        let mut model = build_five_bar_linkage();
+        // Solve the model initially so positions are placed correctly
+        if let Err(err) = model.solve() {
+            eprintln!("Initial model solve failed: {err}");
+        }
         let centroid = model_centroid(&model);
         Self {
             model,
@@ -59,6 +68,8 @@ impl ConstraintSceneState {
             selected_position: None,
             selected_constraint: None,
             centroid,
+            dragging_position: None,
+            drag_plane_offset: 0.0,
         }
     }
 
@@ -185,12 +196,12 @@ fn setup_scene(
     });
 
     let axis_length = state.centroid.length().max(0.1);
-    let axis_thickness = (axis_length * 0.18).max(0.005);
+    let axis_thickness = (axis_length * 0.08).max(0.003);
 
     for (index, point) in state.model.positions.iter().enumerate() {
-        let radius = (axis_length * 0.4).max(0.01);
+        let radius = (axis_length * 0.2).max(0.005);
         let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
-        let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.18);
+        let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
         let material = materials.add(StandardMaterial {
             base_color,
             unlit: true,
@@ -275,15 +286,120 @@ fn handle_selection_clicks(
     mut state: ResMut<ConstraintSceneState>,
     point_visuals: Query<&PointVisualizer>,
 ) {
-    let mut updated = false;
     for event in click_events.read() {
         if let Ok(marker) = point_visuals.get(event.entity) {
             state.define_selected_position(marker.index);
-            updated = true;
+            // Don't start dragging on click - we'll handle that separately
         }
     }
+}
 
-    if updated {
+fn handle_drag_start(
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut state: ResMut<ConstraintSceneState>,
+    windows: Query<&Window>,
+    camera_query: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    point_visuals: Query<&PointVisualizer>,
+    point_transforms: Query<&Transform, (With<PointVisualizer>, Without<Camera>)>,
+) {
+    // Start dragging on left mouse button press if clicking on a position
+    if mouse_buttons.just_pressed(MouseButton::Left) && state.dragging_position.is_none() {
+        if let Ok(window) = windows.single() {
+            if let Some(cursor_pos) = window.cursor_position() {
+                if let Ok((camera, camera_transform)) = camera_query.single() {
+                    if let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_pos) {
+                        // Find the closest position sphere
+                        let mut closest_dist = f32::MAX;
+                        let mut closest_pos_idx = None;
+                        
+                        let ray_dir = *ray.direction;
+                        for (marker, transform) in point_visuals.iter().zip(point_transforms.iter()) {
+                            let sphere_pos = transform.translation;
+                            let to_sphere = sphere_pos - ray.origin;
+                            let t = to_sphere.dot(ray_dir);
+                            if t > 0.0 {
+                                let closest_point = ray.origin + ray_dir * t;
+                                let dist = (closest_point - sphere_pos).length();
+                                if dist < closest_dist && dist < 0.1 {
+                                    closest_dist = dist;
+                                    closest_pos_idx = Some(marker.index);
+                                }
+                            }
+                        }
+                        
+                        if let Some(pos_idx) = closest_pos_idx {
+                            if pos_idx > 0 {
+                                // Don't drag the origin (index 0)
+                                state.dragging_position = Some(pos_idx);
+                                // Calculate initial distance from camera to position for drag plane
+                                if let Some(position) = state.model.positions.get(pos_idx) {
+                                    let pos_world = translation_vec3(&position.transform);
+                                    let to_pos = pos_world - ray.origin;
+                                    state.drag_plane_offset = to_pos.dot(ray_dir);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handle_drag(
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut state: ResMut<ConstraintSceneState>,
+    windows: Query<&Window>,
+    camera_query: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+) {
+    if let Some(pos_idx) = state.dragging_position {
+        if mouse_buttons.pressed(MouseButton::Left) {
+            if let Ok(window) = windows.single() {
+                if let Some(cursor_pos) = window.cursor_position() {
+                    if let Ok((camera, camera_transform)) = camera_query.single() {
+                        if let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_pos) {
+                            // Calculate new position on the drag plane
+                            let ray_dir = *ray.direction;
+                            let new_pos = ray.origin + ray_dir * state.drag_plane_offset;
+                            
+                            // Update the position transform
+                            let mut position_changed = false;
+                            if let Some(position) = state.model.positions.get_mut(pos_idx) {
+                                let current_pos = translation_vec3(&position.transform);
+                                // Only update if position actually changed (avoid unnecessary solves)
+                                if (current_pos - new_pos).length_squared() > 1e-6 {
+                                    // Update translation in the transform directly
+                                    use pointer_mk14::dual::Dual;
+                                    use pointer_mk14::translation::Translation as DualTranslation;
+                                    let new_translation = DualTranslation::make(
+                                        Dual::constant(new_pos.x as f64),
+                                        Dual::constant(new_pos.y as f64),
+                                        Dual::constant(new_pos.z as f64),
+                                    );
+                                    position.transform.translation = new_translation;
+                                    position_changed = true;
+                                }
+                            }
+                            
+                            // Solve the model continuously as we drag
+                            if position_changed {
+                                state.resolve();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handle_drag_end(
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut state: ResMut<ConstraintSceneState>,
+) {
+    if state.dragging_position.is_some() && mouse_buttons.just_released(MouseButton::Left) {
+        state.dragging_position = None;
+        // Re-solve the model after dragging
         state.resolve();
     }
 }

@@ -119,6 +119,22 @@ impl Model {
     }
 }
 
+/// Helper function to create a RigidTransform from f64 values [tx, ty, tz, rx, ry, rz]
+fn create_initial_transform(tx: f64, ty: f64, tz: f64, rx: f64, ry: f64, rz: f64) -> RigidTransform {
+    let translation = DualTranslation::make(
+        Dual::constant(tx),
+        Dual::constant(ty),
+        Dual::constant(tz),
+    );
+    let rotation_tangent = [
+        Dual::constant(rx),
+        Dual::constant(ry),
+        Dual::constant(rz),
+    ];
+    let rotation = Quaternion::exp(&rotation_tangent);
+    RigidTransform::new(rotation, translation)
+}
+
 pub fn build_five_bar_linkage() -> Model {
     let mut model = Model::new();
     
@@ -130,11 +146,12 @@ pub fn build_five_bar_linkage() -> Model {
     });
     
     // Index 1: first_link
+    // Initial guess: roughly 0.1 units from origin, slightly rotated
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: None,
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
+        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
     let constraint2_idx = model.constraints.len();
     model.constraints.push(Constraint {
@@ -142,18 +159,26 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 0, // origin
         position: Operation::Rotation(Rotation { x: false, y: false, z: false, mag: 0.0 }),
     });
+    // Constraint to fix Z to 0 (XY plane constraint)
+    let constraint_z1_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        tag: None,
+        reference: 0, // origin
+        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
+    });
     model.positions.push(Position {
         tag: Some("First Link".to_string()),
-        transform: RigidTransform::identity(),
-        constraints: vec![constraint1_idx, constraint2_idx],
+        transform: create_initial_transform(0.1, 0.0, 0.0, 0.0, 0.0, 0.1),
+        constraints: vec![constraint1_idx, constraint2_idx, constraint_z1_idx],
     });
 
     // Index 2: second_link
+    // Initial guess: offset from first link
     let constraint3_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: None,
         reference: 1, // first_link
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
+        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
     let constraint44_idx = model.constraints.len();
     model.constraints.push(Constraint {
@@ -167,42 +192,65 @@ pub fn build_five_bar_linkage() -> Model {
         reference: 1, // origin
         position: Operation::Rotation(Rotation { x: true, y: false, z: true, mag: std::f64::consts::PI / 2.0 }),
     });
+    // Constraint to fix Z to 0 (XY plane constraint)
+    let constraint_z2_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        tag: None,
+        reference: 0, // origin
+        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
+    });
     model.positions.push(Position {
         tag: Some("Second Link".to_string()),
-        transform: RigidTransform::identity(),
-        constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx],
+        transform: create_initial_transform(0.2, 0.05, 0.0, 0.0, 0.0, 0.0),
+        constraints: vec![constraint3_idx, constraint44_idx, constraint444_idx, constraint_z2_idx],
     });
 
     // Index 3: third_link
+    // Initial guess: extend arc from second link
     let constraint4_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: None,
         reference: 2, // second_link
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
+        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+    });
+    // Constraint to fix Z to 0 (XY plane constraint)
+    let constraint_z3_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        tag: None,
+        reference: 0, // origin
+        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
     });
     model.positions.push(Position {
         tag: Some("Third Link".to_string()),
-        transform: RigidTransform::identity(),
-        constraints: vec![constraint4_idx],
+        transform: create_initial_transform(0.25, 0.15, 0.0, 0.0, 0.0, 0.0),
+        constraints: vec![constraint4_idx, constraint_z3_idx],
     });
 
     // Index 4: fourth_link
+    // Initial guess: closing loop back towards origin
     let constraint5_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: None,
         reference: 3, // third_link
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
+        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
     });
     let constraint6_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: None,
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.1 }),
+        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+    });
+    // Constraint to fix Z to 0 (XY plane constraint)
+    let constraint_z4_idx = model.constraints.len();
+    model.constraints.push(Constraint {
+        tag: None,
+        reference: 0, // origin
+        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
     });
     model.positions.push(Position {
         tag: Some("Fourth Link".to_string()),
-        transform: RigidTransform::identity(),
-        constraints: vec![constraint5_idx, constraint6_idx],
+        transform: create_initial_transform(0.15, 0.2, 0.0, 0.0, 0.0, 0.0),
+        constraints: vec![constraint5_idx, constraint6_idx, constraint_z4_idx],
     });
 
     model
