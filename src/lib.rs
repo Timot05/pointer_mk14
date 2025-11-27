@@ -10,5 +10,6 @@ pub mod rigid_transform;
 pub mod script;
 pub mod server;
 pub mod translation;
+pub mod visual_model;
 
 pub use model::Model;

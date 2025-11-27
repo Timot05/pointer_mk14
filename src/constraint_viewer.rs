@@ -8,6 +8,7 @@ use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryE
 use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
 use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation};
 use pointer_mk14::rigid_transform::RigidTransform;
+use pointer_mk14::visual_model::VisualPosition;
 
 fn main() {
     let scene_state = ConstraintSceneState::new();
@@ -49,6 +50,17 @@ fn main() {
         .run();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InteractionMode {
+    Normal,
+    AddPosition,
+    AddConstraintWaitingReference,
+    AddConstraintWaitingTarget,
+    AddMultipleConstraintsWaitingReference,
+    AddMultipleConstraintsWaitingTarget,
+    SelectWorksheet,
+}
+
 #[derive(Resource)]
 struct ConstraintSceneState {
     model: Model,
@@ -59,9 +71,10 @@ struct ConstraintSceneState {
     dragging_position: Option<usize>,
     drag_plane_offset: f32,
     worksheet_position: Option<usize>,
-    adding_position: bool,
-    selecting_worksheet_position: bool,
+    mode: InteractionMode,
     error_message: Option<String>,
+    constraint_reference_position: Option<usize>,
+    last_button_click_time: Option<f64>,
 }
 
 impl ConstraintSceneState {
@@ -82,9 +95,10 @@ impl ConstraintSceneState {
             dragging_position: None,
             drag_plane_offset: 0.0,
             worksheet_position: None,
-            adding_position: false,
-            selecting_worksheet_position: false,
+            mode: InteractionMode::Normal,
             error_message: None,
+            constraint_reference_position: None,
+            last_button_click_time: None,
         }
     }
 
@@ -360,13 +374,96 @@ fn handle_selection_clicks(
     for event in click_events.read() {
         if let Ok(marker) = point_visuals.get(event.entity) {
             // If we're in worksheet selection mode, set the worksheet position
-            if state.selecting_worksheet_position {
-                state.worksheet_position = Some(marker.index);
-                state.selecting_worksheet_position = false;
-                state.error_message = None; // Clear any errors
-            } else {
-                state.define_selected_position(marker.index);
-                // Don't start dragging on click - we'll handle that separately
+            match state.mode {
+                InteractionMode::SelectWorksheet => {
+                    state.worksheet_position = Some(marker.index);
+                    state.mode = InteractionMode::Normal;
+                    state.error_message = None; // Clear any errors
+                }
+                InteractionMode::AddConstraintWaitingReference | InteractionMode::AddMultipleConstraintsWaitingReference => {
+                    // First click: set reference position
+                    state.constraint_reference_position = Some(marker.index);
+                    if state.mode == InteractionMode::AddConstraintWaitingReference {
+                        state.mode = InteractionMode::AddConstraintWaitingTarget;
+                    } else {
+                        state.mode = InteractionMode::AddMultipleConstraintsWaitingTarget;
+                    }
+                    state.error_message = None;
+                }
+                InteractionMode::AddConstraintWaitingTarget | InteractionMode::AddMultipleConstraintsWaitingTarget => {
+                    // Second click: create constraint and add to target position
+                    if let Some(ref_pos) = state.constraint_reference_position {
+                        // Get operation from selected constraint as template, or use default
+                        use pointer_mk14::constraint::{Operation, Translation};
+                        let operation = if let Some(template_idx) = state.selected_constraint {
+                            if let Some(template_constraint) = state.model.constraints.get(template_idx) {
+                                // Clone the operation from template
+                                match &template_constraint.position {
+                                    Operation::Translation(t) => Operation::Translation(Translation {
+                                        x: t.x,
+                                        y: t.y,
+                                        z: t.z,
+                                        mag: t.mag,
+                                    }),
+                                    Operation::Rotation(r) => Operation::Rotation(pointer_mk14::constraint::Rotation {
+                                        x: r.x,
+                                        y: r.y,
+                                        z: r.z,
+                                        mag: r.mag,
+                                    }),
+                                    Operation::Fixed() => Operation::Fixed(),
+                                }
+                            } else {
+                                // Default operation
+                                Operation::Translation(Translation {
+                                    x: false,
+                                    y: false,
+                                    z: false,
+                                    mag: 0.1,
+                                })
+                            }
+                        } else {
+                            // Default operation
+                            Operation::Translation(Translation {
+                                x: false,
+                                y: false,
+                                z: false,
+                                mag: 0.1,
+                            })
+                        };
+                        
+                        // Create new constraint with reference position
+                        let new_constraint_idx = state.model.add_constraint(None, ref_pos, operation);
+                        
+                        // Add constraint to target position
+                        if let Some(position) = state.model.positions.get_mut(marker.index) {
+                            if !position.constraints.contains(&new_constraint_idx) {
+                                position.constraints.push(new_constraint_idx);
+                                state.define_selected_constraint(new_constraint_idx);
+                                state.resolve();
+                                
+                                // Exit single constraint mode, stay in multiple mode
+                                if state.mode == InteractionMode::AddConstraintWaitingTarget {
+                                    state.mode = InteractionMode::Normal;
+                                    state.constraint_reference_position = None;
+                                } else {
+                                    // Reset to waiting for reference for next constraint
+                                    state.mode = InteractionMode::AddMultipleConstraintsWaitingReference;
+                                    state.constraint_reference_position = None;
+                                }
+                            } else {
+                                state.error_message = Some("Position already has this constraint.".to_string());
+                            }
+                        }
+                    } else {
+                        state.error_message = Some("No reference position set.".to_string());
+                        state.mode = InteractionMode::Normal;
+                    }
+                }
+                _ => {
+            state.define_selected_position(marker.index);
+            // Don't start dragging on click - we'll handle that separately
+                }
             }
         }
     }
@@ -380,8 +477,8 @@ fn handle_drag_start(
     point_visuals: Query<&PointVisualizer>,
     point_transforms: Query<&Transform, (With<PointVisualizer>, Without<Camera>)>,
 ) {
-    // Don't start dragging if we're in add position mode or selecting worksheet position mode
-    if state.adding_position || state.selecting_worksheet_position {
+    // Don't start dragging if we're in a special mode
+    if state.mode != InteractionMode::Normal {
         return;
     }
     // Start dragging on left mouse button press if clicking on a position
@@ -753,7 +850,7 @@ fn handle_add_position_click(
     worksheet_query: Query<&Transform, (With<WorksheetPlane>, Without<Camera>)>,
 ) {
     // Only handle clicks when in add position mode
-    if !state.adding_position {
+    if state.mode != InteractionMode::AddPosition {
         return;
     }
     
@@ -900,7 +997,7 @@ fn handle_add_position_click(
     
     state.define_selected_position(new_idx);
     state.resolve();
-    // Don't exit add position mode - stay in it so user can add more positions
+    // Stay in add position mode so user can add more positions
 }
 
 fn draw_ui(
@@ -917,17 +1014,6 @@ fn draw_ui(
         .default_width(260.0)
         .show(ctx, |ui| {
             ui.heading("Positions");
-            ui.horizontal(|ui| {
-                if ui.button("+ Add").clicked() {
-                    use pointer_mk14::rigid_transform::RigidTransform;
-                    let new_idx = state.model.add_position(
-                        None,
-                        RigidTransform::identity(),
-                    );
-                    state.define_selected_position(new_idx);
-                    state.resolve();
-                }
-            });
             ui.add_space(8.0);
             let mut positions_to_remove = Vec::new();
             for idx in 0..state.model.positions.len() {
@@ -1009,27 +1095,6 @@ fn draw_ui(
             ui.add_space(12.0);
             ui.separator();
             ui.heading("Constraints");
-            ui.horizontal(|ui| {
-                if ui.button("+ Add").clicked() {
-                    use pointer_mk14::constraint::{Operation, Translation};
-                    // Add a default constraint referencing the first position
-                    let ref_pos = if state.model.positions.len() > 1 { 1 } else { 0 };
-                    let new_idx = state.model.add_constraint(
-                        None,
-                        ref_pos,
-                        Operation::Translation(Translation {
-                            x: false,
-                            y: false,
-                            z: false,
-                            mag: 0.1,
-                        }),
-                    );
-                    // Don't automatically add the constraint to any position
-                    // User can add it manually from the position properties panel
-                    state.define_selected_constraint(new_idx);
-                    state.resolve();
-                }
-            });
             ui.add_space(8.0);
             let mut constraints_to_remove = Vec::new();
             for idx in 0..state.model.constraints.len() {
@@ -1458,97 +1523,138 @@ fn draw_ui(
                 .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(100, 100, 120, 200)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.heading("Worksheet");
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Pos:");
-                            
-                            // Build position names
-                            let worksheet_names: Vec<String> = state.model.positions
-                                .iter()
-                                .enumerate()
-                                .map(|(idx, pos)| {
-                                    pos.tag
-                                        .as_deref()
-                                        .map(|t| format!("{t} ({idx})"))
-                                        .unwrap_or_else(|| format!("Position {idx}"))
-                                })
-                                .collect();
-                            
-                            let worksheet_display = if let Some(ws_idx) = state.worksheet_position {
-                                if ws_idx < worksheet_names.len() {
-                                    worksheet_names[ws_idx].clone()
-                                } else {
-                                    format!("Position {ws_idx} (invalid)")
-                                }
-                            } else {
-                                "None".to_string()
-                            };
-                            
-                            egui::ComboBox::from_id_source("worksheet_position_float")
-                                .selected_text(worksheet_display)
-                                .width(180.0)
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(state.worksheet_position.is_none(), "None").clicked() {
-                                        state.worksheet_position = None;
-                                    }
-                                    for (idx, name) in worksheet_names.iter().enumerate() {
-                                        if ui.selectable_value(&mut state.worksheet_position, Some(idx), name.as_str()).clicked() {
-                                            // Value is already set by selectable_value
-                                        }
-                                    }
-                                });
-                        });
+
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             // Worksheet position selection button
-                            let select_button_text = if state.selecting_worksheet_position {
+                            let select_button_text = if state.mode == InteractionMode::SelectWorksheet {
                                 "Cancel Select"
                             } else {
                                 "Select Worksheet"
                             };
-                            let select_button_color = if state.selecting_worksheet_position {
+                            let select_button_color = if state.mode == InteractionMode::SelectWorksheet {
                                 egui::Color32::from_rgb(200, 100, 100)
                             } else {
                                 egui::Color32::from_rgb(150, 150, 200)
                             };
                             
-                            let select_button = egui::Button::new(select_button_text)
+                            let select_button = egui::Button::new(egui::RichText::new(select_button_text).color(egui::Color32::BLACK))
                                 .fill(select_button_color);
                             
                             if ui.add(select_button).clicked() {
-                                state.selecting_worksheet_position = !state.selecting_worksheet_position;
-                                state.adding_position = false; // Exit add mode if entering select mode
+                                if state.mode == InteractionMode::SelectWorksheet {
+                                    state.mode = InteractionMode::Normal;
+                                } else {
+                                    state.mode = InteractionMode::SelectWorksheet;
+                                }
                                 state.error_message = None; // Clear error when toggling
                             }
                             
                             // Add position button
-                            let button_text = if state.adding_position {
+                            let button_text = if state.mode == InteractionMode::AddPosition {
                                 "Cancel Add"
                             } else {
                                 "+ Add Position"
                             };
-                            let button_color = if state.adding_position {
+                            let button_color = if state.mode == InteractionMode::AddPosition {
                                 egui::Color32::from_rgb(200, 100, 100)
                             } else {
                                 egui::Color32::from_rgb(100, 150, 200)
                             };
                             
-                            let button = egui::Button::new(button_text)
+                            let button = egui::Button::new(egui::RichText::new(button_text).color(egui::Color32::BLACK))
                                 .fill(button_color);
                             
                             if ui.add(button).clicked() {
-                                state.adding_position = !state.adding_position;
-                                state.selecting_worksheet_position = false; // Exit select mode if entering add mode
+                                if state.mode == InteractionMode::AddPosition {
+                                    state.mode = InteractionMode::Normal;
+                                } else {
+                                    state.mode = InteractionMode::AddPosition;
+                                }
                                 state.error_message = None; // Clear error when toggling
                             }
                         });
                         ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            // Add constraint button with double-click detection
+                            let constraint_button_text = match state.mode {
+                                InteractionMode::AddConstraintWaitingReference | 
+                                InteractionMode::AddConstraintWaitingTarget => "Cancel",
+                                InteractionMode::AddMultipleConstraintsWaitingReference |
+                                InteractionMode::AddMultipleConstraintsWaitingTarget => "Cancel (Multiple)",
+                                _ => "+ Add Constraint",
+                            };
+                            let constraint_button_color = match state.mode {
+                                InteractionMode::AddConstraintWaitingReference |
+                                InteractionMode::AddConstraintWaitingTarget |
+                                InteractionMode::AddMultipleConstraintsWaitingReference |
+                                InteractionMode::AddMultipleConstraintsWaitingTarget => {
+                                    egui::Color32::from_rgb(200, 100, 100)
+                                }
+                                _ => egui::Color32::from_rgb(150, 200, 100),
+                            };
+                            
+                            let constraint_button = egui::Button::new(egui::RichText::new(constraint_button_text).color(egui::Color32::BLACK))
+                                .fill(constraint_button_color);
+                            
+                            let button_response = ui.add(constraint_button);
+                            
+                            // Handle button clicks with double-click detection
+                            if button_response.clicked() {
+                                let current_time = ctx.input(|i| i.time);
+                                let is_double_click = if let Some(last_time) = state.last_button_click_time {
+                                    (current_time - last_time) < 0.5 // 500ms double-click window
+                                } else {
+                                    false
+                                };
+                                
+                                state.last_button_click_time = Some(current_time);
+                                
+                                // Check if we're canceling
+                                if matches!(state.mode, 
+                                    InteractionMode::AddConstraintWaitingReference |
+                                    InteractionMode::AddConstraintWaitingTarget |
+                                    InteractionMode::AddMultipleConstraintsWaitingReference |
+                                    InteractionMode::AddMultipleConstraintsWaitingTarget) {
+                                    state.mode = InteractionMode::Normal;
+                                    state.constraint_reference_position = None;
+                                    state.error_message = None;
+                                } else {
+                                    // Enter constraint creation mode (constraint selection is optional - used as template)
+                                    if is_double_click {
+                                        // Double click: enter multiple constraint mode
+                                        state.mode = InteractionMode::AddMultipleConstraintsWaitingReference;
+                                    } else {
+                                        // Single click: enter single constraint mode
+                                        state.mode = InteractionMode::AddConstraintWaitingReference;
+                                    }
+                                    state.constraint_reference_position = None;
+                                    state.error_message = None;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
                         // Status messages
-                        if state.selecting_worksheet_position {
-                            ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on a position to set as worksheet");
-                        } else if state.adding_position {
-                            ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add position");
+                        match state.mode {
+                            InteractionMode::SelectWorksheet => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on a position to set as worksheet");
+                            }
+                            InteractionMode::AddPosition => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add position");
+                            }
+                            InteractionMode::AddConstraintWaitingReference => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on reference position (first click)");
+                            }
+                            InteractionMode::AddConstraintWaitingTarget => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on target position (second click)");
+                            }
+                            InteractionMode::AddMultipleConstraintsWaitingReference => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Multiple mode: Click on reference position");
+                            }
+                            InteractionMode::AddMultipleConstraintsWaitingTarget => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Multiple mode: Click on target position");
+                            }
+                            _ => {}
                         }
                         
                         // Show error message if any

@@ -24,8 +24,8 @@ pub enum Operation {
     Fixed(),
 }
 
-type ConstraintID = usize;
-type PositionID = usize;
+pub type ConstraintID = usize;
+pub type PositionID = usize;
 
 pub struct Constraint {
     pub tag: Option<String>,
@@ -701,12 +701,12 @@ pub fn solve_model(
         let residuals: Vec<f64> = residuals_dual.iter().map(|r| r.value()).collect();
         let residual_norm: f64 = residuals.iter().map(|r| r * r).sum::<f64>().sqrt();
         
-        if iteration == 0 {
-            eprintln!("Initial residual norm: {}", residual_norm);
-        }
+        // if iteration == 0 {
+        //     eprintln!("Initial residual norm: {}", residual_norm);
+        // }
         
         if residual_norm < residual_tol {
-            eprintln!("Converged at iteration {} with residual: {}", iteration, residual_norm);
+            // eprintln!("Converged at iteration {} with residual: {}", iteration, residual_norm);
             return Ok((x, residual_norm));
         }
         
@@ -730,10 +730,10 @@ pub fn solve_model(
         let mut lambda_try = lambda;
         let mut step_taken = false;
         
-        if iteration == 0 {
-            eprintln!("J^T r: {:?}", jtr.as_slice());
-            eprintln!("Residuals: {:?}", residuals);
-        }
+        // if iteration == 0 {
+        //     eprintln!("J^T r: {:?}", jtr.as_slice());
+        //     eprintln!("Residuals: {:?}", residuals);
+        // }
         
         for retry in 0..max_retries {
             let mut h = jtj.clone();
@@ -744,10 +744,10 @@ pub fn solve_model(
                 // The equation (J^T J + λI) δ = -J^T r already has the correct sign
                 let x_trial: Vec<f64> = x.iter().zip(delta.iter()).map(|(xi, di)| xi + di).collect();
                 
-                if iteration == 0 && retry == 0 {
-                    eprintln!("Delta (step): {:?}", delta.as_slice());
-                    eprintln!("x_trial: {:?}", x_trial);
-                }
+                // if iteration == 0 && retry == 0 {
+                //     eprintln!("Delta (step): {:?}", delta.as_slice());
+                //     eprintln!("x_trial: {:?}", x_trial);
+                // }
                 
                 // Check for NaN or infinite values
                 if x_trial.iter().any(|v| !v.is_finite()) {
@@ -760,9 +760,9 @@ pub fn solve_model(
                 let residuals_trial: Vec<f64> = residuals_trial_dual.iter().map(|r| r.value()).collect();
                 let residual_norm_trial: f64 = residuals_trial.iter().map(|r| r * r).sum::<f64>().sqrt();
                 
-                if iteration == 0 && retry == 0 {
-                    eprintln!("Residual norm trial: {}, current: {}", residual_norm_trial, residual_norm);
-                }
+                // if iteration == 0 && retry == 0 {
+                //     eprintln!("Residual norm trial: {}, current: {}", residual_norm_trial, residual_norm);
+                // }
                 
                 if residual_norm_trial.is_finite() && residual_norm_trial < residual_norm {
                     x = x_trial;
@@ -771,9 +771,9 @@ pub fn solve_model(
                     break;
                 }
             } else {
-                if iteration == 0 && retry == 0 {
-                    eprintln!("Failed to solve linear system");
-                }
+                // if iteration == 0 && retry == 0 {
+                //     eprintln!("Failed to solve linear system");
+                // }
             }
             
             lambda_try *= lambda_up;
@@ -781,21 +781,21 @@ pub fn solve_model(
         
         if !step_taken {
             consecutive_failures += 1;
-            eprintln!("No step taken at iteration {}, residual norm = {} (consecutive failures: {})", 
-                iteration, residual_norm, consecutive_failures);
+            // eprintln!("No step taken at iteration {}, residual norm = {} (consecutive failures: {})", 
+                // iteration, residual_norm, consecutive_failures);
             // Increase lambda and continue, but stop if we've had too many consecutive failures
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
-                eprintln!("Stopping after {} consecutive failures without progress", consecutive_failures);
+                // eprintln!("Stopping after {} consecutive failures without progress", consecutive_failures);
                 break;
             }
             // Increase lambda and continue
             lambda *= lambda_up * 2.0;
-            eprintln!("Increasing lambda to {} and continuing", lambda);
+            // eprintln!("Increasing lambda to {} and continuing", lambda);
             continue;
         } else {
             consecutive_failures = 0; // Reset counter on successful step
             if iteration < 5 || iteration % 10 == 0 {
-                eprintln!("Iteration {}: residual norm = {}", iteration, residual_norm);
+                // eprintln!("Iteration {}: residual norm = {}", iteration, residual_norm);
             }
         }
     }
@@ -804,7 +804,7 @@ pub fn solve_model(
     let final_residuals_dual = residual_fn(&inputs_final);
     let final_residuals: Vec<f64> = final_residuals_dual.iter().map(|r| r.value()).collect();
     let final_norm: f64 = final_residuals.iter().map(|r| r * r).sum::<f64>().sqrt();
-    eprintln!("Solver finished with final residual: {}", final_norm);
+    // eprintln!("Solver finished with final residual: {}", final_norm);
     Ok((x, final_norm))
 }
 
