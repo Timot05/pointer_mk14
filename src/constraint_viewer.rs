@@ -5,11 +5,9 @@ use bevy::prelude::*;
 use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
-use bevy_picking::prelude::{Click, Drag, MeshPickingPlugin, Out, Over, Pickable, Pointer};
-use pointer_mk14::constraint::{five_bar_position_tags, solve_five_bar, PointerConfig, Model, build_five_bar_linkage};
+use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
+use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation};
 use pointer_mk14::rigid_transform::RigidTransform;
-
-const POINTER_AXIS_SCALE: f32 = 1.25;
 
 fn main() {
     let scene_state = ConstraintSceneState::new();
@@ -35,11 +33,7 @@ fn main() {
             (
                 orbit_camera_controls,
                 handle_selection_clicks,
-                handle_pointer_drag,
-                update_hover_highlights,
                 sync_point_transforms,
-                sync_pointer_gizmo,
-                draw_position_axes.after(update_hover_highlights),
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_ui)
@@ -58,46 +52,29 @@ struct ConstraintSceneState {
 impl ConstraintSceneState {
     fn new() -> Self {
         let model = build_five_bar_linkage();
+        let centroid = model_centroid(&model);
         Self {
             model,
             camera_offset: Vec3::new(0.0, 0.0, 5.0),
             selected_position: None,
             selected_constraint: None,
-            centroid: Vec3::ZERO,
+            centroid,
         }
     }
 
     fn define_selected_position(&mut self, index: usize) {
         self.selected_position = Some(index);
+        self.selected_constraint = None; // Deselect constraint when selecting position
     }
 
     fn define_selected_constraint(&mut self, index: usize) {
         self.selected_constraint = Some(index);
+        self.selected_position = None; // Deselect position when selecting constraint
     }
 
     fn resolve(&mut self) {
-        self.model.solve();
-    }
-}
-
-impl PointData {
-    fn new(position: Vec3, is_origin: bool) -> Self {
-        Self {
-            position,
-            is_origin,
-            hovered_point: false,
-            axis_hover: [false; 3],
-        }
-    }
-}
-
-impl PointerState {
-    fn new(target_position: usize, translation: Vec3) -> Self {
-        Self {
-            target_position,
-            translation,
-            hovered_center: false,
-            axis_hover: [false; 3],
+        if let Err(err) = self.model.solve() {
+            eprintln!("Model solve failed: {err}");
         }
     }
 }
@@ -110,14 +87,6 @@ struct PointVisualizer {
 #[derive(Component)]
 struct PointAxis {
     point_index: usize,
-    axis: AxisKind,
-}
-
-#[derive(Component)]
-struct PointerCenter;
-
-#[derive(Component)]
-struct PointerAxis {
     axis: AxisKind,
     length: f32,
 }
@@ -138,14 +107,6 @@ enum AxisKind {
 }
 
 impl AxisKind {
-    fn index(self) -> usize {
-        match self {
-            AxisKind::X => 0,
-            AxisKind::Y => 1,
-            AxisKind::Z => 2,
-        }
-    }
-
     fn direction(self) -> Vec3 {
         match self {
             AxisKind::X => Vec3::X,
@@ -162,13 +123,6 @@ impl AxisKind {
         }
     }
 
-    fn label(self) -> &'static str {
-        match self {
-            AxisKind::X => "X",
-            AxisKind::Y => "Y",
-            AxisKind::Z => "Z",
-        }
-    }
 }
 
 fn translation_vec3(transform: &RigidTransform) -> Vec3 {
@@ -178,6 +132,17 @@ fn translation_vec3(transform: &RigidTransform) -> Vec3 {
         trans.y.value() as f32,
         trans.z.value() as f32,
     )
+}
+
+fn model_centroid(model: &Model) -> Vec3 {
+    if model.positions.is_empty() {
+        return Vec3::ZERO;
+    }
+    let mut accum = Vec3::ZERO;
+    for position in &model.positions {
+        accum += translation_vec3(&position.transform);
+    }
+    accum / model.positions.len() as f32
 }
 
 fn setup_scene(
@@ -263,57 +228,11 @@ fn setup_scene(
                 PointAxis {
                     point_index: index,
                     axis,
+                    length: axis_length,
                 },
                 Pickable::default(),
             ));
         }
-    }
-
-    // Pointer gizmo (initially hidden)
-    let pointer_radius = (axis_length * 0.5).max(0.015);
-    let pointer_mesh = meshes.add(Mesh::from(Sphere::new(pointer_radius)));
-    let pointer_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.3, 0.3).with_alpha(0.3),
-        unlit: true,
-        alpha_mode: AlphaMode::Blend,
-        ..default()
-    });
-    commands.spawn((
-        Mesh3d(pointer_mesh),
-        MeshMaterial3d(pointer_material),
-        Transform::from_translation(Vec3::ZERO),
-        Visibility::Hidden,
-        NotShadowCaster,
-        NotShadowReceiver,
-        PointerCenter,
-        Pickable::default(),
-    ));
-
-    let pointer_length = axis_length * POINTER_AXIS_SCALE;
-    let pointer_thickness = (axis_thickness * 0.8).max(0.004);
-    for axis in [AxisKind::X, AxisKind::Y, AxisKind::Z] {
-        let mesh_handle = meshes.add(Mesh::from(Cuboid::from_size(
-            axis.cuboid_size(pointer_length, pointer_thickness),
-        )));
-        let material_handle = materials.add(StandardMaterial {
-            base_color: axis_material_color(axis, false).with_alpha(0.45),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        });
-        commands.spawn((
-            Mesh3d(mesh_handle),
-            MeshMaterial3d(material_handle),
-            Transform::from_translation(Vec3::ZERO),
-            Visibility::Hidden,
-            NotShadowCaster,
-            NotShadowReceiver,
-            PointerAxis {
-                axis,
-                length: pointer_length,
-            },
-            Pickable::default(),
-        ));
     }
 }
 
@@ -369,170 +288,6 @@ fn handle_selection_clicks(
     }
 }
 
-fn handle_pointer_drag(
-    mut drag_events: MessageReader<Pointer<Drag>>,
-    mut state: ResMut<ConstraintSceneState>,
-    pointer_axes: Query<&PointerAxis>,
-    pointer_center: Query<Entity, With<PointerCenter>>,
-    camera_query: Query<&GlobalTransform, With<Camera3d>>,
-    windows: Query<&Window>,
-) {
-    if state.pointer.is_none() {
-        return;
-    }
-    let Some(camera_transform) = camera_query.iter().next() else {
-        return;
-    };
-    let Some(window) = windows.iter().next() else {
-        return;
-    };
-    let rotation = camera_transform.compute_transform().rotation;
-    let camera_pos = camera_transform.compute_transform().translation;
-    let right = rotation * Vec3::X;
-    let up = rotation * Vec3::Y;
-    let pointer_center_entity = pointer_center.iter().next();
-
-    for event in drag_events.read() {
-        if let Some(center_entity) = pointer_center_entity {
-            if event.entity == center_entity {
-                let translation = if let Some(pointer) = state.pointer.as_mut() {
-                    let plane_normal = (camera_pos - pointer.translation).normalize_or_zero();
-                    if plane_normal.length_squared() < 1e-6 {
-                        continue;
-                    }
-                    let plane_right =
-                        (right - plane_normal * plane_normal.dot(right)).normalize_or_zero();
-                    let plane_up =
-                        (up - plane_normal * plane_normal.dot(up)).normalize_or_zero();
-                    if plane_right.length_squared() < 1e-6
-                        || plane_up.length_squared() < 1e-6
-                    {
-                        continue;
-                    }
-                    let depth = (pointer.translation - camera_pos)
-                        .dot(rotation * Vec3::Z)
-                        .abs()
-                        .max(0.01);
-                    let scale = depth * 2.0;
-                    let delta = Vec2::new(
-                        event.event.delta.x / window.width(),
-                        event.event.delta.y / window.height(),
-                    );
-                    let move_vec =
-                        plane_right * delta.x * scale - plane_up * delta.y * scale;
-                    pointer.translation += move_vec;
-                    pointer.translation
-                } else {
-                    continue;
-                };
-                state.resolve();
-                println!(
-                    "Dragging pointer center | pointer at {:.3}, {:.3}, {:.3}",
-                    translation.x, translation.y, translation.z
-                );
-                continue;
-            }
-        }
-        if let Ok(axis_marker) = pointer_axes.get(event.entity) {
-            let translation = if let Some(pointer) = state.pointer.as_mut() {
-                let axis_dir = axis_marker.axis.direction();
-                let depth = (pointer.translation - camera_pos)
-                    .dot(rotation * Vec3::Z)
-                    .abs()
-                    .max(0.01);
-                let scale = depth * 2.0;
-                let delta = Vec2::new(
-                    event.event.delta.x / window.width(),
-                    event.event.delta.y / window.height(),
-                );
-                let screen_delta =
-                    right * delta.x * scale - up * delta.y * scale;
-                let move_amount = screen_delta.dot(axis_dir);
-                pointer.translation += axis_dir * move_amount;
-                pointer.translation
-            } else {
-                continue;
-            };
-            state.resolve();
-            println!(
-                "Dragging pointer axis {} | pointer at {:.3}, {:.3}, {:.3}",
-                axis_marker.axis.label(),
-                translation.x,
-                translation.y,
-                translation.z
-            );
-        }
-    }
-}
-
-fn update_hover_highlights(
-    mut over_events: MessageReader<Pointer<Over>>,
-    mut out_events: MessageReader<Pointer<Out>>,
-    mut state: ResMut<ConstraintSceneState>,
-    point_visuals: Query<&PointVisualizer>,
-    point_axes: Query<&PointAxis>,
-    pointer_center: Query<Entity, With<PointerCenter>>,
-    pointer_axes: Query<&PointerAxis>,
-) {
-    let pointer_center_entity = pointer_center.iter().next();
-
-    for event in over_events.read() {
-        if let Ok(marker) = point_visuals.get(event.entity) {
-            if let Some(point) = state.points.get_mut(marker.index) {
-                point.hovered_point = true;
-            }
-            continue;
-        }
-        if let Ok(axis_marker) = point_axes.get(event.entity) {
-            if let Some(point) = state.points.get_mut(axis_marker.point_index) {
-                point.axis_hover[axis_marker.axis.index()] = true;
-            }
-            continue;
-        }
-        if let Some(center_entity) = pointer_center_entity {
-            if event.entity == center_entity {
-                if let Some(pointer) = state.pointer.as_mut() {
-                    pointer.hovered_center = true;
-                }
-                continue;
-            }
-        }
-        if let Ok(axis_marker) = pointer_axes.get(event.entity) {
-            if let Some(pointer) = state.pointer.as_mut() {
-                pointer.axis_hover[axis_marker.axis.index()] = true;
-            }
-        }
-    }
-
-    for event in out_events.read() {
-        if let Ok(marker) = point_visuals.get(event.entity) {
-            if let Some(point) = state.points.get_mut(marker.index) {
-                point.hovered_point = false;
-            }
-            continue;
-        }
-        if let Ok(axis_marker) = point_axes.get(event.entity) {
-            if let Some(point) = state.points.get_mut(axis_marker.point_index) {
-                point.axis_hover[axis_marker.axis.index()] = false;
-            }
-            continue;
-        }
-        if let Some(center_entity) = pointer_center_entity {
-            if event.entity == center_entity {
-                if let Some(pointer) = state.pointer.as_mut() {
-                    pointer.hovered_center = false;
-                }
-                continue;
-            }
-        }
-        if let Ok(axis_marker) = pointer_axes.get(event.entity) {
-            if let Some(pointer) = state.pointer.as_mut() {
-                pointer.axis_hover[axis_marker.axis.index()] = false;
-            }
-        }
-    }
-}
-
 fn sync_point_transforms(
     state: Res<ConstraintSceneState>,
     mut queries: ParamSet<(
@@ -545,146 +300,16 @@ fn sync_point_transforms(
     }
 
     for (marker, mut transform) in queries.p0().iter_mut() {
-        if let Some(point) = state.points.get(marker.index) {
-            transform.translation = point.position;
+        if let Some(point) = state.model.positions.get(marker.index) {
+            transform.translation = translation_vec3(&point.transform);
         }
     }
     for (axis_marker, mut transform) in queries.p1().iter_mut() {
-        if let Some(point) = state.points.get(axis_marker.point_index) {
+        if let Some(point) = state.model.positions.get(axis_marker.point_index) {
+            let origin = translation_vec3(&point.transform);
             transform.translation =
-                point.position + axis_marker.axis.direction() * (state.axis_length * 0.5);
+                origin + axis_marker.axis.direction() * (axis_marker.length * 0.5);
         }
-    }
-}
-
-fn sync_pointer_gizmo(
-    state: Res<ConstraintSceneState>,
-    mut queries: ParamSet<(
-        Query<(&mut Transform, &mut Visibility), With<PointerCenter>>,
-        Query<(&PointerAxis, &mut Transform, &mut Visibility)>,
-    )>,
-) {
-    if let Some(pointer) = &state.pointer {
-        for (mut transform, mut visibility) in queries.p0().iter_mut() {
-            transform.translation = pointer.translation;
-            *visibility = Visibility::Visible;
-        }
-        for (axis_marker, mut transform, mut visibility) in queries.p1().iter_mut() {
-            transform.translation =
-                pointer.translation + axis_marker.axis.direction() * (axis_marker.length * 0.5);
-            *visibility = Visibility::Visible;
-        }
-    } else {
-        for (_, mut visibility) in queries.p0().iter_mut() {
-            *visibility = Visibility::Hidden;
-        }
-        for (_, _, mut visibility) in queries.p1().iter_mut() {
-            *visibility = Visibility::Hidden;
-        }
-    }
-}
-
-fn draw_position_axes(mut gizmos: Gizmos, state: Res<ConstraintSceneState>) {
-    for (idx, point) in state.points.iter().enumerate() {
-        if !state.visible_positions[idx] {
-            continue;
-        }
-        let origin = point.position;
-        let axis = state.axis_length;
-        let axis_hovered = point.axis_hover;
-        let hovered = point.hovered_point || axis_hovered.iter().any(|h| *h);
-
-        if point.is_origin {
-            let hover_scale = if hovered { 1.9 } else { 1.5 };
-            let highlight_axis = axis * hover_scale;
-            let accent_color = if hovered {
-                Color::srgb(1.0, 1.0, 0.4)
-            } else {
-                Color::srgb(1.0, 0.9, 0.3)
-            };
-            gizmos.line(
-                origin,
-                origin + Vec3::X * highlight_axis,
-                axis_color(AxisKind::X, axis_hovered[0], true),
-            );
-            gizmos.line(
-                origin,
-                origin + Vec3::Y * highlight_axis,
-                axis_color(AxisKind::Y, axis_hovered[1], true),
-            );
-            gizmos.line(
-                origin,
-                origin + Vec3::Z * highlight_axis,
-                axis_color(AxisKind::Z, axis_hovered[2], true),
-            );
-            gizmos.sphere(origin, highlight_axis * 0.3, accent_color);
-            gizmos.line(
-                origin - Vec3::splat(highlight_axis * 0.4),
-                origin + Vec3::splat(highlight_axis * 0.4),
-                accent_color,
-            );
-            continue;
-        }
-
-        let hover_scale = if hovered { 1.15 } else { 1.0 };
-        let axis_length = axis * hover_scale;
-        let axis_factors = [
-            if axis_hovered[0] { 1.2 } else { 1.0 },
-            if axis_hovered[1] { 1.2 } else { 1.0 },
-            if axis_hovered[2] { 1.2 } else { 1.0 },
-        ];
-
-        gizmos.line(
-            origin,
-            origin + Vec3::X * axis_length * axis_factors[0],
-            axis_color(AxisKind::X, axis_hovered[0], false),
-        );
-        gizmos.line(
-            origin,
-            origin + Vec3::Y * axis_length * axis_factors[1],
-            axis_color(AxisKind::Y, axis_hovered[1], false),
-        );
-        gizmos.line(
-            origin,
-            origin + Vec3::Z * axis_length * axis_factors[2],
-            axis_color(AxisKind::Z, axis_hovered[2], false),
-        );
-        let sphere_scale = if hovered { 0.3 } else { 0.2 };
-        gizmos.sphere(
-            origin,
-            axis * sphere_scale,
-            if hovered {
-                Color::srgb(1.0, 0.95, 0.8)
-            } else {
-                Color::srgb(1.0, 1.0, 1.0)
-            },
-        );
-    }
-
-    if let Some(pointer) = &state.pointer {
-        let axis_length = state.axis_length * POINTER_AXIS_SCALE;
-        let axis_hovered = pointer.axis_hover;
-        gizmos.line(
-            pointer.translation,
-            pointer.translation + Vec3::X * axis_length,
-            axis_color(AxisKind::X, axis_hovered[0], false),
-        );
-        gizmos.line(
-            pointer.translation,
-            pointer.translation + Vec3::Y * axis_length,
-            axis_color(AxisKind::Y, axis_hovered[1], false),
-        );
-        gizmos.line(
-            pointer.translation,
-            pointer.translation + Vec3::Z * axis_length,
-            axis_color(AxisKind::Z, axis_hovered[2], false),
-        );
-        let color = if pointer.hovered_center {
-            Color::srgb(1.0, 0.7, 0.7)
-        } else {
-            Color::srgb(1.0, 0.4, 0.4)
-        };
-        gizmos.sphere(pointer.translation, axis_length * 0.2, color);
     }
 }
 
@@ -697,63 +322,169 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
         .show(ctx, |ui| {
             ui.heading("Positions");
             ui.add_space(8.0);
-            let mut delete_position = None;
-            for idx in 0..state.points.len() {
-                let name = state
-                    .position_names
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("Position {idx}"));
-                ui.horizontal(|ui| {
-                    let selected = state.selected_position == Some(idx);
-                    if ui
-                        .selectable_label(selected, format!("{name} ({idx})"))
-                        .clicked()
-                    {
-                        state.selected_position = Some(idx);
-                    }
-                    if ui.button("✕").clicked() {
-                        delete_position = Some(idx);
-                    }
-                });
-            }
-            if let Some(idx) = delete_position {
-                state.delete_position(idx);
+            for idx in 0..state.model.positions.len() {
+                let name = {
+                    let position = &state.model.positions[idx];
+                    position
+                        .tag
+                        .as_deref()
+                        .map(|tag| tag.to_string())
+                        .unwrap_or_else(|| format!("Position {idx}"))
+                };
+                let selected = state.selected_position == Some(idx);
+                if ui
+                    .selectable_label(selected, format!("{name} ({idx})"))
+                    .clicked()
+                {
+                    state.define_selected_position(idx);
+                }
+                ui.add_space(4.0);
             }
             ui.add_space(12.0);
             ui.separator();
             ui.heading("Constraints");
             ui.add_space(8.0);
-            let mut delete_constraint = None;
-            for (idx, constraint) in state.constraints.iter().enumerate() {
-                if !constraint.active {
-                    continue;
+            for idx in 0..state.model.constraints.len() {
+                let tag = {
+                    let constraint = &state.model.constraints[idx];
+                    constraint.tag.clone()
+                }.unwrap_or_else(|| format!("{idx}"));
+                let selected = state.selected_constraint == Some(idx);
+                if ui.selectable_label(selected, format!("Constraint {idx}: {tag}")).clicked() {
+                    state.define_selected_constraint(idx);
                 }
-                ui.horizontal(|ui| {
-                    ui.label(&constraint.description);
-                    if ui.button("✕").clicked() {
-                        delete_constraint = Some(idx);
-                    }
-                });
-            }
-            if let Some(idx) = delete_constraint {
-                state.delete_constraint(idx);
+                ui.add_space(6.0);
             }
         });
+    egui::SidePanel::right("properties")
+        .default_width(260.0)
+        .show(ctx, |ui| {
+            if let Some(pos_idx) = state.selected_position {
+                // Show position details
+                ui.heading("Position Properties");
+                ui.add_space(8.0);
+                
+                // Get the current tag and position data first
+                let (current_tag, trans, constraint_indices) = {
+                    if let Some(position) = state.model.positions.get(pos_idx) {
+                        (
+                            position.tag.clone(),
+                            translation_vec3(&position.transform),
+                            position.constraints.clone(),
+                        )
+                    } else {
+                        (None, Vec3::ZERO, Vec::new())
+                    }
+                };
+                
+                // Editable tag field
+                ui.label("Tag:");
+                let mut tag_text = current_tag.unwrap_or_default();
+                let response = ui.text_edit_singleline(&mut tag_text);
+                if response.changed() {
+                    state.model.positions[pos_idx].tag = if tag_text.is_empty() {
+                        None
+                    } else {
+                        Some(tag_text)
+                    };
+                }
+                
+                ui.add_space(8.0);
+                
+                // Display position
+                ui.label("Position:");
+                ui.label(format!("X: {:.4}", trans.x));
+                ui.label(format!("Y: {:.4}", trans.y));
+                ui.label(format!("Z: {:.4}", trans.z));
+                
+                ui.add_space(8.0);
+                
+                // Show associated constraints
+                ui.label(format!("Constraints: {}", constraint_indices.len()));
+                for &constraint_idx in &constraint_indices {
+                    if let Some(constraint) = state.model.constraints.get(constraint_idx) {
+                        let constraint_tag = constraint
+                            .tag
+                            .as_deref()
+                            .unwrap_or("Unnamed");
+                        ui.label(format!("  • Constraint {constraint_idx}: {constraint_tag}"));
+                    }
+                }
+            } else if let Some(constraint_idx) = state.selected_constraint {
+                // Show constraint details
+                ui.heading("Constraint Properties");
+                ui.add_space(8.0);
+                
+                // Get the current tag and reference position index first
+                let (current_tag, ref_pos_idx) = {
+                    if let Some(constraint) = state.model.constraints.get(constraint_idx) {
+                        (constraint.tag.clone(), constraint.reference)
+                    } else {
+                        (None, 0)
+                    }
+                };
+                
+                // Editable tag field
+                ui.label("Tag:");
+                let mut tag_text = current_tag.unwrap_or_default();
+                let response = ui.text_edit_singleline(&mut tag_text);
+                if response.changed() {
+                    state.model.constraints[constraint_idx].tag = if tag_text.is_empty() {
+                        None
+                    } else {
+                        Some(tag_text)
+                    };
+                }
+                
+                ui.add_space(8.0);
+                
+                // Show what it acts on
+                ui.label("Acts on:");
+                if let Some(ref_position) = state.model.positions.get(ref_pos_idx) {
+                    let ref_tag = ref_position
+                        .tag
+                        .as_deref()
+                        .map(|t| format!("{t} ({ref_pos_idx})"))
+                        .unwrap_or_else(|| format!("Position {ref_pos_idx}"));
+                    ui.label(format!("Reference: {ref_tag}"));
+                } else {
+                    ui.label(format!("Reference: Position {ref_pos_idx} (invalid)"));
+                }
+                
+                ui.add_space(8.0);
+                
+                // Show operation type
+                ui.label("Operation:");
+                if let Some(constraint) = state.model.constraints.get(constraint_idx) {
+                    let op_description = describe_operation(&constraint.position);
+                    ui.label(op_description);
+                }
+            } else {
+                // Nothing selected
+                ui.heading("Properties");
+                ui.add_space(8.0);
+                ui.label("Select a position or constraint to view details.");
+            }
+        });
+}
+
+fn describe_operation(operation: &Operation) -> String {
+    match operation {
+        Operation::Translation(translation) => format!(
+            "Translation (mag {:.3}, x:{}, y:{}, z:{})",
+            translation.mag, translation.x, translation.y, translation.z
+        ),
+        Operation::Rotation(rotation) => format!(
+            "Rotation (mag {:.3}, x:{}, y:{}, z:{})",
+            rotation.mag, rotation.x, rotation.y, rotation.z
+        ),
+        Operation::Fixed() => "Fixed".to_string(),
+    }
 }
 
 fn axis_material_color(axis: AxisKind, is_origin: bool) -> Color {
     let [r, g, b] = axis_base_rgb(axis, is_origin);
     Color::srgb(r, g, b)
-}
-
-fn axis_color(axis: AxisKind, hovered: bool, is_origin: bool) -> Color {
-    let [r, g, b] = axis_base_rgb(axis, is_origin);
-    if hovered {
-        Color::srgb((r + 0.25).min(1.0), (g + 0.25).min(1.0), (b + 0.25).min(1.0))
-    } else {
-        Color::srgb(r, g, b)
-    }
 }
 
 fn axis_base_rgb(axis: AxisKind, is_origin: bool) -> [f32; 3] {
