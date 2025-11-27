@@ -5,7 +5,7 @@ use crate::translation::Translation as DualTranslation;
 use serde::{Deserialize, Serialize};
 
 pub struct Translation {
-    pub x: bool, // true means it's no free
+    pub x: bool, // true means it's free to move along that axis
     pub y: bool,
     pub z: bool,
     pub mag: f64,

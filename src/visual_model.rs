@@ -82,6 +82,9 @@ impl VisualModel {
         self.positions.remove(index);
     }
 
+    pub fn add_revolute_constraint(&mut self, position1: PositionID, position2: PositionID) {
+    }
+
 }
 
 
