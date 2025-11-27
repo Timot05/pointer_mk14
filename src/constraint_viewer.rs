@@ -6,9 +6,9 @@ use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
-use pointer_mk14::constraint::{build_five_bar_linkage, Model, Operation};
+use pointer_mk14::constraint::{build_five_bar_linkage, Operation};
 use pointer_mk14::rigid_transform::RigidTransform;
-use pointer_mk14::visual_model::VisualPosition;
+use pointer_mk14::visual_model::VisualModel;
 
 fn main() {
     let scene_state = ConstraintSceneState::new();
@@ -44,6 +44,7 @@ fn main() {
                 update_constraint_line_colors,
                 handle_add_position_click,
                 cleanup_position_visuals,
+                draw_infinite_axes,
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_ui)
@@ -53,7 +54,10 @@ fn main() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InteractionMode {
     Normal,
-    AddPosition,
+    AddPoint,
+    AddAxis,
+    AddPlane,
+    AddAxisSystem,
     AddConstraintWaitingReference,
     AddConstraintWaitingTarget,
     AddMultipleConstraintsWaitingReference,
@@ -63,7 +67,7 @@ enum InteractionMode {
 
 #[derive(Resource)]
 struct ConstraintSceneState {
-    model: Model,
+    visual_model: VisualModel,
     camera_offset: Vec3,
     selected_position: Option<usize>,
     selected_constraint: Option<usize>,
@@ -79,15 +83,15 @@ struct ConstraintSceneState {
 
 impl ConstraintSceneState {
     fn new() -> Self {
-        let mut model = build_five_bar_linkage();
-        // let mut model = simple_example();
+        let model = build_five_bar_linkage();
+        let mut visual_model = VisualModel::from_model(model);
         // Solve the model initially so positions are placed correctly
-        if let Err(err) = model.solve() {
+        if let Err(err) = visual_model.solve() {
             eprintln!("Initial model solve failed: {err}");
         }
-        let centroid = model_centroid(&model);
+        let centroid = model_centroid_from_visual(&visual_model);
         Self {
-            model,
+            visual_model,
             camera_offset: Vec3::new(0.0, 0.0, 5.0),
             selected_position: None,
             selected_constraint: None,
@@ -113,7 +117,7 @@ impl ConstraintSceneState {
     }
 
     fn resolve(&mut self) {
-        if let Err(err) = self.model.solve() {
+        if let Err(err) = self.visual_model.solve() {
             eprintln!("Model solve failed: {err}");
         }
     }
@@ -129,6 +133,12 @@ struct PointAxis {
     point_index: usize,
     axis: AxisKind,
     length: f32,
+}
+
+#[derive(Component)]
+struct InfiniteAxis {
+    point_index: usize,
+    axis: AxisKind,
 }
 
 #[derive(Component)]
@@ -195,15 +205,16 @@ fn rotation_quat(transform: &RigidTransform) -> Quat {
     )
 }
 
-fn model_centroid(model: &Model) -> Vec3 {
-    if model.positions.is_empty() {
+fn model_centroid_from_visual(visual_model: &VisualModel) -> Vec3 {
+    let positions = visual_model.positions();
+    if positions.is_empty() {
         return Vec3::ZERO;
     }
     let mut accum = Vec3::ZERO;
-    for position in &model.positions {
+    for position in positions {
         accum += translation_vec3(&position.transform);
     }
-    accum / model.positions.len() as f32
+    accum / positions.len() as f32
 }
 
 fn setup_scene(
@@ -247,64 +258,139 @@ fn setup_scene(
 
     let axis_length = state.centroid.length().max(0.1);
     let axis_thickness = (axis_length * 0.08).max(0.003);
+    let plane_size = axis_length * 2.0;
 
-    for (index, point) in state.model.positions.iter().enumerate() {
-        let radius = (axis_length * 0.2).max(0.005);
-        let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
-        let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
-        let material = materials.add(StandardMaterial {
-            base_color,
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        });
+    // Iterate through visual positions to get the type, then get the actual position data
+    for (index, visual_pos) in state.visual_model.positions.iter().enumerate() {
+        let position = &state.visual_model.positions()[visual_pos.position];
+        let pos_translation = translation_vec3(&position.transform);
+        let pos_rotation = rotation_quat(&position.transform);
+        
+        use pointer_mk14::visual_model::VisualPositionType;
+        match visual_pos.position_type {
+            VisualPositionType::Point => {
+                // Point: Small sphere
+                let radius = (axis_length * 0.15).max(0.005);
+                let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
+                let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
+                let material = materials.add(StandardMaterial {
+                    base_color,
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                });
+                commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform {
+                        translation: pos_translation,
+                        rotation: pos_rotation,
+                        scale: Vec3::ONE,
+                    },
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    PointVisualizer { index },
+                    Pickable::default(),
+                ));
+            }
+            VisualPositionType::Axis => {
+                // Axis: Infinite dashed line (Z axis by default)
+                // We'll use a marker component and draw it with Gizmos in a separate system
+                let axis = AxisKind::Z;
+                commands.spawn((
+                    Transform {
+                        translation: pos_translation,
+                        rotation: pos_rotation,
+                        scale: Vec3::ONE,
+                    },
+                    InfiniteAxis {
+                        point_index: index,
+                        axis,
+                    },
+                ));
+            }
+            VisualPositionType::Plane => {
+                // Plane: Rectangle/plane
+                let plane_mesh = meshes.add(Mesh::from(Rectangle::new(plane_size, plane_size)));
+                let plane_material = materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.3, 0.7, 0.9).with_alpha(0.3),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    cull_mode: None, // Make it visible from both sides
+                    ..default()
+                });
+                commands.spawn((
+                    Mesh3d(plane_mesh),
+                    MeshMaterial3d(plane_material),
+                    Transform {
+                        translation: pos_translation,
+                        rotation: pos_rotation,
+                        scale: Vec3::ONE,
+                    },
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    PointVisualizer { index },
+                    Pickable::default(),
+                ));
+            }
+            VisualPositionType::AxisSystem => {
+                // AxisSystem: All three axes (current behavior)
+                // First spawn a small sphere at the origin
+                let radius = (axis_length * 0.1).max(0.003);
+                let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
+                let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
+                let material = materials.add(StandardMaterial {
+                    base_color,
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                });
+                commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform {
+                        translation: pos_translation,
+                        rotation: pos_rotation,
+                        scale: Vec3::ONE,
+                    },
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    PointVisualizer { index },
+                    Pickable::default(),
+                ));
 
-        let pos_translation = translation_vec3(&point.transform);
-        let pos_rotation = rotation_quat(&point.transform);
-        commands.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform {
-                translation: pos_translation,
-                rotation: pos_rotation,
-                scale: Vec3::ONE,
-            },
-            NotShadowCaster,
-            NotShadowReceiver,
-            PointVisualizer { index },
-            Pickable::default(),
-        ));
-
-        for axis in [AxisKind::X, AxisKind::Y, AxisKind::Z] {
-            let mesh_handle = meshes.add(Mesh::from(Cuboid::from_size(
-                axis.cuboid_size(axis_length, axis_thickness),
-            )));
-            let material_handle = materials.add(StandardMaterial {
-                base_color: axis_material_color(axis, false).with_alpha(0.35),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            });
-            // Rotate the offset by the position's rotation, then add to translation
-            let axis_dir = axis.direction();
-            let offset = pos_rotation * axis_dir * (axis_length * 0.5);
-            commands.spawn((
-                Mesh3d(mesh_handle),
-                MeshMaterial3d(material_handle),
-                Transform {
-                    translation: pos_translation + offset,
-                    rotation: pos_rotation,
-                    scale: Vec3::ONE,
-                },
-                NotShadowCaster,
-                NotShadowReceiver,
-                PointAxis {
-                    point_index: index,
-                    axis,
-                    length: axis_length,
-                },
-                Pickable::default(),
-            ));
+                // Then spawn all three axes
+                for axis in [AxisKind::X, AxisKind::Y, AxisKind::Z] {
+                    let mesh_handle = meshes.add(Mesh::from(Cuboid::from_size(
+                        axis.cuboid_size(axis_length, axis_thickness),
+                    )));
+                    let material_handle = materials.add(StandardMaterial {
+                        base_color: axis_material_color(axis, false).with_alpha(0.35),
+                        unlit: true,
+                        alpha_mode: AlphaMode::Blend,
+                        ..default()
+                    });
+                    let axis_dir = axis.direction();
+                    let offset = pos_rotation * axis_dir * (axis_length * 0.5);
+                    commands.spawn((
+                        Mesh3d(mesh_handle),
+                        MeshMaterial3d(material_handle),
+                        Transform {
+                            translation: pos_translation + offset,
+                            rotation: pos_rotation,
+                            scale: Vec3::ONE,
+                        },
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        PointAxis {
+                            point_index: index,
+                            axis,
+                            length: axis_length,
+                        },
+                        Pickable::default(),
+                    ));
+                }
+            }
         }
     }
     
@@ -396,7 +482,7 @@ fn handle_selection_clicks(
                         // Get operation from selected constraint as template, or use default
                         use pointer_mk14::constraint::{Operation, Translation};
                         let operation = if let Some(template_idx) = state.selected_constraint {
-                            if let Some(template_constraint) = state.model.constraints.get(template_idx) {
+                            if let Some(template_constraint) = state.visual_model.get_constraint(template_idx) {
                                 // Clone the operation from template
                                 match &template_constraint.position {
                                     Operation::Translation(t) => Operation::Translation(Translation {
@@ -433,10 +519,10 @@ fn handle_selection_clicks(
                         };
                         
                         // Create new constraint with reference position
-                        let new_constraint_idx = state.model.add_constraint(None, ref_pos, operation);
+                        let new_constraint_idx = state.visual_model.add_constraint(None, ref_pos, operation);
                         
                         // Add constraint to target position
-                        if let Some(position) = state.model.positions.get_mut(marker.index) {
+                        if let Some(position) = state.visual_model.get_position_mut(marker.index) {
                             if !position.constraints.contains(&new_constraint_idx) {
                                 position.constraints.push(new_constraint_idx);
                                 state.define_selected_constraint(new_constraint_idx);
@@ -511,7 +597,7 @@ fn handle_drag_start(
                                 // Don't drag the origin (index 0)
                                 state.dragging_position = Some(pos_idx);
                                 // Calculate initial distance from camera to position for drag plane
-                                if let Some(position) = state.model.positions.get(pos_idx) {
+                                if let Some(position) = state.visual_model.get_position(pos_idx) {
                                     let pos_world = translation_vec3(&position.transform);
                                     let to_pos = pos_world - ray.origin;
                                     state.drag_plane_offset = to_pos.dot(ray_dir);
@@ -543,7 +629,7 @@ fn handle_drag(
                             
                             // Update the position transform
                             let mut position_changed = false;
-                            if let Some(position) = state.model.positions.get_mut(pos_idx) {
+                            if let Some(position) = state.visual_model.get_position_mut(pos_idx) {
                                 let current_pos = translation_vec3(&position.transform);
                                 // Only update if position actually changed (avoid unnecessary solves)
                                 if (current_pos - new_pos).length_squared() > 1e-6 {
@@ -595,13 +681,13 @@ fn sync_point_transforms(
     }
 
     for (marker, mut transform) in queries.p0().iter_mut() {
-        if let Some(point) = state.model.positions.get(marker.index) {
+        if let Some(point) = state.visual_model.get_position(marker.index) {
             transform.translation = translation_vec3(&point.transform);
             transform.rotation = rotation_quat(&point.transform);
         }
     }
     for (axis_marker, mut transform) in queries.p1().iter_mut() {
-        if let Some(point) = state.model.positions.get(axis_marker.point_index) {
+        if let Some(point) = state.visual_model.get_position(axis_marker.point_index) {
             let origin = translation_vec3(&point.transform);
             let rotation = rotation_quat(&point.transform);
             // Rotate the axis direction by the position's rotation
@@ -618,10 +704,11 @@ fn cleanup_position_visuals(
     mut commands: Commands,
     point_visuals: Query<(Entity, &PointVisualizer)>,
     point_axes: Query<(Entity, &PointAxis)>,
+    infinite_axes: Query<(Entity, &InfiniteAxis)>,
 ) {
     // Build a set of valid position indices
     let valid_indices: std::collections::HashSet<usize> = 
-        (0..state.model.positions.len()).collect();
+        (0..state.visual_model.positions().len()).collect();
     
     // Despawn visualizers for positions that no longer exist
     for (entity, visualizer) in point_visuals.iter() {
@@ -632,6 +719,13 @@ fn cleanup_position_visuals(
     
     // Despawn axes for positions that no longer exist
     for (entity, axis) in point_axes.iter() {
+        if !valid_indices.contains(&axis.point_index) {
+            commands.entity(entity).despawn();
+        }
+    }
+    
+    // Despawn infinite axes for positions that no longer exist
+    for (entity, axis) in infinite_axes.iter() {
         if !valid_indices.contains(&axis.point_index) {
             commands.entity(entity).despawn();
         }
@@ -668,7 +762,7 @@ fn update_worksheet_plane(
 ) {
     if let Ok((mut transform, mut visibility)) = worksheet_query.single_mut() {
         if let Some(worksheet_pos_idx) = state.worksheet_position {
-            if let Some(position) = state.model.positions.get(worksheet_pos_idx) {
+            if let Some(position) = state.visual_model.get_position(worksheet_pos_idx) {
                 // Show the plane
                 *visibility = Visibility::Visible;
                 
@@ -701,11 +795,11 @@ fn update_constraint_lines(
     // Build a set of expected constraint lines: (constraint_index, reference_position, target_position)
     let mut expected_lines: Vec<(usize, usize, usize)> = Vec::new();
     
-    for (constraint_idx, constraint) in state.model.constraints.iter().enumerate() {
+    for (constraint_idx, constraint) in state.visual_model.constraints().iter().enumerate() {
         let ref_pos = constraint.reference;
         
         // Find all positions that have this constraint
-        for (target_pos_idx, position) in state.model.positions.iter().enumerate() {
+        for (target_pos_idx, position) in state.visual_model.positions().iter().enumerate() {
             if position.constraints.contains(&constraint_idx) {
                 expected_lines.push((constraint_idx, ref_pos, target_pos_idx));
             }
@@ -731,8 +825,8 @@ fn update_constraint_lines(
         let key = (line.constraint_index, line.reference_position, line.target_position);
         if expected_lines.contains(&key) {
             if let (Some(ref_pos_data), Some(target_pos_data)) = (
-                state.model.positions.get(line.reference_position),
-                state.model.positions.get(line.target_position),
+                state.visual_model.get_position(line.reference_position),
+                state.visual_model.get_position(line.target_position),
             ) {
                 let ref_translation = translation_vec3(&ref_pos_data.transform);
                 let target_translation = translation_vec3(&target_pos_data.transform);
@@ -759,8 +853,8 @@ fn update_constraint_lines(
         if !existing_map.contains_key(&key) {
             // Need to spawn a new line
             if let (Some(ref_pos_data), Some(target_pos_data)) = (
-                state.model.positions.get(*ref_pos),
-                state.model.positions.get(*target_pos),
+                state.visual_model.get_position(*ref_pos),
+                state.visual_model.get_position(*target_pos),
             ) {
                 let ref_translation = translation_vec3(&ref_pos_data.transform);
                 let target_translation = translation_vec3(&target_pos_data.transform);
@@ -850,9 +944,12 @@ fn handle_add_position_click(
     worksheet_query: Query<&Transform, (With<WorksheetPlane>, Without<Camera>)>,
 ) {
     // Only handle clicks when in add position mode
-    if state.mode != InteractionMode::AddPosition {
-        return;
-    }
+    let position_type = match state.mode {
+        InteractionMode::AddPoint | InteractionMode::AddAxis | InteractionMode::AddPlane | InteractionMode::AddAxisSystem => {
+            state.mode
+        }
+        _ => return,
+    };
     
     // Only handle left mouse button clicks
     if !mouse_buttons.just_pressed(MouseButton::Left) {
@@ -930,74 +1027,192 @@ fn handle_add_position_click(
         new_translation,
     );
     
-    let new_idx = state.model.add_position(None, new_transform);
+    // Add the position based on the mode
+    let new_idx = match position_type {
+        InteractionMode::AddPoint => state.visual_model.add_point(new_transform),
+        InteractionMode::AddAxis => state.visual_model.add_axis(new_transform),
+        InteractionMode::AddPlane => state.visual_model.add_plane(new_transform),
+        InteractionMode::AddAxisSystem => state.visual_model.add_axis_system(new_transform),
+        _ => unreachable!(),
+    };
     
-    // Spawn visual entities for the new position
+    // Spawn visual entities for the new position based on type
     let axis_length = state.centroid.length().max(0.1);
     let axis_thickness = (axis_length * 0.08).max(0.003);
-    let radius = (axis_length * 0.2).max(0.005);
-    
-    // Spawn the position sphere
-    let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
-    let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
-    let material = materials.add(StandardMaterial {
-        base_color,
-        unlit: true,
-        alpha_mode: AlphaMode::Blend,
-        ..default()
-    });
-    
+    let plane_size = axis_length * 2.0;
     let pos_translation = intersection_point;
     let pos_rotation = Quat::IDENTITY; // New positions start with identity rotation
-    commands.spawn((
-        Mesh3d(mesh),
-        MeshMaterial3d(material),
-        Transform {
-            translation: pos_translation,
-            rotation: pos_rotation,
-            scale: Vec3::ONE,
-        },
-        NotShadowCaster,
-        NotShadowReceiver,
-        PointVisualizer { index: new_idx },
-        Pickable::default(),
-    ));
     
-    // Spawn axis visualizers
-    for axis in [AxisKind::X, AxisKind::Y, AxisKind::Z] {
-        let mesh_handle = meshes.add(Mesh::from(Cuboid::from_size(
-            axis.cuboid_size(axis_length, axis_thickness),
-        )));
-        let material_handle = materials.add(StandardMaterial {
-            base_color: axis_material_color(axis, false).with_alpha(0.35),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        });
-        let axis_dir = axis.direction();
-        let offset = pos_rotation * axis_dir * (axis_length * 0.5);
-        commands.spawn((
-            Mesh3d(mesh_handle),
-            MeshMaterial3d(material_handle),
-            Transform {
-                translation: pos_translation + offset,
-                rotation: pos_rotation,
-                scale: Vec3::ONE,
-            },
-            NotShadowCaster,
-            NotShadowReceiver,
-            PointAxis {
-                point_index: new_idx,
-                axis,
-                length: axis_length,
-            },
-            Pickable::default(),
-        ));
+    match position_type {
+        InteractionMode::AddPoint => {
+            // Point: Small sphere
+            let radius = (axis_length * 0.15).max(0.005);
+            let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
+            let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
+            let material = materials.add(StandardMaterial {
+                base_color,
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                Transform {
+                    translation: pos_translation,
+                    rotation: pos_rotation,
+                    scale: Vec3::ONE,
+                },
+                NotShadowCaster,
+                NotShadowReceiver,
+                PointVisualizer { index: new_idx },
+                Pickable::default(),
+            ));
+        }
+        InteractionMode::AddAxis => {
+            // Axis: Infinite dashed line (Z axis)
+            let axis = AxisKind::Z;
+            commands.spawn((
+                Transform {
+                    translation: pos_translation,
+                    rotation: pos_rotation,
+                    scale: Vec3::ONE,
+                },
+                InfiniteAxis {
+                    point_index: new_idx,
+                    axis,
+                },
+            ));
+        }
+        InteractionMode::AddPlane => {
+            // Plane: Rectangle/plane
+            let plane_mesh = meshes.add(Mesh::from(Rectangle::new(plane_size, plane_size)));
+            let plane_material = materials.add(StandardMaterial {
+                base_color: Color::srgb(0.3, 0.7, 0.9).with_alpha(0.3),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                cull_mode: None,
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(plane_mesh),
+                MeshMaterial3d(plane_material),
+                Transform {
+                    translation: pos_translation,
+                    rotation: pos_rotation,
+                    scale: Vec3::ONE,
+                },
+                NotShadowCaster,
+                NotShadowReceiver,
+                PointVisualizer { index: new_idx },
+                Pickable::default(),
+            ));
+        }
+        InteractionMode::AddAxisSystem => {
+            // AxisSystem: Small sphere + all three axes
+            let radius = (axis_length * 0.1).max(0.003);
+            let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
+            let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
+            let material = materials.add(StandardMaterial {
+                base_color,
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                Transform {
+                    translation: pos_translation,
+                    rotation: pos_rotation,
+                    scale: Vec3::ONE,
+                },
+                NotShadowCaster,
+                NotShadowReceiver,
+                PointVisualizer { index: new_idx },
+                Pickable::default(),
+            ));
+            
+            for axis in [AxisKind::X, AxisKind::Y, AxisKind::Z] {
+                let mesh_handle = meshes.add(Mesh::from(Cuboid::from_size(
+                    axis.cuboid_size(axis_length, axis_thickness),
+                )));
+                let material_handle = materials.add(StandardMaterial {
+                    base_color: axis_material_color(axis, false).with_alpha(0.35),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                });
+                let axis_dir = axis.direction();
+                let offset = pos_rotation * axis_dir * (axis_length * 0.5);
+                commands.spawn((
+                    Mesh3d(mesh_handle),
+                    MeshMaterial3d(material_handle),
+                    Transform {
+                        translation: pos_translation + offset,
+                        rotation: pos_rotation,
+                        scale: Vec3::ONE,
+                    },
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    PointAxis {
+                        point_index: new_idx,
+                        axis,
+                        length: axis_length,
+                    },
+                    Pickable::default(),
+                ));
+            }
+        }
+        _ => unreachable!(),
     }
     
     state.define_selected_position(new_idx);
     state.resolve();
     // Stay in add position mode so user can add more positions
+}
+
+fn draw_infinite_axes(
+    mut gizmos: Gizmos,
+    state: Res<ConstraintSceneState>,
+    infinite_axes: Query<(&InfiniteAxis, &GlobalTransform)>,
+) {
+    const INFINITE_LENGTH: f32 = 1000.0; // Very long line, effectively infinite
+    
+    for (axis_comp, _transform) in infinite_axes.iter() {
+        if let Some(position) = state.visual_model.get_position(axis_comp.point_index) {
+            let pos_translation = translation_vec3(&position.transform);
+            let pos_rotation = rotation_quat(&position.transform);
+            
+            // Get the axis direction in world space
+            let axis_dir_world = pos_rotation * axis_comp.axis.direction();
+            
+            // Draw dashed infinite line in both directions
+            let color = axis_material_color(axis_comp.axis, false);
+            const DASH_LENGTH: f32 = 0.1;
+            const GAP_LENGTH: f32 = 0.05;
+            
+            // Draw positive direction with dashes
+            let mut current_pos = pos_translation;
+            let mut t = 0.0;
+            while t < INFINITE_LENGTH {
+                let segment_end = current_pos + axis_dir_world * DASH_LENGTH.min(INFINITE_LENGTH - t);
+                gizmos.line(current_pos, segment_end, color);
+                current_pos = segment_end + axis_dir_world * GAP_LENGTH;
+                t += DASH_LENGTH + GAP_LENGTH;
+            }
+            
+            // Draw negative direction with dashes
+            let mut current_pos = pos_translation;
+            let mut t = 0.0;
+            while t < INFINITE_LENGTH {
+                let segment_end = current_pos - axis_dir_world * DASH_LENGTH.min(INFINITE_LENGTH - t);
+                gizmos.line(current_pos, segment_end, color);
+                current_pos = segment_end - axis_dir_world * GAP_LENGTH;
+                t += DASH_LENGTH + GAP_LENGTH;
+            }
+        }
+    }
 }
 
 fn draw_ui(
@@ -1016,10 +1231,10 @@ fn draw_ui(
             ui.heading("Positions");
             ui.add_space(8.0);
             let mut positions_to_remove = Vec::new();
-            for idx in 0..state.model.positions.len() {
+            for idx in 0..state.visual_model.positions().len() {
                 ui.horizontal(|ui| {
                     let name = {
-                    let position = &state.model.positions[idx];
+                    let position = &state.visual_model.positions()[idx];
                         position
                         .tag
                         .as_deref()
@@ -1044,7 +1259,10 @@ fn draw_ui(
             }
             // Handle position removals
             for &idx in &positions_to_remove {
-                if state.model.remove_position(idx) {
+                if {
+                    state.visual_model.remove_position(idx);
+                    true // VisualModel.remove_position doesn't return bool, but we can assume success if index is valid
+                } {
                     // Despawn visual entities for the removed position
                     for (entity, visualizer) in point_visuals.iter() {
                         if visualizer.index == idx {
@@ -1097,10 +1315,10 @@ fn draw_ui(
             ui.heading("Constraints");
             ui.add_space(8.0);
             let mut constraints_to_remove = Vec::new();
-            for idx in 0..state.model.constraints.len() {
+            for idx in 0..state.visual_model.constraints().len() {
                 ui.horizontal(|ui| {
                 let tag = {
-                    let constraint = &state.model.constraints[idx];
+                    let constraint = &state.visual_model.constraints()[idx];
                     constraint.tag.clone()
                 }.unwrap_or_else(|| format!("{idx}"));
                 let selected = state.selected_constraint == Some(idx);
@@ -1115,7 +1333,7 @@ fn draw_ui(
             }
             // Handle constraint removals
             for &idx in &constraints_to_remove {
-                if state.model.remove_constraint(idx) {
+                if state.visual_model.remove_constraint(idx) {
                     // Update selection if needed
                     if state.selected_constraint == Some(idx) {
                         state.selected_constraint = None;
@@ -1138,7 +1356,7 @@ fn draw_ui(
                     
                 // Get the current tag and position data first
                 let (current_tag, trans, rot, constraint_indices) = {
-                    if let Some(position) = state.model.positions.get(pos_idx) {
+                    if let Some(position) = state.visual_model.get_position(pos_idx) {
                         (
                             position.tag.clone(),
                             translation_vec3(&position.transform),
@@ -1155,11 +1373,13 @@ fn draw_ui(
                 let mut tag_text = current_tag.unwrap_or_default();
                 let response = ui.text_edit_singleline(&mut tag_text);
                 if response.changed() {
-                    state.model.positions[pos_idx].tag = if tag_text.is_empty() {
-                        None
-                    } else {
-                        Some(tag_text)
-                    };
+                    if let Some(position) = state.visual_model.get_position_mut(pos_idx) {
+                        position.tag = if tag_text.is_empty() {
+                            None
+                        } else {
+                            Some(tag_text)
+                        };
+                    }
                 }
                 
                 ui.add_space(8.0);
@@ -1195,7 +1415,7 @@ fn draw_ui(
                 ui.add_space(4.0);
                 
                 // Add constraint dropdown
-                let available_constraints: Vec<(usize, String)> = state.model.constraints
+                let available_constraints: Vec<(usize, String)> = state.visual_model.constraints()
                     .iter()
                     .enumerate()
                     .filter(|(idx, _)| !constraint_indices.contains(idx))
@@ -1215,7 +1435,7 @@ fn draw_ui(
                             for (constraint_idx, name) in &available_constraints {
                                 if ui.selectable_label(false, name.as_str()).clicked() {
                                     // Add the constraint when clicked
-                                    if let Some(position) = state.model.positions.get_mut(pos_idx) {
+                                    if let Some(position) = state.visual_model.get_position_mut(pos_idx) {
                                         if !position.constraints.contains(constraint_idx) {
                                             position.constraints.push(*constraint_idx);
                                             state.resolve();
@@ -1234,7 +1454,7 @@ fn draw_ui(
                 let mut constraints_to_remove = Vec::new();
                 for &constraint_idx in &constraint_indices {
                     ui.horizontal(|ui| {
-                        if let Some(constraint) = state.model.constraints.get(constraint_idx) {
+                        if let Some(constraint) = state.visual_model.get_constraint(constraint_idx) {
                             let constraint_tag = constraint
                                 .tag
                                 .as_deref()
@@ -1252,7 +1472,7 @@ fn draw_ui(
                 
                 // Handle constraint removals
                 for &constraint_idx in &constraints_to_remove {
-                    if let Some(position) = state.model.positions.get_mut(pos_idx) {
+                    if let Some(position) = state.visual_model.get_position_mut(pos_idx) {
                         position.constraints.retain(|&idx| idx != constraint_idx);
                         state.resolve();
                     }
@@ -1265,7 +1485,7 @@ fn draw_ui(
                 // Extract constraint data first to avoid borrow conflicts
                 use pointer_mk14::constraint::{Translation, Rotation};
                 let (current_tag, current_ref, current_op) = {
-                    if let Some(constraint) = state.model.constraints.get(constraint_idx) {
+                    if let Some(constraint) = state.visual_model.get_constraint(constraint_idx) {
                         let op_clone = match &constraint.position {
                             Operation::Translation(t) => Operation::Translation(Translation {
                                 x: t.x,
@@ -1312,7 +1532,7 @@ fn draw_ui(
                 };
                 
                 // Prepare reference position names
-                let ref_names: Vec<String> = state.model.positions
+                let ref_names: Vec<String> = state.visual_model.positions()
                     .iter()
                     .enumerate()
                     .map(|(idx, pos)| {
@@ -1490,7 +1710,7 @@ fn draw_ui(
                 };
                 
                 if needs_resolve || tag_changed || ref_changed || op_changed {
-                    if let Some(constraint) = state.model.constraints.get_mut(constraint_idx) {
+                    if let Some(constraint) = state.visual_model.get_constraint_mut(constraint_idx) {
                         constraint.tag = new_tag;
                         constraint.reference = new_ref;
                         constraint.position = new_op;
@@ -1507,8 +1727,8 @@ fn draw_ui(
     
     // Floating panel at the bottom for worksheet control
     let screen_rect = ctx.content_rect();
-    let panel_height = 120.0;
-    let panel_width = 350.0;
+    let panel_height = 180.0; // Increased to fit all position type buttons
+    let panel_width = 500.0; // Increased to fit buttons in a row
     let panel_x = (screen_rect.width() - panel_width) / 2.0;
     let panel_y = screen_rect.height() - panel_height - 20.0;
     
@@ -1525,8 +1745,8 @@ fn draw_ui(
                     ui.vertical_centered(|ui| {
 
                         ui.add_space(8.0);
+                        // Worksheet position selection button
                         ui.horizontal(|ui| {
-                            // Worksheet position selection button
                             let select_button_text = if state.mode == InteractionMode::SelectWorksheet {
                                 "Cancel Select"
                             } else {
@@ -1549,29 +1769,37 @@ fn draw_ui(
                                 }
                                 state.error_message = None; // Clear error when toggling
                             }
+                        });
+                        ui.add_space(4.0);
+                        // Add position type buttons
+                        ui.horizontal(|ui| {
+                            let add_position_modes = [
+                                (InteractionMode::AddPoint, "+ Point", egui::Color32::from_rgb(100, 150, 200)),
+                                (InteractionMode::AddAxis, "+ Axis", egui::Color32::from_rgb(150, 150, 200)),
+                                (InteractionMode::AddPlane, "+ Plane", egui::Color32::from_rgb(150, 200, 150)),
+                                (InteractionMode::AddAxisSystem, "+ Axes", egui::Color32::from_rgb(200, 150, 200)),
+                            ];
                             
-                            // Add position button
-                            let button_text = if state.mode == InteractionMode::AddPosition {
-                                "Cancel Add"
-                            } else {
-                                "+ Add Position"
-                            };
-                            let button_color = if state.mode == InteractionMode::AddPosition {
-                                egui::Color32::from_rgb(200, 100, 100)
-                            } else {
-                                egui::Color32::from_rgb(100, 150, 200)
-                            };
-                            
-                            let button = egui::Button::new(egui::RichText::new(button_text).color(egui::Color32::BLACK))
-                                .fill(button_color);
-                            
-                            if ui.add(button).clicked() {
-                                if state.mode == InteractionMode::AddPosition {
-                                    state.mode = InteractionMode::Normal;
+                            for (mode, label, default_color) in add_position_modes {
+                                let is_active = state.mode == mode;
+                                let button_text = if is_active { "Cancel" } else { label };
+                                let button_color = if is_active {
+                                    egui::Color32::from_rgb(200, 100, 100)
                                 } else {
-                                    state.mode = InteractionMode::AddPosition;
+                                    default_color
+                                };
+                                
+                                let button = egui::Button::new(egui::RichText::new(button_text).color(egui::Color32::BLACK))
+                                    .fill(button_color);
+                                
+                                if ui.add(button).clicked() {
+                                    if is_active {
+                                        state.mode = InteractionMode::Normal;
+                                    } else {
+                                        state.mode = mode;
+                                    }
+                                    state.error_message = None;
                                 }
-                                state.error_message = None; // Clear error when toggling
                             }
                         });
                         ui.add_space(4.0);
@@ -1639,8 +1867,17 @@ fn draw_ui(
                             InteractionMode::SelectWorksheet => {
                                 ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on a position to set as worksheet");
                             }
-                            InteractionMode::AddPosition => {
-                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add position");
+                            InteractionMode::AddPoint => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add point");
+                            }
+                            InteractionMode::AddAxis => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add axis");
+                            }
+                            InteractionMode::AddPlane => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add plane");
+                            }
+                            InteractionMode::AddAxisSystem => {
+                                ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add axis system");
                             }
                             InteractionMode::AddConstraintWaitingReference => {
                                 ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on reference position (first click)");

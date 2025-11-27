@@ -77,14 +77,16 @@ impl VisualModel {
         position
     }
 
-    pub fn add_axis(&mut self, transform: RigidTransform) {
-        self.model.add_position(None, transform)
-        .pipe(|position| self.positions.push(VisualPosition { position, position_type: VisualPositionType::Axis }));
+    pub fn add_axis(&mut self, transform: RigidTransform) -> PositionID {
+        let position = self.model.add_position(None, transform);
+        self.positions.push(VisualPosition { position, position_type: VisualPositionType::Axis });
+        position
     }
 
-    pub fn add_point(&mut self, transform: RigidTransform) {
-        self.model.add_position(None, transform)
-        .pipe(|position| self.positions.push(VisualPosition { position, position_type: VisualPositionType::Point }));
+    pub fn add_point(&mut self, transform: RigidTransform) -> PositionID {
+        let position = self.model.add_position(None, transform);
+        self.positions.push(VisualPosition { position, position_type: VisualPositionType::Point });
+        position
     }
 
     pub fn remove_position(&mut self, index: usize) {
@@ -104,6 +106,68 @@ impl VisualModel {
     
     pub fn solve(&mut self) -> Result<f64, String> {
         self.model.solve()
+    }
+
+    // Accessor methods for the underlying model
+    pub fn get_position(&self, index: usize) -> Option<&crate::constraint::Position> {
+        self.model.positions.get(index)
+    }
+
+    pub fn get_position_mut(&mut self, index: usize) -> Option<&mut crate::constraint::Position> {
+        self.model.positions.get_mut(index)
+    }
+
+    pub fn positions(&self) -> &[crate::constraint::Position] {
+        &self.model.positions
+    }
+
+    pub fn positions_mut(&mut self) -> &mut [crate::constraint::Position] {
+        &mut self.model.positions
+    }
+
+    pub fn get_constraint(&self, index: usize) -> Option<&crate::constraint::Constraint> {
+        self.model.constraints.get(index)
+    }
+
+    pub fn get_constraint_mut(&mut self, index: usize) -> Option<&mut crate::constraint::Constraint> {
+        self.model.constraints.get_mut(index)
+    }
+
+    pub fn constraints(&self) -> &[crate::constraint::Constraint] {
+        &self.model.constraints
+    }
+
+    pub fn constraints_mut(&mut self) -> &mut [crate::constraint::Constraint] {
+        &mut self.model.constraints
+    }
+
+    pub fn add_constraint(&mut self, tag: Option<String>, reference: crate::constraint::PositionID, position: Operation) -> crate::constraint::ConstraintID {
+        self.model.add_constraint(tag, reference, position)
+    }
+
+    pub fn add_constraint_to_position(&mut self, position_index: crate::constraint::PositionID, constraint_index: crate::constraint::ConstraintID) {
+        self.model.add_constraint_to_position(position_index, constraint_index)
+    }
+
+    pub fn remove_constraint(&mut self, index: usize) -> bool {
+        self.model.remove_constraint(index)
+    }
+
+    /// Build a VisualModel from an existing Model (for migration/compatibility)
+    pub fn from_model(model: Model) -> Self {
+        let mut visual_model = Self {
+            positions: Vec::new(),
+            constraints: Vec::new(),
+            model,
+        };
+        // Create visual positions for all existing positions (default to Point type)
+        for (idx, _) in visual_model.model.positions.iter().enumerate() {
+            visual_model.positions.push(VisualPosition {
+                position: idx,
+                position_type: VisualPositionType::Point,
+            });
+        }
+        visual_model
     }
 }
 
