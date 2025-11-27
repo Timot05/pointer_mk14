@@ -41,6 +41,8 @@ fn main() {
                 update_worksheet_plane,
                 update_constraint_lines,
                 update_constraint_line_colors,
+                handle_add_position_click,
+                cleanup_position_visuals,
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_ui)
@@ -57,6 +59,9 @@ struct ConstraintSceneState {
     dragging_position: Option<usize>,
     drag_plane_offset: f32,
     worksheet_position: Option<usize>,
+    adding_position: bool,
+    selecting_worksheet_position: bool,
+    error_message: Option<String>,
 }
 
 impl ConstraintSceneState {
@@ -77,6 +82,9 @@ impl ConstraintSceneState {
             dragging_position: None,
             drag_plane_offset: 0.0,
             worksheet_position: None,
+            adding_position: false,
+            selecting_worksheet_position: false,
+            error_message: None,
         }
     }
 
@@ -351,8 +359,15 @@ fn handle_selection_clicks(
 ) {
     for event in click_events.read() {
         if let Ok(marker) = point_visuals.get(event.entity) {
-            state.define_selected_position(marker.index);
-            // Don't start dragging on click - we'll handle that separately
+            // If we're in worksheet selection mode, set the worksheet position
+            if state.selecting_worksheet_position {
+                state.worksheet_position = Some(marker.index);
+                state.selecting_worksheet_position = false;
+                state.error_message = None; // Clear any errors
+            } else {
+                state.define_selected_position(marker.index);
+                // Don't start dragging on click - we'll handle that separately
+            }
         }
     }
 }
@@ -365,6 +380,10 @@ fn handle_drag_start(
     point_visuals: Query<&PointVisualizer>,
     point_transforms: Query<&Transform, (With<PointVisualizer>, Without<Camera>)>,
 ) {
+    // Don't start dragging if we're in add position mode or selecting worksheet position mode
+    if state.adding_position || state.selecting_worksheet_position {
+        return;
+    }
     // Start dragging on left mouse button press if clicking on a position
     if mouse_buttons.just_pressed(MouseButton::Left) && state.dragging_position.is_none() {
         if let Ok(window) = windows.single() {
@@ -493,6 +512,31 @@ fn sync_point_transforms(
             let offset = rotation * axis_dir * (axis_marker.length * 0.5);
             transform.translation = origin + offset;
             transform.rotation = rotation;
+        }
+    }
+}
+
+fn cleanup_position_visuals(
+    state: Res<ConstraintSceneState>,
+    mut commands: Commands,
+    point_visuals: Query<(Entity, &PointVisualizer)>,
+    point_axes: Query<(Entity, &PointAxis)>,
+) {
+    // Build a set of valid position indices
+    let valid_indices: std::collections::HashSet<usize> = 
+        (0..state.model.positions.len()).collect();
+    
+    // Despawn visualizers for positions that no longer exist
+    for (entity, visualizer) in point_visuals.iter() {
+        if !valid_indices.contains(&visualizer.index) {
+            commands.entity(entity).despawn();
+        }
+    }
+    
+    // Despawn axes for positions that no longer exist
+    for (entity, axis) in point_axes.iter() {
+        if !valid_indices.contains(&axis.point_index) {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -698,7 +742,174 @@ fn update_constraint_line_colors(
     }
 }
 
-fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) {
+fn handle_add_position_click(
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut state: ResMut<ConstraintSceneState>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    windows: Query<&Window>,
+    camera_query: Query<(&Camera, &GlobalTransform), With<OrbitCamera>>,
+    worksheet_query: Query<&Transform, (With<WorksheetPlane>, Without<Camera>)>,
+) {
+    // Only handle clicks when in add position mode
+    if !state.adding_position {
+        return;
+    }
+    
+    // Only handle left mouse button clicks
+    if !mouse_buttons.just_pressed(MouseButton::Left) {
+        return;
+    }
+    
+    // Need a worksheet position to define the plane
+    let Some(_worksheet_pos_idx) = state.worksheet_position else {
+        state.error_message = Some("No worksheet position set. Please select a worksheet position first.".to_string());
+        return; // Stay in add position mode
+    };
+    
+    // Get the worksheet plane transform
+    let Ok(worksheet_transform) = worksheet_query.single() else {
+        state.error_message = Some("Worksheet plane not found.".to_string());
+        return; // Stay in add position mode
+    };
+    
+    // Get camera and cursor position
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let Some(cursor_pos) = window.cursor_position() else {
+        return;
+    };
+    let Ok((camera, camera_transform)) = camera_query.single() else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(camera_transform, cursor_pos) else {
+        return;
+    };
+    
+    // Calculate ray-plane intersection
+    // The worksheet plane is in the XY plane of the worksheet position's local coordinate system
+    // In world space, the plane normal is the Z axis of the worksheet transform
+    let plane_normal = worksheet_transform.rotation * Vec3::Z;
+    let plane_point = worksheet_transform.translation;
+    
+    let ray_origin = ray.origin;
+    let ray_dir = *ray.direction;
+    
+    // Ray-plane intersection: t = (plane_point - ray_origin).dot(plane_normal) / ray_dir.dot(plane_normal)
+    let denom = ray_dir.dot(plane_normal);
+    
+    if denom.abs() < 1e-6 {
+        // Ray is parallel to plane
+        state.error_message = Some("Mouse ray does not intersect the worksheet plane.".to_string());
+        return; // Stay in add position mode
+    }
+    
+    let t = (plane_point - ray_origin).dot(plane_normal) / denom;
+    
+    if t < 0.0 {
+        // Intersection is behind the camera
+        state.error_message = Some("Mouse ray does not intersect the worksheet plane.".to_string());
+        return; // Stay in add position mode
+    }
+    
+    // Calculate intersection point
+    let intersection_point = ray_origin + ray_dir * t;
+    
+    // Add the position at the intersection point
+    use pointer_mk14::rigid_transform::RigidTransform;
+    use pointer_mk14::dual::Dual;
+    use pointer_mk14::translation::Translation as DualTranslation;
+    
+    // Create a transform at the intersection point with identity rotation
+    let new_translation = DualTranslation::make(
+        Dual::constant(intersection_point.x as f64),
+        Dual::constant(intersection_point.y as f64),
+        Dual::constant(intersection_point.z as f64),
+    );
+    let new_transform = RigidTransform::new(
+        pointer_mk14::quaternion::Quaternion::identity(),
+        new_translation,
+    );
+    
+    let new_idx = state.model.add_position(None, new_transform);
+    
+    // Spawn visual entities for the new position
+    let axis_length = state.centroid.length().max(0.1);
+    let axis_thickness = (axis_length * 0.08).max(0.003);
+    let radius = (axis_length * 0.2).max(0.005);
+    
+    // Spawn the position sphere
+    let mesh = meshes.add(Mesh::from(Sphere::new(radius)));
+    let base_color = Color::srgb(0.5, 0.8, 1.0).with_alpha(0.8);
+    let material = materials.add(StandardMaterial {
+        base_color,
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    
+    let pos_translation = intersection_point;
+    let pos_rotation = Quat::IDENTITY; // New positions start with identity rotation
+    commands.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
+        Transform {
+            translation: pos_translation,
+            rotation: pos_rotation,
+            scale: Vec3::ONE,
+        },
+        NotShadowCaster,
+        NotShadowReceiver,
+        PointVisualizer { index: new_idx },
+        Pickable::default(),
+    ));
+    
+    // Spawn axis visualizers
+    for axis in [AxisKind::X, AxisKind::Y, AxisKind::Z] {
+        let mesh_handle = meshes.add(Mesh::from(Cuboid::from_size(
+            axis.cuboid_size(axis_length, axis_thickness),
+        )));
+        let material_handle = materials.add(StandardMaterial {
+            base_color: axis_material_color(axis, false).with_alpha(0.35),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        });
+        let axis_dir = axis.direction();
+        let offset = pos_rotation * axis_dir * (axis_length * 0.5);
+        commands.spawn((
+            Mesh3d(mesh_handle),
+            MeshMaterial3d(material_handle),
+            Transform {
+                translation: pos_translation + offset,
+                rotation: pos_rotation,
+                scale: Vec3::ONE,
+            },
+            NotShadowCaster,
+            NotShadowReceiver,
+            PointAxis {
+                point_index: new_idx,
+                axis,
+                length: axis_length,
+            },
+            Pickable::default(),
+        ));
+    }
+    
+    state.define_selected_position(new_idx);
+    state.resolve();
+    // Don't exit add position mode - stay in it so user can add more positions
+}
+
+fn draw_ui(
+    mut contexts: EguiContexts,
+    mut state: ResMut<ConstraintSceneState>,
+    mut commands: Commands,
+    point_visuals: Query<(Entity, &PointVisualizer)>,
+    point_axes: Query<(Entity, &PointAxis)>,
+) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -748,6 +959,32 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
             // Handle position removals
             for &idx in &positions_to_remove {
                 if state.model.remove_position(idx) {
+                    // Despawn visual entities for the removed position
+                    for (entity, visualizer) in point_visuals.iter() {
+                        if visualizer.index == idx {
+                            commands.entity(entity).despawn();
+                        } else if visualizer.index > idx {
+                            // Update index for positions that shifted down
+                            commands.entity(entity).insert(PointVisualizer {
+                                index: visualizer.index - 1,
+                            });
+                        }
+                    }
+                    
+                    // Despawn axis entities for the removed position
+                    for (entity, axis) in point_axes.iter() {
+                        if axis.point_index == idx {
+                            commands.entity(entity).despawn();
+                        } else if axis.point_index > idx {
+                            // Update index for positions that shifted down
+                            commands.entity(entity).insert(PointAxis {
+                                point_index: axis.point_index - 1,
+                                axis: axis.axis,
+                                length: axis.length,
+                            });
+                        }
+                    }
+                    
                     // Update selection if needed
                     if state.selected_position == Some(idx) {
                         state.selected_position = None;
@@ -756,6 +993,16 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                             state.selected_position = Some(selected - 1);
                         }
                     }
+                    
+                    // Update worksheet position if needed
+                    if state.worksheet_position == Some(idx) {
+                        state.worksheet_position = None;
+                    } else if let Some(ws_pos) = state.worksheet_position {
+                        if ws_pos > idx {
+                            state.worksheet_position = Some(ws_pos - 1);
+                        }
+                    }
+                    
                     state.resolve();
                 }
             }
@@ -1195,7 +1442,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
     
     // Floating panel at the bottom for worksheet control
     let screen_rect = ctx.content_rect();
-    let panel_height = 70.0;
+    let panel_height = 120.0;
     let panel_width = 350.0;
     let panel_x = (screen_rect.width() - panel_width) / 2.0;
     let panel_y = screen_rect.height() - panel_height - 20.0;
@@ -1252,6 +1499,66 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<ConstraintSceneState>) 
                                     }
                                 });
                         });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            // Worksheet position selection button
+                            let select_button_text = if state.selecting_worksheet_position {
+                                "Cancel Select"
+                            } else {
+                                "Select Worksheet"
+                            };
+                            let select_button_color = if state.selecting_worksheet_position {
+                                egui::Color32::from_rgb(200, 100, 100)
+                            } else {
+                                egui::Color32::from_rgb(150, 150, 200)
+                            };
+                            
+                            let select_button = egui::Button::new(select_button_text)
+                                .fill(select_button_color);
+                            
+                            if ui.add(select_button).clicked() {
+                                state.selecting_worksheet_position = !state.selecting_worksheet_position;
+                                state.adding_position = false; // Exit add mode if entering select mode
+                                state.error_message = None; // Clear error when toggling
+                            }
+                            
+                            // Add position button
+                            let button_text = if state.adding_position {
+                                "Cancel Add"
+                            } else {
+                                "+ Add Position"
+                            };
+                            let button_color = if state.adding_position {
+                                egui::Color32::from_rgb(200, 100, 100)
+                            } else {
+                                egui::Color32::from_rgb(100, 150, 200)
+                            };
+                            
+                            let button = egui::Button::new(button_text)
+                                .fill(button_color);
+                            
+                            if ui.add(button).clicked() {
+                                state.adding_position = !state.adding_position;
+                                state.selecting_worksheet_position = false; // Exit select mode if entering add mode
+                                state.error_message = None; // Clear error when toggling
+                            }
+                        });
+                        ui.add_space(4.0);
+                        // Status messages
+                        if state.selecting_worksheet_position {
+                            ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on a position to set as worksheet");
+                        } else if state.adding_position {
+                            ui.colored_label(egui::Color32::from_rgb(200, 200, 100), "Click on worksheet plane to add position");
+                        }
+                        
+                        // Show error message if any
+                        if let Some(error_msg) = &state.error_message {
+                            ui.add_space(4.0);
+                            ui.colored_label(egui::Color32::from_rgb(255, 100, 100), format!("Error: {error_msg}"));
+                            if ui.small_button("Dismiss").clicked() {
+                                state.error_message = None;
+                            }
+                        }
                     });
                 });
         });
