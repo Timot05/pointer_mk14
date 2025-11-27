@@ -65,7 +65,7 @@ pub struct Model {
 }
 
 impl Model {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             positions: Vec::new(),
             constraints: Vec::new(),
