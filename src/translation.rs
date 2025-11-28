@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::dual::Dual;
 
 /// Translation component represented with dual numbers.

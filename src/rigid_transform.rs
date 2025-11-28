@@ -136,31 +136,103 @@ impl RigidTransform {
         let v = self.translation.to_array();
         [v[0], v[1], v[2], omega[0], omega[1], omega[2]]
     }
+
+    #[inline]
+    pub fn inverse(&self) -> Self {
+        let inv_rotation = self.rotation.conjugate();
+        let neg_translation = [
+            -self.translation.x,
+            -self.translation.y,
+            -self.translation.z,
+        ];
+        let rotated = inv_rotation.rotate(&neg_translation);
+        Self {
+            rotation: inv_rotation,
+            translation: Translation::new(rotated[0], rotated[1], rotated[2]),
+        }
+    }
 }
 
 
-/// Returns the translational and rotational error magnitudes between two RigidTransforms.
-/// Returns (translation_error, rotation_error) as f64 values.
+/// Returns the 6-element error vector between two RigidTransforms.
+/// Returns [dx, dy, dz, rx, ry, rz] as Dual values.
 ///
-/// The translation error is the Euclidean distance between the translations.
-/// The rotation error is the angle (in radians) of the relative rotation.
-pub fn error_between(a: &RigidTransform, b: &RigidTransform) -> (f64, f64) {
-    // Compute translation error (Euclidean norm)
+/// The first 3 elements are the translation error components (dx, dy, dz).
+/// The last 3 elements are the rotation error components from the relative rotation's log.
+pub fn error_between(a: &RigidTransform, b: &RigidTransform) -> [Dual; 6] {
+    // Compute translation error components
     let at = a.translation.to_array();
     let bt = b.translation.to_array();
     let dx = at[0] - bt[0];
     let dy = at[1] - bt[1];
     let dz = at[2] - bt[2];
-    let translation_error = ((dx * dx) + (dy * dy) + (dz * dz)).sqrt();
 
-    // Compute rotation error (angle between orientations)
+    // Compute rotation error components from relative rotation
     // Relative rotation: q_rel = a.rotation.inverse() * b.rotation
     let q_rel = a.rotation.conjugate().multiply(b.rotation);
+    let rotation_error = q_rel.log();
 
-    // Clamp to valid range for acos due to numerical imprecision
-    let w = q_rel.w.value();
-    let w_clamped = if w > 1.0 { 1.0 } else if w < -1.0 { -1.0 } else { w };
-    let rotation_error = 2.0 * w_clamped.acos().abs();
+    [dx, dy, dz, rotation_error[0], rotation_error[1], rotation_error[2]]
+}
 
-    (translation_error.value(), rotation_error)
+
+pub fn mean_rigid_transform(transforms: &[RigidTransform]) -> RigidTransform {
+    assert!(!transforms.is_empty(), "Cannot average zero transforms");
+
+    // Accumulate tangent vectors
+    let mut sum = [Dual::constant(0.0); 6];
+
+    for t in transforms {
+        let log = t.log();
+        for i in 0..6 {
+            sum[i] = sum[i] + log[i];
+        }
+    }
+
+    // Divide by N to get the mean tangent vector
+    let n = Dual::constant(1.0 / transforms.len() as f64);
+    let mean = [
+        sum[0] * n,
+        sum[1] * n,
+        sum[2] * n,
+        sum[3] * n,
+        sum[4] * n,
+        sum[5] * n,
+    ];
+
+    // Map back into SE(3)
+    RigidTransform::exp(&mean)
+}
+
+pub fn mean_rigid_transform_iterative(
+    transforms: &[RigidTransform],
+    iterations: usize,
+) -> RigidTransform {
+    assert!(!transforms.is_empty());
+
+    // Start at first transform or identity
+    let mut mean = transforms[0];
+
+    for _ in 0..iterations {
+        let mut sum = [Dual::constant(0.0); 6];
+        for t in transforms {
+            // relative transform
+            let delta = mean.inverse().compose(t);
+            let log = delta.log();
+            for i in 0..6 {
+                sum[i] = sum[i] + log[i];
+            }
+        }
+
+        // Average motion in tangent space
+        let n = Dual::constant(1.0 / transforms.len() as f64);
+        for i in 0..6 {
+            sum[i] = sum[i] * n;
+        }
+
+        // Update
+        mean = mean.compose(&RigidTransform::exp(&sum));
+    }
+
+    mean
 }

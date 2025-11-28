@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::dual::Dual;
 
 /// Quaternion representing rotations with dual numbers.
