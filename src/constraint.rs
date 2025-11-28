@@ -60,11 +60,18 @@ pub struct Model {
 
 impl Model {
     pub fn new() -> Self {
-        Self {
+        let mut model = Self {
             positions: Vec::new(),
             constraints: Vec::new(),
             pointer_target: None,
-        }
+        };
+        model.add_position(Some("Origin".to_string()), RigidTransform::identity());
+        model.add_constraint(None, 0, Operation::Fixed());
+        model
+    }
+
+    pub fn origin(&self) -> PositionID {
+        0
     }
 
     pub fn set_pointer_target(&mut self, pointer_target: PointerTarget) {
@@ -260,13 +267,6 @@ fn create_initial_transform(tx: f64, ty: f64, tz: f64, rx: f64, ry: f64, rz: f64
 
 pub fn build_five_bar_linkage() -> Model {
     let mut model = Model::new();
-    
-    // Index 0: origin
-    model.positions.push(Position {
-        tag: Some("Origin".to_string()),
-        transform: RigidTransform::identity(),
-        constraints: vec![],
-    });
 
     let vertical_constraint_idx = model.constraints.len();
     model.constraints.push(Constraint {
@@ -374,6 +374,32 @@ fn initial_guess_for_five_bar() -> Vec<f64> {
     initial_x[20] = 0.0;
 
     initial_x
+}
+
+pub fn build_robot_leg() -> Model {
+    let mut model = Model::new();
+    let origin = model.origin();
+    let base = model.add_position(Some("Base".to_string()), RigidTransform::random());
+    let base_constraint = model.add_constraint(None, origin, Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.08 }));
+    model.add_constraint_to_position(base, base_constraint);
+
+    let calf_piston_arrival_rot = model.add_position(Some("Calf Piston Arrival".to_string()), RigidTransform::random());
+    let calf_piston_arrival_rot_constraint = model.add_constraint(None, base, Operation::Rotation(RotationConstraint { x: true, y: false, z: true, mag: 0.174 }));
+    model.add_constraint_to_position(calf_piston_arrival_rot, calf_piston_arrival_rot_constraint);
+    let calf_piston_arrival_rot_2_constraint = model.add_constraint(None, base, Operation::Rotation(RotationConstraint { x: false, y: true, z: false, mag: 0.0 }));
+    model.add_constraint_to_position(calf_piston_arrival_rot, calf_piston_arrival_rot_2_constraint);
+    let calf_piston_arrival_rot_3_constraint = model.add_constraint(None, base, Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.0 }));
+    model.add_constraint_to_position(calf_piston_arrival_rot, calf_piston_arrival_rot_3_constraint);
+
+    let calf_piston_start = model.add_position(Some("Calf Piston Start".to_string()), RigidTransform::random());
+    let calf_piston_start_constraint = model.add_constraint(None, calf_piston_arrival_rot, Operation::Translation(TranslationConstraint { x: false, y: true, z: true, mag: 0.04 }));
+    model.add_constraint_to_position(calf_piston_start, calf_piston_start_constraint);
+    let calf_piston_xy_constraint = model.add_constraint(None, calf_piston_arrival_rot, Operation::Translation(TranslationConstraint { x: true, y: false, z: false, mag: 0.0 }));
+    model.add_constraint_to_position(calf_piston_start, calf_piston_xy_constraint);
+    let calf_piston_z_constraint = model.add_constraint(None, calf_piston_arrival_rot, Operation::Rotation(RotationConstraint { x: false, y: false, z: false, mag: 0.0 }));
+    model.add_constraint_to_position(calf_piston_start, calf_piston_z_constraint);
+
+    model
 }
 
 pub fn simple_example() -> Model {

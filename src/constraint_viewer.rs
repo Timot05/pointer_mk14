@@ -6,7 +6,7 @@ use bevy::prelude::{AlphaMode, MessageReader};
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext};
 use bevy_picking::prelude::{Click, MeshPickingPlugin, Pickable, Pointer};
-use pointer_mk14::constraint::{build_five_bar_linkage, Operation, PointerTarget, PointerPosition};
+use pointer_mk14::constraint::{build_five_bar_linkage, build_robot_leg, Operation, PointerTarget, PointerPosition};
 use pointer_mk14::rigid_transform::RigidTransform;
 use pointer_mk14::visual_model::VisualModel;
 
@@ -84,6 +84,7 @@ struct ConstraintSceneState {
 impl ConstraintSceneState {
     fn new() -> Self {
         let model = build_five_bar_linkage();
+        // let model = build_robot_leg();
         let mut visual_model = VisualModel::from_model(model);
         // Solve the model initially so positions are placed correctly
         if let Err(err) = visual_model.solve() {
@@ -480,18 +481,18 @@ fn handle_selection_clicks(
                     // Second click: create constraint and add to target position
                     if let Some(ref_pos) = state.constraint_reference_position {
                         // Get operation from selected constraint as template, or use default
-                        use pointer_mk14::constraint::{Operation, Translation};
+                        use pointer_mk14::constraint::{Operation, TranslationConstraint, RotationConstraint};
                         let operation = if let Some(template_idx) = state.selected_constraint {
                             if let Some(template_constraint) = state.visual_model.get_constraint(template_idx) {
                                 // Clone the operation from template
                                 match &template_constraint.position {
-                                    Operation::Translation(t) => Operation::Translation(Translation {
+                                    Operation::Translation(t) => Operation::Translation(TranslationConstraint {
                                         x: t.x,
                                         y: t.y,
                                         z: t.z,
                                         mag: t.mag,
                                     }),
-                                    Operation::Rotation(r) => Operation::Rotation(pointer_mk14::constraint::Rotation {
+                                    Operation::Rotation(r) => Operation::Rotation(RotationConstraint {
                                         x: r.x,
                                         y: r.y,
                                         z: r.z,
@@ -501,7 +502,7 @@ fn handle_selection_clicks(
                                 }
                             } else {
                                 // Default operation
-                                Operation::Translation(Translation {
+                                Operation::Translation(TranslationConstraint {
                                     x: false,
                                     y: false,
                                     z: false,
@@ -510,7 +511,7 @@ fn handle_selection_clicks(
                             }
                         } else {
                             // Default operation
-                            Operation::Translation(Translation {
+                            Operation::Translation(TranslationConstraint {
                                 x: false,
                                 y: false,
                                 z: false,
@@ -1483,17 +1484,17 @@ fn draw_ui(
                     ui.add_space(8.0);
                     
                 // Extract constraint data first to avoid borrow conflicts
-                use pointer_mk14::constraint::{Translation, Rotation};
+                use pointer_mk14::constraint::{TranslationConstraint, RotationConstraint};
                 let (current_tag, current_ref, current_op) = {
                     if let Some(constraint) = state.visual_model.get_constraint(constraint_idx) {
                         let op_clone = match &constraint.position {
-                            Operation::Translation(t) => Operation::Translation(Translation {
+                            Operation::Translation(t) => Operation::Translation(TranslationConstraint {
                                 x: t.x,
                                 y: t.y,
                                 z: t.z,
                                 mag: t.mag,
                             }),
-                            Operation::Rotation(r) => Operation::Rotation(Rotation {
+                            Operation::Rotation(r) => Operation::Rotation(RotationConstraint {
                                 x: r.x,
                                 y: r.y,
                                 z: r.z,
@@ -1516,13 +1517,13 @@ fn draw_ui(
                 let original_tag = current_tag.clone();
                 let original_ref = current_ref;
                 let original_op = match &current_op {
-                    Operation::Translation(t) => Operation::Translation(Translation {
+                    Operation::Translation(t) => Operation::Translation(TranslationConstraint {
                         x: t.x,
                         y: t.y,
                         z: t.z,
                         mag: t.mag,
                     }),
-                    Operation::Rotation(r) => Operation::Rotation(Rotation {
+                    Operation::Rotation(r) => Operation::Rotation(RotationConstraint {
                         x: r.x,
                         y: r.y,
                         z: r.z,
@@ -1606,7 +1607,7 @@ fn draw_ui(
                 
                 // If operation type changed, update the constraint
                 if selected_op != current_op_type {
-                    use pointer_mk14::constraint::{Translation, Rotation};
+                    use pointer_mk14::constraint::{TranslationConstraint, RotationConstraint};
                     // Preserve current values if switching between Translation and Rotation
                     let (preserve_x, preserve_y, preserve_z, preserve_mag) = match &new_op {
                         Operation::Translation(t) => (t.x, t.y, t.z, t.mag),
@@ -1614,13 +1615,13 @@ fn draw_ui(
                         Operation::Fixed() => (false, false, false, 0.0),
                     };
                     new_op = match selected_op {
-                        "Translation" => Operation::Translation(Translation {
+                        "Translation" => Operation::Translation(TranslationConstraint {
                             x: preserve_x,
                             y: preserve_y,
                             z: preserve_z,
                             mag: preserve_mag,
                         }),
-                        "Rotation" => Operation::Rotation(Rotation {
+                        "Rotation" => Operation::Rotation(RotationConstraint {
                             x: preserve_x,
                             y: preserve_y,
                             z: preserve_z,

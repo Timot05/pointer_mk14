@@ -52,11 +52,18 @@ pub struct VisualModel {
 
 impl VisualModel {
     pub fn new() -> Self {
-        Self {
+        let mut visual_model = Self {
             positions: Vec::new(),
             constraints: Vec::new(),
             model: Model::new(),
-        }
+        };
+        let visual_model_origin = VisualPosition { position: visual_model.model.origin(), position_type: VisualPositionType::AxisSystem };
+        visual_model.positions.push(visual_model_origin);
+        visual_model
+    }
+
+    pub fn origin(&self) -> PositionID {
+        self.model.origin()
     }
 
     pub fn set_pointer_target(&mut self, pointer_target: PointerTarget) {
@@ -104,6 +111,16 @@ impl VisualModel {
         self.model.add_constraint_to_position(position2, translation_constraint_id);
         self.model.add_constraint_to_position(position2, rotation_constraint_id);
         self.constraints.push(VisualConstraint { constraint_type: VisualConstraintType::Revolute(translation_constraint_id, rotation_constraint_id), runtime: false });
+    }
+
+    pub fn add_planar_constraint(&mut self, position1: PositionID, position2: PositionID, mag: f64) {
+        let translation_constraint_id = Operation::Translation(TranslationConstraint { x: true, y: true, z: false, mag: mag })
+        .pipe(|operation| self.model.add_constraint(None, position1, operation));
+        let rotation_constraint_id = Operation::Rotation(RotationConstraint { x: false, y: false, z: true, mag: 0.0 })
+        .pipe(|operation| self.model.add_constraint(None, position1, operation));
+        self.model.add_constraint_to_position(position2, translation_constraint_id);
+        self.model.add_constraint_to_position(position2, rotation_constraint_id);
+        self.constraints.push(VisualConstraint { constraint_type: VisualConstraintType::Planar(translation_constraint_id, rotation_constraint_id), runtime: false });
     }
     
     pub fn solve(&mut self) -> Result<f64, String> {
@@ -302,9 +319,10 @@ fn test_revolute_constraint() {
     );
 }
 
-fn build_robot_leg() -> VisualModel {
-    let mut visual_model = VisualModel::new();
-    let on_xz_plane = visual_modelConstraint::Translation(TranslationConstraint { x: true, y: false, z: true, mag: 0.0 });
-    let pos1 = visual_model.add_axis_system(RigidTransform::from_translation(Translation::new(Dual::constant(0.0), Dual::constant(0.0), Dual::constant(0.08))));
+// fn build_robot_leg() -> VisualModel {
+//     let mut visual_model = VisualModel::new();
+//     let pos1 = visual_model.add_axis_system(RigidTransform::identity());
+//     visual_model.add_planar_constraint(visual_model.origin(), pos1, 0.00);
 
-}
+
+// }
