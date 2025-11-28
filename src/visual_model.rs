@@ -1,5 +1,7 @@
-use crate::constraint::{Model, ConstraintID, PositionID, Operation, Translation, Rotation, PointerTarget, PointerPosition};
+use crate::constraint::{Model, ConstraintID, PositionID, Operation, TranslationConstraint, RotationConstraint, PointerTarget, PointerPosition};
 use crate::rigid_transform::RigidTransform;
+use crate::dual::Dual;
+use crate::translation::Translation;
 use tap::Pipe;
 
 pub enum VisualPositionType {
@@ -27,7 +29,7 @@ pub enum VisualConstraintType {
     AngleX(ConstraintID), // rotation x = f
     AngleY(ConstraintID), // rotation y = f
     AngleZ(ConstraintID), // rotation z = f
-    Fixed(ConstraintID, ConstraintID), // no xyz translation, no xy rotation
+    Fixed(ConstraintID, ConstraintID), // no xyz translation, no xyz rotation
     ThreePoint(ConstraintID, ConstraintID, ConstraintID), // no z translation x 3 points
 }
 
@@ -95,9 +97,9 @@ impl VisualModel {
     }
 
     pub fn add_revolute_constraint(&mut self, position1: PositionID, position2: PositionID) {
-        let translation_constraint_id = Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.0 })
+        let translation_constraint_id = Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.0 })
         .pipe(|operation| self.model.add_constraint(None, position1, operation));
-        let rotation_constraint_id = Operation::Rotation(Rotation { x: false, y: false, z: true, mag: 0.0 })
+        let rotation_constraint_id = Operation::Rotation(RotationConstraint { x: false, y: false, z: true, mag: 0.0 })
         .pipe(|operation| self.model.add_constraint(None, position1, operation));
         self.model.add_constraint_to_position(position2, translation_constraint_id);
         self.model.add_constraint_to_position(position2, rotation_constraint_id);
@@ -298,4 +300,11 @@ fn test_revolute_constraint() {
         "Translation Z error too large: {}",
         actual_trans[2].value()
     );
+}
+
+fn build_robot_leg() -> VisualModel {
+    let mut visual_model = VisualModel::new();
+    let on_xz_plane = visual_modelConstraint::Translation(TranslationConstraint { x: true, y: false, z: true, mag: 0.0 });
+    let pos1 = visual_model.add_axis_system(RigidTransform::from_translation(Translation::new(Dual::constant(0.0), Dual::constant(0.0), Dual::constant(0.08))));
+
 }

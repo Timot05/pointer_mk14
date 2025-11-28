@@ -4,14 +4,14 @@ use crate::rigid_transform::RigidTransform;
 use crate::translation::Translation as DualTranslation;
 use serde::{Deserialize, Serialize};
 
-pub struct Translation {
+pub struct TranslationConstraint {
     pub x: bool, // true means it's free to move along that axis
     pub y: bool,
     pub z: bool,
     pub mag: f64,
 }
 
-pub struct Rotation {
+pub struct RotationConstraint {
     pub x: bool,
     pub y: bool,
     pub z: bool,
@@ -19,8 +19,8 @@ pub struct Rotation {
 }
 
 pub enum Operation {
-    Translation(Translation),
-    Rotation(Rotation),
+    Translation(TranslationConstraint),
+    Rotation(RotationConstraint),
     Fixed(),
 }
 
@@ -272,7 +272,7 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Vertical".to_string()),
         reference: 0, // origin
-        position: Operation::Rotation(Rotation { x: false, y: true, z: false, mag: 0.0 }),
+        position: Operation::Rotation(RotationConstraint { x: false, y: true, z: false, mag: 0.0 }),
     });
     
     // Create a single constraint to fix all positions to the XY plane (Z = 0)
@@ -280,7 +280,7 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("XY Plane".to_string()),
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: true, y: true, z: false, mag: 0.0 }),
+        position: Operation::Translation(TranslationConstraint { x: true, y: true, z: false, mag: 0.0 }),
     });
     
     // Index 1: first_link
@@ -289,7 +289,7 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 1".to_string()),
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
     });
     model.positions.push(Position {
         tag: Some("First Link".to_string()),
@@ -303,7 +303,7 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 2".to_string()),
         reference: 1, // first_link
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
     });
     let constraint444_idx = model.constraints.len();
     model.positions.push(Position {
@@ -318,7 +318,7 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 3".to_string()),
         reference: 2, // second_link
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
     });
     model.positions.push(Position {
         tag: Some("Third Link".to_string()),
@@ -332,13 +332,13 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 4".to_string()),
         reference: 3, // third_link
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
     });
     let constraint6_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: Some("Dist 5".to_string()),
         reference: 0, // origin
-        position: Operation::Translation(Translation { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
     });
     model.positions.push(Position {
         tag: Some("Fourth Link".to_string()),
@@ -391,7 +391,7 @@ pub fn simple_example() -> Model {
     model.constraints.push(Constraint {
         tag: None,
         reference: 0, // origin
-        position: Operation::Rotation(Rotation { x: true, y: false, z: false, mag: 0.5 }),
+        position: Operation::Rotation(RotationConstraint { x: true, y: false, z: false, mag: 0.5 }),
     });
     // let constraint2_idx = model.constraints.len();
     // model.constraints.push(Constraint {
