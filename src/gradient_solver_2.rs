@@ -78,21 +78,6 @@ impl OperationId {
     }
 }
 
-// #[derive(Clone, Copy, Debug)]
-// pub struct OperationChainId(usize);
-
-// impl From<usize> for OperationChainId {
-//     fn from(value: usize) -> Self {
-//         OperationChainId(value)
-//     }
-// }
-
-// impl OperationChainId {
-//     pub fn index(&self) -> usize {
-//         self.0
-//     }
-// }
-
 #[derive(Clone)]
 pub struct Operation {
     id: OperationId,

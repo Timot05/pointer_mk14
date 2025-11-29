@@ -5,7 +5,7 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget};
 use pointer_mk14::gradient_solver_2::{
-    OperationId, NodeId, SolvedModel, SolverState, Model,
+    OperationId, NodeId, SolvedModel, SolverState,
 };
 
 #[derive(Resource)]
@@ -29,15 +29,15 @@ fn main() {
     // Build the program using operations
     let program = Program {
         operations: vec![
-            Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(1.0)),
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(1.0), (false, None)),
             Operation::Tie(None, Some(origin_node_id)),
             
-            Operation::OneDofTransOp(1.0, 0.0, 0.0, None),
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, None, (false, None)),
             Operation::Tie(None, Some(origin_node_id)),
             
             Operation::Collapse(None, None),
 
-            Operation::OneDofTransOp(0.0, 1.0, 0.0, Some(1.0)),
+            Operation::OneDofTransOp(0.0, 1.0, 0.0, Some(1.0), (false, None)),
             Operation::Tie(None, None),
             Operation::TwoDofTransOp(None),
             Operation::Tie(None, Some(NodeId::from(1))),
@@ -164,24 +164,12 @@ fn draw_node_axes(mut gizmos: Gizmos, state: Res<SceneState>, mut last_selection
     let (nodes_to_show, operations_to_show): (Vec<_>, Vec<_>) = if let Some(selected_idx) = state.selected_operation {
         // Evaluate program up to selected operation index
         let eval_index = selected_idx + 1;
-        match state.program.evaluate(eval_index) {
-            Ok((mut partial_model, _)) => {
-                // Solve the partial model
-                match partial_model.solve() {
-                    Ok(partial_solver_state) => {
-                        // Build solved model from partial model
-                        let partial_solved_model = SolvedModel::build_from_model(&partial_model, &partial_solver_state);
-                        (partial_solved_model.nodes.clone(), partial_solved_model.operations.clone())
-                    }
-                    Err(e) => {
-                        eprintln!("Failed to solve partial model: {}", e);
-                        // Fallback: show nothing or show error
-                        return;
-                    }
-                }
+        match state.program.solve_partial(eval_index) {
+            Ok((partial_solved_model, _)) => {
+                (partial_solved_model.nodes.clone(), partial_solved_model.operations.clone())
             }
             Err(e) => {
-                eprintln!("Failed to evaluate partial program: {}", e);
+                eprintln!("Failed to solve partial model: {}", e);
                 return;
             }
         }
@@ -310,7 +298,7 @@ fn format_operation_title(op: &Operation) -> String {
         Operation::OneDofRotOp(_, _, _, _) => "1-DOF Rotation".to_string(),
         Operation::TwoDofRotOp(_) => "2-DOF Rotation".to_string(),
         Operation::ThreeDofRotOp(_) => "3-DOF Rotation".to_string(),
-        Operation::OneDofTransOp(_, _, _, _) => "1-DOF Translation".to_string(),
+        Operation::OneDofTransOp(_, _, _, _, _) => "1-DOF Translation".to_string(),
         Operation::TwoDofTransOp(_) => "2-DOF Translation".to_string(),
         Operation::ThreeDofTransOp(_) => "3-DOF Translation".to_string(),
         Operation::Collapse(_, _) => "Collapse".to_string(),
@@ -601,7 +589,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                 ui.label("Values: Variable (Free)");
                             }
                         }
-                        Operation::OneDofTransOp(x, y, z, value) => {
+                        Operation::OneDofTransOp(x, y, z, value, runtime_status) => {
                             ui.label("1-DOF Translation");
                             changed |= ui.add(egui::Slider::new(x, 0.0..=1.0).text("X")).changed();
                             changed |= ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y")).changed();
@@ -623,6 +611,27 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                             } else {
                                 ui.label("Value: Variable (Free)");
                             }
+                            
+                            ui.separator();
+                            ui.label("Runtime Status:");
+                            
+                            // Runtime boolean toggle
+                            let mut is_runtime = runtime_status.0;
+                            if ui.checkbox(&mut is_runtime, "Runtime Free").changed() {
+                                runtime_status.0 = is_runtime;
+                                changed = true;
+                            }
+                            
+                            // Tag text field (enabled only when runtime is true)
+                            ui.horizontal(|ui| {
+                                ui.label("Tag:");
+                                let mut tag_text = runtime_status.1.as_ref().map(|s| s.clone()).unwrap_or_default();
+                                let response = ui.add_enabled(is_runtime, egui::TextEdit::singleline(&mut tag_text));
+                                if is_runtime && response.changed() {
+                                    runtime_status.1 = if tag_text.is_empty() { None } else { Some(tag_text) };
+                                    changed = true;
+                                }
+                            });
                         }
                         Operation::TwoDofTransOp(value) => {
                             ui.label("2-DOF Translation");
@@ -926,7 +935,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                 ui.group(|ui| {
                     ui.label("Translations:");
                     if ui.button("1-DOF Trans").clicked() {
-                        add_operation(&mut state, Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(0.0)));
+                        add_operation(&mut state, Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(0.0), (false, None)));
                     }
                     if ui.button("2-DOF Trans").clicked() {
                         add_operation(&mut state, Operation::TwoDofTransOp(Some((0.0, 0.0))));

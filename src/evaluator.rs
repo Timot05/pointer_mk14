@@ -1,5 +1,6 @@
 use crate::gradient_solver_2::{
     Model, StackItem, SolverState, OperationId, NodeId,
+    SolvedModel,
 };
 use serde::{Serialize, Deserialize};
 
@@ -9,12 +10,14 @@ pub enum CollapseTarget {
     Node(NodeId),
 }
 
+type RuntimeStatus = (bool, Option<String>); // runtime free or not and tag
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Operation {
     OneDofRotOp(f64, f64, f64, Option<f64>), // x, y, z, value
     TwoDofRotOp(Option<(f64, f64)>), // value
     ThreeDofRotOp(Option<(f64, f64, f64)>), // value
-    OneDofTransOp(f64, f64, f64, Option<f64>), // x, y, z, value
+    OneDofTransOp(f64, f64, f64, Option<f64>, RuntimeStatus), // x, y, z, value, runtime status
     TwoDofTransOp(Option<(f64, f64)>), // value
     ThreeDofTransOp(Option<(f64, f64, f64)>), // value
     Collapse(Option<OperationId>, Option<CollapseTarget>), // Can collapse op into op or op into node
@@ -80,7 +83,7 @@ impl Program {
                     let op_idx = model.three_dof_rot(*value);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
-                Operation::OneDofTransOp(x, y, z, value) => {
+                Operation::OneDofTransOp(x, y, z, value, _) => {
                     let op_idx = model.one_dof_trans(*x, *y, *z, *value);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
@@ -142,6 +145,14 @@ impl Program {
         }
 
         Ok((model, stack))
+    }
+
+    /// Solve partial model
+    pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
+        let (mut model, stack) = self.evaluate(index)?;
+        let solver_state = model.solve()?;
+        let solved_model = SolvedModel::build_from_model(&model, &solver_state);
+        Ok((solved_model, stack))
     }
 
     /// Evaluate the full program
