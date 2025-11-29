@@ -100,6 +100,34 @@
       ]
     },
     {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
       "OneDofTransOp": [
         0.0,
         1.0,
@@ -185,6 +213,72 @@
       "Compose": [
         null,
         null
+      ]
+    },
+    {
+      "Collapse": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        1.0,
+        0.0,
+        0.0,
+        -0.02
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        11
+      ]
+    },
+    {
+      "ThreeDofRotOp": null
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        0.0,
+        1.0,
+        null
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "ThreeDofRotOp": null
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        1.0,
+        0.0,
+        0.0,
+        -0.02
+      ]
+    },
+    {
+      "Tie": [
+        null,
+        1
       ]
     },
     {
