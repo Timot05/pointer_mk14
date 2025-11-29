@@ -358,6 +358,82 @@ impl Model {
     }
 }
 
+// Solved model
+
+#[derive(Clone)]
+pub struct SolvedNode {
+    pub id: NodeId,
+    pub position: RigidTransform,
+    pub previous: Vec<OperationChainId>,
+}
+
+#[derive(Clone, Copy)]
+pub enum SolvedStatus {
+    Known,
+    Estimated,
+    Solved,
+}
+
+#[derive(Clone)]
+pub struct SolvedOperation {
+    pub op: SolveOp,
+    pub start_position: RigidTransform,
+    pub end_position: RigidTransform,
+    pub status: SolvedStatus,
+}
+
+#[derive(Clone)]
+pub struct SolvedModel {
+    pub nodes: Vec<SolvedNode>,
+    pub operations: Vec<SolvedOperation>,
+    pub status: SolvedStatus,
+}
+
+impl SolvedModel {
+    pub fn build_from_model(model: &Model, solver_state: &SolverState) -> Self {
+        // Convert f64 values to Dual for evaluation
+        let solved_values_dual: Vec<Dual> = solver_state.values.iter().map(|&v| Dual::constant(v)).collect();
+        
+        let solved_nodes = model.nodes.iter().map(|node| {
+            let position = get_node_position(node.id, model.vars(), &solved_values_dual);
+            SolvedNode {
+                id: node.id,
+                position,
+                previous: node.previous.clone(),
+            }
+        }).collect();
+
+        let solved_operations: Vec<SolvedOperation> = model.operation_chains.iter().flat_map(|chain| {
+            // Start at the chain's starting node position
+            let mut current_pos = get_node_position(chain.prev, model.vars(), &solved_values_dual);
+            let mut operations = Vec::new();
+            
+            // For each operation in the chain, compute position after applying it
+            for &op_id in &chain.op {
+                let op = model.get_operation(op_id);
+                let start_position = current_pos;
+                let op_transform = eval_op(op, &solved_values_dual);
+                current_pos = start_position.compose(&op_transform);
+                
+                operations.push(SolvedOperation {
+                    op: op.clone(),
+                    start_position,
+                    end_position: current_pos,
+                    status: SolvedStatus::Solved,
+                });
+            }
+            
+            operations
+        }).collect();
+
+        Self {
+            nodes: solved_nodes,
+            operations: solved_operations,
+            status: SolvedStatus::Solved,
+        }
+    }
+}
+
 // ================================
 
 fn get_value(idx: Option<usize>, const_val: Option<f64>, x: &[Dual]) -> Dual {

@@ -5,7 +5,7 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation};
 use pointer_mk14::gradient_solver_2::{
-    Model, SolverState, OperationId, OperationChainId, NodeId,
+    Model, SolverState, OperationId, OperationChainId, NodeId, SolvedModel,
 };
 use pointer_mk14::rigid_transform::RigidTransform;
 use pointer_mk14::dual::Dual;
@@ -15,7 +15,7 @@ use pointer_mk14::quaternion::Quaternion;
 #[derive(Resource)]
 struct SceneState {
     program: Program,
-    node_positions: Vec<RigidTransform>,
+    solved_model: Option<SolvedModel>,
     selected_operation: Option<usize>,
     needs_solve: bool,
     error_message: Option<String>,
@@ -55,7 +55,7 @@ fn main() {
     App::new()
         .insert_resource(SceneState {
             program,
-            node_positions: Vec::new(),
+            solved_model: None,
             selected_operation: None,
             needs_solve: true,
             error_message: None,
@@ -130,54 +130,23 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
             Ok(m) => m,
             Err(e) => {
                 state.error_message = Some(format!("Evaluation error: {}", e));
-                state.node_positions.clear();
+                state.solved_model = None;
                 return;
             }
         };
         
         let solver_result = state.program.solve();
         
-        // Extract node positions from solver result
-        state.node_positions.clear();
+        // Build solved model from solver result
         match solver_result {
             Ok(solver_state) => {
-            let num_vars = model.vars();
-            let num_nodes = model.num_nodes();
-            
-            for node_idx in 0..num_nodes {
-                let offset = num_vars + node_idx * 6;
-                if offset + 5 < solver_state.values.len() {
-                    let tx = solver_state.values[offset];
-                    let ty = solver_state.values[offset + 1];
-                    let tz = solver_state.values[offset + 2];
-                    let rx = solver_state.values[offset + 3];
-                    let ry = solver_state.values[offset + 4];
-                    let rz = solver_state.values[offset + 5];
-                    
-                    let translation = DualTranslation::new(
-                        Dual::constant(tx),
-                        Dual::constant(ty),
-                        Dual::constant(tz),
-                    );
-                    let rotation = Quaternion::exp(&[
-                        Dual::constant(rx),
-                        Dual::constant(ry),
-                        Dual::constant(rz),
-                    ]);
-                    let transform = RigidTransform::new(rotation, translation);
-                    state.node_positions.push(transform);
-                } else {
-                    state.node_positions.push(RigidTransform::identity());
-                }
-            }
-            
+                // Build solved model
+                state.solved_model = Some(SolvedModel::build_from_model(&model, &solver_state));
                 println!("  Solver converged! Final loss: {}", solver_state.final_loss);
             }
             Err(e) => {
                 state.error_message = Some(format!("Solver error: {}", e));
-                // If solve failed, use identity transforms
-                let num_nodes = model.num_nodes();
-                state.node_positions = vec![RigidTransform::identity(); num_nodes];
+                state.solved_model = None;
                 println!("  Solver failed: {}", e);
             }
         }
@@ -187,33 +156,59 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
 fn draw_node_axes(mut gizmos: Gizmos, state: Res<SceneState>) {
     const AXIS_LENGTH: f32 = 0.3;
     
-    for (node_idx, transform) in state.node_positions.iter().enumerate() {
-        // Extract translation and rotation from RigidTransform
-        let translation = Vec3::new(
-            transform.translation.x.value() as f32,
-            transform.translation.y.value() as f32,
-            transform.translation.z.value() as f32,
-        );
+    if let Some(ref solved_model) = state.solved_model {
+        // Draw nodes with axis systems
+        for solved_node in &solved_model.nodes {
+            let transform = &solved_node.position;
+            
+            // Extract translation and rotation from RigidTransform
+            let translation = Vec3::new(
+                transform.translation.x.value() as f32,
+                transform.translation.y.value() as f32,
+                transform.translation.z.value() as f32,
+            );
+            
+            let q = &transform.rotation;
+            let rotation = Quat::from_xyzw(
+                q.x.value() as f32,
+                q.y.value() as f32,
+                q.z.value() as f32,
+                q.w.value() as f32,
+            );
+            
+            // Draw coordinate axes at node
+            let x_axis = rotation * Vec3::X * AXIS_LENGTH;
+            let y_axis = rotation * Vec3::Y * AXIS_LENGTH;
+            let z_axis = rotation * Vec3::Z * AXIS_LENGTH;
+            
+            gizmos.line(translation, translation + x_axis, Color::srgb_u8(255, 0, 0)); // Red X
+            gizmos.line(translation, translation + y_axis, Color::srgb_u8(0, 255, 0)); // Green Y
+            gizmos.line(translation, translation + z_axis, Color::srgb_u8(0, 0, 255)); // Blue Z
+            
+            // Draw a small sphere at the node position
+            gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
+        }
         
-        let q = &transform.rotation;
-        let rotation = Quat::from_xyzw(
-            q.x.value() as f32,
-            q.y.value() as f32,
-            q.z.value() as f32,
-            q.w.value() as f32,
-        );
-        
-        // Draw coordinate axes at node
-        let x_axis = rotation * Vec3::X * AXIS_LENGTH;
-        let y_axis = rotation * Vec3::Y * AXIS_LENGTH;
-        let z_axis = rotation * Vec3::Z * AXIS_LENGTH;
-        
-        gizmos.line(translation, translation + x_axis, Color::srgb_u8(255, 0, 0)); // Red X
-        gizmos.line(translation, translation + y_axis, Color::srgb_u8(0, 255, 0)); // Green Y
-        gizmos.line(translation, translation + z_axis, Color::srgb_u8(0, 0, 255)); // Blue Z
-        
-        // Draw a small sphere at the node position
-        gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
+        // Draw operation lines
+        for solved_op in &solved_model.operations {
+            let start_pos = Vec3::new(
+                solved_op.start_position.translation.x.value() as f32,
+                solved_op.start_position.translation.y.value() as f32,
+                solved_op.start_position.translation.z.value() as f32,
+            );
+            
+            let end_pos = Vec3::new(
+                solved_op.end_position.translation.x.value() as f32,
+                solved_op.end_position.translation.y.value() as f32,
+                solved_op.end_position.translation.z.value() as f32,
+            );
+            
+            // Draw line from start to end position
+            gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0)); // Yellow line
+            
+            // Draw small sphere at start position
+            gizmos.sphere(start_pos, 0.03, Color::srgb_u8(255, 200, 0));
+        }
     }
 }
 
