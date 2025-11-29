@@ -382,6 +382,10 @@ impl Model {
     pub fn vars(&self) -> usize {
         self.vars
     }
+
+    pub fn num_operations(&self) -> usize {
+        self.operations.len()
+    }
 }
 
 // Solved model

@@ -5,13 +5,14 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget};
 use pointer_mk14::gradient_solver_2::{
-    OperationId, NodeId, SolvedModel,
+    OperationId, NodeId, SolvedModel, SolverState,
 };
 
 #[derive(Resource)]
 struct SceneState {
     program: Program,
     solved_model: Option<SolvedModel>,
+    solver_state: Option<SolverState>, // Store solver state to rebuild partial models
     selected_operation: Option<usize>,
     needs_solve: bool,
     error_message: Option<String>,
@@ -49,6 +50,7 @@ fn main() {
         .insert_resource(SceneState {
             program,
             solved_model: None,
+            solver_state: None,
             selected_operation: None,
             needs_solve: true,
             error_message: None,
@@ -134,6 +136,8 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
                         return;
                     }
                 };
+                // Store solver state for partial model rebuilding
+                state.solver_state = Some(solver_state.clone());
                 // Build solved model
                 state.solved_model = Some(SolvedModel::build_from_model(&model, &solver_state));
                 println!("  Solver converged! Final loss: {}", solver_state.final_loss);
@@ -147,62 +151,98 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
     }
 }
 
-fn draw_node_axes(mut gizmos: Gizmos, state: Res<SceneState>) {
+fn draw_node_axes(mut gizmos: Gizmos, state: Res<SceneState>, mut last_selection: Local<Option<usize>>) {
     const AXIS_LENGTH: f32 = 0.3;
     
-    if let Some(ref solved_model) = state.solved_model {
-        // Draw nodes with axis systems
-        for solved_node in &solved_model.nodes {
-            let transform = &solved_node.position;
-            
-            // Extract translation and rotation from RigidTransform
-            let translation = Vec3::new(
-                transform.translation.x.value() as f32,
-                transform.translation.y.value() as f32,
-                transform.translation.z.value() as f32,
-            );
-            
-            let q = &transform.rotation;
-            let rotation = Quat::from_xyzw(
-                q.x.value() as f32,
-                q.y.value() as f32,
-                q.z.value() as f32,
-                q.w.value() as f32,
-            );
-            
-            // Draw coordinate axes at node
-            let x_axis = rotation * Vec3::X * AXIS_LENGTH;
-            let y_axis = rotation * Vec3::Y * AXIS_LENGTH;
-            let z_axis = rotation * Vec3::Z * AXIS_LENGTH;
-            
-            gizmos.line(translation, translation + x_axis, Color::srgb_u8(255, 0, 0)); // Red X
-            gizmos.line(translation, translation + y_axis, Color::srgb_u8(0, 255, 0)); // Green Y
-            gizmos.line(translation, translation + z_axis, Color::srgb_u8(0, 0, 255)); // Blue Z
-            
-            // Draw a small sphere at the node position
-            gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
+    // Check if selection changed
+    let selection_changed = *last_selection != state.selected_operation;
+    if selection_changed {
+        *last_selection = state.selected_operation;
+    }
+    
+    // Determine which solved model to use based on selection
+    let (nodes_to_show, operations_to_show): (Vec<_>, Vec<_>) = if let Some(selected_idx) = state.selected_operation {
+        // Evaluate program up to selected operation index
+        let eval_index = selected_idx + 1;
+        match state.program.evaluate(eval_index) {
+            Ok((mut partial_model, _)) => {
+                // Solve the partial model
+                match partial_model.solve() {
+                    Ok(partial_solver_state) => {
+                        // Build solved model from partial model
+                        let partial_solved_model = SolvedModel::build_from_model(&partial_model, &partial_solver_state);
+                        (partial_solved_model.nodes.clone(), partial_solved_model.operations.clone())
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to solve partial model: {}", e);
+                        // Fallback: show nothing or show error
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("Failed to evaluate partial program: {}", e);
+                return;
+            }
         }
+    } else if let Some(ref solved_model) = state.solved_model {
+        // No selection, show full solved model
+        (solved_model.nodes.clone(), solved_model.operations.clone())
+    } else {
+        return; // No solved model at all
+    };
+    
+    // Draw nodes with axis systems
+    for solved_node in nodes_to_show {
+        let transform = &solved_node.position;
         
-        // Draw operation lines
-        for solved_op in &solved_model.operations {
-            let start_pos = Vec3::new(
-                solved_op.start_position.translation.x.value() as f32,
-                solved_op.start_position.translation.y.value() as f32,
-                solved_op.start_position.translation.z.value() as f32,
-            );
-            
-            let end_pos = Vec3::new(
-                solved_op.end_position.translation.x.value() as f32,
-                solved_op.end_position.translation.y.value() as f32,
-                solved_op.end_position.translation.z.value() as f32,
-            );
-            
-            // Draw line from start to end position
-            gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0)); // Yellow line
-            
-            // Draw small sphere at start position
-            gizmos.sphere(start_pos, 0.03, Color::srgb_u8(255, 200, 0));
-        }
+        // Extract translation and rotation from RigidTransform
+        let translation = Vec3::new(
+            transform.translation.x.value() as f32,
+            transform.translation.y.value() as f32,
+            transform.translation.z.value() as f32,
+        );
+        
+        let q = &transform.rotation;
+        let rotation = Quat::from_xyzw(
+            q.x.value() as f32,
+            q.y.value() as f32,
+            q.z.value() as f32,
+            q.w.value() as f32,
+        );
+        
+        // Draw coordinate axes at node
+        let x_axis = rotation * Vec3::X * AXIS_LENGTH;
+        let y_axis = rotation * Vec3::Y * AXIS_LENGTH;
+        let z_axis = rotation * Vec3::Z * AXIS_LENGTH;
+        
+        gizmos.line(translation, translation + x_axis, Color::srgb_u8(255, 0, 0)); // Red X
+        gizmos.line(translation, translation + y_axis, Color::srgb_u8(0, 255, 0)); // Green Y
+        gizmos.line(translation, translation + z_axis, Color::srgb_u8(0, 0, 255)); // Blue Z
+        
+        // Draw a small sphere at the node position
+        gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
+    }
+    
+    // Draw operation lines
+    for solved_op in operations_to_show {
+        let start_pos = Vec3::new(
+            solved_op.start_position.translation.x.value() as f32,
+            solved_op.start_position.translation.y.value() as f32,
+            solved_op.start_position.translation.z.value() as f32,
+        );
+        
+        let end_pos = Vec3::new(
+            solved_op.end_position.translation.x.value() as f32,
+            solved_op.end_position.translation.y.value() as f32,
+            solved_op.end_position.translation.z.value() as f32,
+        );
+        
+        // Draw line from start to end position
+        gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0)); // Yellow line
+        
+        // Draw small sphere at start position
+        gizmos.sphere(start_pos, 0.03, Color::srgb_u8(255, 200, 0));
     }
 }
 

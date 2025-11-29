@@ -72,6 +72,20 @@
       ]
     },
     {
+      "OneDofTransOp": [
+        1.0,
+        0.0,
+        0.0,
+        0.02
+      ]
+    },
+    {
+      "Tie": [
+        null,
+        null
+      ]
+    },
+    {
       "OneDofRotOp": [
         1.0,
         0.0,
@@ -165,11 +179,7 @@
       ]
     },
     {
-      "ThreeDofRotOp": [
-        0.0,
-        0.0,
-        0.0
-      ]
+      "ThreeDofRotOp": null
     },
     {
       "Compose": [
@@ -180,9 +190,7 @@
     {
       "Collapse": [
         null,
-        {
-          "Operation": 2
-        }
+        null
       ]
     }
   ]
