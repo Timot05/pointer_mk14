@@ -30,17 +30,12 @@ fn main() {
     // Build the program using operations
     let program = Program {
         operations: vec![
-            // Branch 1: Create a fixed translation operation (1.0, 0.0, 0.0) with value 1.0
             Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(1.0)),
-            // Tie the operation to the origin node (operation from stack, node explicitly specified)
             Operation::Tie(None, Some(origin_node_id)),
             
-            // Branch 2: Create a variable translation operation (1.0, 0.0, 0.0) with no fixed value
             Operation::OneDofTransOp(1.0, 0.0, 0.0, None),
-            // Tie the operation to the origin node (operation from stack, node explicitly specified)
             Operation::Tie(None, Some(origin_node_id)),
             
-            // Collapse the two chains into a single node (both chains from stack)
             Operation::Collapse(None, None),
 
             Operation::OneDofTransOp(0.0, 1.0, 0.0, Some(1.0)),

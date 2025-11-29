@@ -282,28 +282,6 @@ impl Model {
         node_id
     }
 
-    // Convenience function that handles both cases
-    pub fn collapse(&mut self, e1: StackItem, e2: StackItem) -> StackItem {
-        match (e1, e2) {
-            (StackItem::OperationChain(chain1_idx), StackItem::OperationChain(chain2_idx)) => {
-                let chain1_id = OperationChainId(chain1_idx);
-                let chain2_id = OperationChainId(chain2_idx);
-                let node_id = self.collapse_chains(chain1_id, chain2_id);
-                StackItem::Node(node_id.0)
-            }
-            (StackItem::Node(node_idx), StackItem::OperationChain(chain_idx))
-            | (StackItem::OperationChain(chain_idx), StackItem::Node(node_idx)) => {
-                let chain_id = OperationChainId(chain_idx);
-                let node_id = NodeId(node_idx);
-                let result = self.collapse_chain_into_node(chain_id, node_id);
-                StackItem::Node(result.0)
-            }
-            _ => {
-                panic!("Invalid stack combination for collapse");
-            }
-        }
-    }
-
     pub fn tie_operation_to_node(&mut self, op_id: OperationId, node_id: NodeId) -> OperationChainId {
         // Create a chain starting from the given node
         // Note: we don't add the chain to the node's previous list here - that happens when we collapse
@@ -334,8 +312,15 @@ impl Model {
         
         // Initialize: variables start at 0, node positions start at identity (all zeros in log space)
         let initial_values = vec![0.0; total_vars];
-        // All variables and node positions are solvable
-        let solve_mask = vec![true; total_vars];
+        
+        // Build solve mask: all variables are solvable, but origin node (node 0) is fixed
+        let mut solve_mask = vec![true; total_vars];
+        // Fix origin node position (node 0) - it should remain at identity
+        let origin_offset = self.vars;
+        for i in 0..6 {
+            solve_mask[origin_offset + i] = false;
+        }
+        
         let config = SolverConfig::default();
         
         gauss_newton_solve(

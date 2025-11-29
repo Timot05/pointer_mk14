@@ -107,27 +107,36 @@ impl Program {
                     stack.push(StackItem::OperationChain(chain_id.index()));
                 }
                 Operation::Compose(chain_id_opt, op_id_opt) => {
-                    let chain_id = get_chain_id(&mut stack, chain_id_opt, idx)?;
                     let op_id = get_op_id(&mut stack, op_id_opt, idx)?;
+                    let chain_id = get_chain_id(&mut stack, chain_id_opt, idx)?;
                     let result_chain_id = model.compose(chain_id, op_id);
                     stack.push(StackItem::OperationChain(result_chain_id.index()));
                 }
                 Operation::Collapse(chain1_id_opt, chain2_id_opt) => {
-                    let result = if let (Some(chain1_id), Some(chain2_id)) = (chain1_id_opt, chain2_id_opt) {
-                        // Use provided IDs directly - collapse two chains into a new node
-                        let node_id = model.collapse_chains(*chain1_id, *chain2_id);
-                        StackItem::Node(node_id.index())
+                    let chain1_id = get_chain_id(&mut stack, chain1_id_opt, idx)?;
+                    
+                    // Second element can be either a chain or a node
+                    let node_id = if let Some(chain2_id) = chain2_id_opt {
+                        // Explicit chain ID provided
+                        model.collapse_chains(chain1_id, *chain2_id)
                     } else {
-                        // Fall back to stack
-                        if stack.len() >= 2 {
-                            let item2 = stack.pop().unwrap();
-                            let item1 = stack.pop().unwrap();
-                            model.collapse(item1, item2)
-                        } else {
-                            return Err(format!("Collapse at operation {}: requires 2 items on stack or explicit chain IDs, got {} items", idx, stack.len()));
+                        // Try to get from stack - check if it's a chain or node
+                        let item = stack.pop().ok_or_else(|| {
+                            format!("Operation {}: stack is empty, expected OperationChain or Node", idx)
+                        })?;
+                        match item {
+                            StackItem::OperationChain(chain_idx) => {
+                                let chain2_id = OperationChainId::from(chain_idx);
+                                model.collapse_chains(chain1_id, chain2_id)
+                            }
+                            StackItem::Node(node_idx) => {
+                                let node_id = NodeId::from(node_idx);
+                                model.collapse_chain_into_node(chain1_id, node_id)
+                            }
+                            _ => return Err(format!("Operation {}: expected OperationChain or Node on stack, got {:?}", idx, item)),
                         }
                     };
-                    stack.push(result);
+                    stack.push(StackItem::Node(node_id.index()));
                 }
             }
         }
