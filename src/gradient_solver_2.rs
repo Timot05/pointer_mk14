@@ -327,7 +327,7 @@ impl Model {
                 op.prev_node_id = Some(node_id);
             }
         }
-        self.operations.push(op);
+        self.operations[op_id.0] = op; // Update the existing operation in place
         op_id
     }
 
