@@ -62,16 +62,26 @@ pub enum SolveOp {
     ThreeDofTransOp(ThreeDofTransOp),
 }
 
+#[derive(Clone, Copy)]
+pub struct OperationId(usize);
+
+#[derive(Clone, Copy)]
+pub struct OperationChainId(usize);
+
 #[derive(Clone)]
 pub struct OperationChain {
-    prev: usize, // nodeID
-    op: Vec<SolveOp>,
+    id: OperationChainId,
+    prev: NodeId,
+    op: Vec<OperationId>,
 }
+
+#[derive(Clone, Copy)]
+pub struct NodeId(usize);
 
 #[derive(Clone)]
 pub struct Node {
-    id: usize,
-    previous: Vec<OperationChain>,
+    id: NodeId,
+    previous: Vec<OperationChainId>,
 }
 
 type OperationStore = Vec<SolveOp>;
@@ -94,7 +104,7 @@ pub struct Model {
 impl Model {
     pub fn new() -> Self {
         let origin_node = Node {
-            id: 0,
+            id: NodeId(0),
             previous: vec![],
         };
         let nodes = vec![origin_node.clone()];
@@ -111,8 +121,30 @@ impl Model {
         self.vars
     }
 
-    fn next_node_id(&mut self) -> usize {
-        self.nodes.len()
+    fn next_node_id(&mut self) -> NodeId {
+        NodeId(self.nodes.len())
+    }
+
+    fn next_chain_id(&mut self) -> OperationChainId {
+        OperationChainId(self.operation_chains.len())
+    }
+
+    // Helper functions to access elements by ID
+    pub fn get_operation(&self, op_id: OperationId) -> &SolveOp {
+        &self.operations[op_id.0]
+    }
+
+    pub fn get_chain(&self, chain_id: OperationChainId) -> &OperationChain {
+        &self.operation_chains[chain_id.0]
+    }
+
+    pub fn get_node(&self, node_id: NodeId) -> &Node {
+        &self.nodes[node_id.0]
+    }
+
+    pub fn get_node_mut(&mut self, node_id: NodeId) -> &mut Node {
+        // This is safe because NodeId is just an index
+        unsafe { &mut *(&mut self.nodes[node_id.0] as *mut Node) }
     }
 
     // Operation builders
@@ -194,26 +226,40 @@ impl Model {
         self.operations.len() - 1
     }
 
+    // Collapse two chains into a new node
+    pub fn collapse_chains(&mut self, chain1_id: OperationChainId, chain2_id: OperationChainId) -> NodeId {
+        let node_id = self.next_node_id();
+        let node = Node {
+            id: node_id,
+            previous: vec![chain1_id, chain2_id],
+        };
+        self.nodes.push(node);
+        node_id
+    }
+
+    // Collapse a chain into an existing node (adds chain to node's previous chains)
+    pub fn collapse_chain_into_node(&mut self, chain_id: OperationChainId, node_id: NodeId) -> NodeId {
+        let mut node = self.nodes[node_id.0].clone();
+        node.previous.push(chain_id);
+        self.nodes[node_id.0] = node;
+        node_id
+    }
+
+    // Convenience function that handles both cases
     pub fn collapse(&mut self, e1: StackItem, e2: StackItem) -> StackItem {
         match (e1, e2) {
             (StackItem::OperationChain(chain1_idx), StackItem::OperationChain(chain2_idx)) => {
-                let chain1 = self.operation_chains[chain1_idx].clone();
-                let chain2 = self.operation_chains[chain2_idx].clone();
-                let node = Node {
-                    id: self.next_node_id(),
-                    previous: vec![chain1, chain2],
-                };
-                let node_idx = self.nodes.len();
-                self.nodes.push(node);
-                StackItem::Node(node_idx)
+                let chain1_id = OperationChainId(chain1_idx);
+                let chain2_id = OperationChainId(chain2_idx);
+                let node_id = self.collapse_chains(chain1_id, chain2_id);
+                StackItem::Node(node_id.0)
             }
             (StackItem::Node(node_idx), StackItem::OperationChain(chain_idx))
             | (StackItem::OperationChain(chain_idx), StackItem::Node(node_idx)) => {
-                let chain = self.operation_chains[chain_idx].clone();
-                let mut node = self.nodes[node_idx].clone();
-                node.previous.push(chain);
-                self.nodes[node_idx] = node.clone();
-                StackItem::Node(node_idx)
+                let chain_id = OperationChainId(chain_idx);
+                let node_id = NodeId(node_idx);
+                let result = self.collapse_chain_into_node(chain_id, node_id);
+                StackItem::Node(result.0)
             }
             _ => {
                 panic!("Invalid stack combination for collapse");
@@ -221,41 +267,26 @@ impl Model {
         }
     }
 
-    pub fn tie(&mut self, op_item: StackItem, node_item: StackItem) -> StackItem {
-        match (op_item, node_item) {
-            (StackItem::SolveOp(op_idx), StackItem::Node(node_idx))
-            | (StackItem::Node(node_idx), StackItem::SolveOp(op_idx)) => {
-                let op = self.operations[op_idx].clone();
-                let mut node = self.nodes[node_idx].clone();
-                let op_chain = OperationChain {
-                    prev: node.id,
-                    op: vec![op],
-                };
-                let chain_idx = self.operation_chains.len();
-                self.operation_chains.push(op_chain);
-                node.previous.push(self.operation_chains[chain_idx].clone());
-                self.nodes[node_idx] = node.clone();
-                StackItem::Node(node_idx)
-            }
-            _ => {
-                panic!("Invalid stack combination for tie: expected SolveOp and Node");
-            }
-        }
+    pub fn tie(&mut self, op_id: OperationId, node_id: NodeId) -> (NodeId, OperationChainId) {
+        // Create a chain starting from the given node
+        // Note: we don't add the chain to the node's previous list here - that happens when we collapse
+        let node = self.nodes[node_id.0].clone();
+        let chain_id = self.next_chain_id();
+        let op_chain = OperationChain {
+            id: chain_id,
+            prev: node.id,
+            op: vec![op_id],
+        };
+        self.operation_chains.push(op_chain);
+        // Return the node_id and chain_id - the chain will be added to a target node's previous when collapsed
+        (node_id, chain_id)
     }
 
-    pub fn compose(&mut self, chain_item: StackItem, op_item: StackItem) -> StackItem {
-        match (chain_item, op_item) {
-            (StackItem::OperationChain(chain_idx), StackItem::SolveOp(op_idx)) => {
-                let op = self.operations[op_idx].clone();
-                let mut chain = self.operation_chains[chain_idx].clone();
-                chain.op.push(op);
-                self.operation_chains[chain_idx] = chain;
-                StackItem::OperationChain(chain_idx)
-            }
-            _ => {
-                panic!("Invalid stack combination for compose: expected OperationChain and SolveOp");
-            }
-        }
+    pub fn compose(&mut self, chain_id: OperationChainId, op_id: OperationId) -> OperationChainId {
+        let mut chain = self.operation_chains[chain_id.0].clone();
+        chain.op.push(op_id);
+        self.operation_chains[chain_id.0] = chain;
+        chain_id
     }
 
     pub fn solve(&mut self) -> Result<SolverState, String> {
@@ -271,7 +302,23 @@ impl Model {
         let solve_mask = vec![true; total_vars];
         let config = SolverConfig::default();
         
-        gauss_newton_solve(&self.nodes, self.vars, &initial_values, &solve_mask, &config)
+        gauss_newton_solve(
+            &self.nodes,
+            &self.operations,
+            &self.operation_chains,
+            self.vars,
+            &initial_values,
+            &solve_mask,
+            &config,
+        )
+    }
+
+    pub fn num_nodes(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn vars(&self) -> usize {
+        self.vars
     }
 }
 
@@ -333,32 +380,48 @@ fn eval_op(op: &SolveOp, x: &[Dual]) -> RigidTransform {
     }
 }
 
-fn get_node_position(node_idx: usize, num_vars: usize, x: &[Dual]) -> RigidTransform {
+fn get_node_position(node_id: NodeId, num_vars: usize, x: &[Dual]) -> RigidTransform {
+    let node_idx = node_id.0;
     let offset = num_vars + node_idx * 6;
     let translation = DualTranslation::new(x[offset], x[offset + 1], x[offset + 2]);
     let rotation = Quaternion::exp(&[x[offset + 3], x[offset + 4], x[offset + 5]]);
     RigidTransform::new(rotation, translation)
 }
 
-fn forward_pass(chain: &OperationChain, num_vars: usize, x: &[Dual]) -> RigidTransform {
+fn forward_pass(
+    chain: &OperationChain,
+    operation_store: &OperationStore,
+    num_vars: usize,
+    x: &[Dual],
+) -> RigidTransform {
     let start_pos = get_node_position(chain.prev, num_vars, x);
-    chain.op.iter().fold(start_pos, |acc, op| {
+    chain.op.iter().fold(start_pos, |acc, &op_id| {
+        let op = &operation_store[op_id.0];
         acc.compose(&eval_op(op, x))
     })
 }
 
-fn make_residual_fn(node_store: &NodeStore, num_vars: usize) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
+fn make_residual_fn(
+    node_store: &NodeStore,
+    operation_store: &OperationStore,
+    chain_store: &OperationChainStore,
+    num_vars: usize,
+) -> impl Fn(&[Dual]) -> Vec<Dual> + 'static {
     let node_store = node_store.clone();
+    let operation_store = operation_store.clone();
+    let chain_store = chain_store.clone();
     move |x: &[Dual]| -> Vec<Dual> {
         node_store.iter()
-            .enumerate()
-            .flat_map(|(node_idx, node)| {
+            .flat_map(|node| {
                 // Get the node's own position
-                let node_pos = get_node_position(node_idx, num_vars, x);
+                let node_pos = get_node_position(node.id, num_vars, x);
                 
                 // Compute transforms from all chains converging to this node
                 let mut transforms: Vec<RigidTransform> = node.previous.iter()
-                    .map(|chain| forward_pass(chain, num_vars, x))
+                    .map(|&chain_id| {
+                        let chain = &chain_store[chain_id.0];
+                        forward_pass(chain, &operation_store, num_vars, x)
+                    })
                     .collect();
                 
                 // Add the node's own position to the transforms list
@@ -434,6 +497,8 @@ fn solve_linear_system(matrix: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVec
 
 pub fn gauss_newton_solve(
     node_store: &NodeStore,
+    operation_store: &OperationStore,
+    chain_store: &OperationChainStore,
     num_vars: usize,
     initial_values: &[f64],
     solve_mask: &[bool],
@@ -451,7 +516,7 @@ pub fn gauss_newton_solve(
         });
     }
 
-    let residual_fn = make_residual_fn(node_store, num_vars);
+    let residual_fn = make_residual_fn(node_store, operation_store, chain_store, num_vars);
     let mut x = initial_values.to_vec();
     let mut lam = config.lam_init;
     let mut steps = 0usize;
@@ -582,6 +647,117 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_model_builder_api_manual() {
+        // Manually build the exact same model structure that the builder functions create
+        // This replicates what test_model_builder_api does, but manually
+        
+        let mut node_store = NodeStore::new();
+        let mut operation_store = OperationStore::new();
+        let mut chain_store = OperationChainStore::new();
+
+        // Node 0: origin
+        node_store.push(Node {
+            id: NodeId(0),
+            previous: vec![],
+        });
+
+        // Create operation 1: fixed translation (1.0, 0.0, 0.0) with value 1.0
+        let op1 = SolveOp::OneDofTransOp(OneDofTransOp {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            value_index: None,
+            const_mag: Some(1.0),
+        });
+        let op1_id = OperationId(operation_store.len());
+        operation_store.push(op1);
+
+        // Create operation 2: variable translation in x direction
+        let op2 = SolveOp::OneDofTransOp(OneDofTransOp {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            value_index: Some(0), // Variable at index 0
+            const_mag: None,
+        });
+        let op2_id = OperationId(operation_store.len());
+        operation_store.push(op2);
+
+        // Tie op1 to origin node: creates chain1 starting from origin
+        // Note: we don't add it to origin's previous - chains only go in the target node's previous
+        let chain1_id = OperationChainId(chain_store.len());
+        let chain1 = OperationChain {
+            id: chain1_id,
+            prev: NodeId(0),
+            op: vec![op1_id],
+        };
+        chain_store.push(chain1);
+
+        // Tie op2 to origin node: creates chain2 starting from origin
+        let chain2_id = OperationChainId(chain_store.len());
+        let chain2 = OperationChain {
+            id: chain2_id,
+            prev: NodeId(0),
+            op: vec![op2_id],
+        };
+        chain_store.push(chain2);
+
+        // Collapse chains: create a new node with both chains in its previous
+        let node1_id = NodeId(node_store.len());
+        let node1 = Node {
+            id: node1_id,
+            previous: vec![chain1_id, chain2_id],
+        };
+        node_store.push(node1);
+
+        // Input vector: [variable (1), node0_pos (6), node1_pos (6)]
+        // All start at 0 (identity in log space for nodes)
+        let num_vars = 1;
+        let initial_values = vec![0.0; num_vars + node_store.len() * 6];
+        let solve_mask = vec![true; initial_values.len()]; // Solve everything
+        let config = SolverConfig::default();
+
+        let result = gauss_newton_solve(
+            &node_store,
+            &operation_store,
+            &chain_store,
+            num_vars,
+            &initial_values,
+            &solve_mask,
+            &config,
+        );
+
+        match result {
+            Ok(state) => {
+                println!("Manual builder test: Solver converged!");
+                println!("Solution: x = {}", state.values[0]);
+                println!("Final loss: {}", state.final_loss);
+                println!("Converged indices: {:?}", state.converged_indices);
+
+                // Verify: the variable should be close to 1.0 (matching the fixed translation)
+                let expected = 1.0;
+                let tolerance = 1e-5;
+                assert!(
+                    (state.values[0] - expected).abs() < tolerance,
+                    "Expected x ≈ {}, got {}",
+                    expected,
+                    state.values[0]
+                );
+
+                // Verify final loss is small
+                assert!(
+                    state.final_loss < 1e-6,
+                    "Final loss {} should be < 1e-6",
+                    state.final_loss
+                );
+            }
+            Err(e) => {
+                panic!("Solver failed: {}", e);
+            }
+        }
+    }
+
+    #[test]
     fn test_model_builder_api() {
         // Create a simple model with two branches converging at a point
         // Branch 1: fixed translation (1.0, 0.0, 0.0)
@@ -591,32 +767,32 @@ mod tests {
         let mut model = Model::new();
 
         // Origin node is at index 0
-        let origin_node_idx = 0;
+        let origin_node_id = NodeId(0);
 
         // Branch 1: fixed translation
         let op1_idx = model.one_dof_trans(1.0, 0.0, 0.0, Some(1.0));
-        let _node1 = model.tie(StackItem::SolveOp(op1_idx), StackItem::Node(origin_node_idx));
-        // The chain was just created, so its index is the last one
-        let chain1_idx = model.operation_chains.len() - 1;
+        let op1_id = OperationId(op1_idx);
+        let (_node1, chain1_id) = model.tie(op1_id, origin_node_id);
 
         // Branch 2: variable translation
         let op2_idx = model.one_dof_trans(1.0, 0.0, 0.0, None);
-        let _node2 = model.tie(StackItem::SolveOp(op2_idx), StackItem::Node(origin_node_idx));
-        // The chain was just created, so its index is the last one
-        let chain2_idx = model.operation_chains.len() - 1;
+        let op2_id = OperationId(op2_idx);
+        let (_node2, chain2_id) = model.tie(op2_id, origin_node_id);
 
         // Collapse the two chains into a single node
-        let _final_node = model.collapse(StackItem::OperationChain(chain1_idx), StackItem::OperationChain(chain2_idx));
+        let _final_node = model.collapse_chains(chain1_id, chain2_id);
 
         // Solve the model
         let result = model.solve();
 
         match result {
             Ok(state) => {
-                println!("Model solver converged!");
+                println!("Builder API test: Solver converged!");
                 println!("Solution: x = {}", state.values[0]);
                 println!("Final loss: {}", state.final_loss);
                 println!("Converged indices: {:?}", state.converged_indices);
+                println!("Model has {} nodes, {} chains, {} operations", 
+                    model.num_nodes(), model.operation_chains.len(), model.operations.len());
 
                 // Verify: the variable should be close to 1.0 (matching the fixed translation)
                 let expected = 1.0;
@@ -651,39 +827,55 @@ mod tests {
         // Goal: find x such that both chains reach the same point
 
         let mut node_store = NodeStore::new();
+        let mut operation_store = OperationStore::new();
+        let mut chain_store = OperationChainStore::new();
 
         // Node 0: origin
         node_store.push(Node {
-            id: 0,
+            id: NodeId(0),
             previous: vec![],
         });
 
-        // Node 1: target (will be solved)
+        // Create operations
+        let fixed_op = SolveOp::OneDofTransOp(OneDofTransOp {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            value_index: None,
+            const_mag: Some(1.0), // Fixed translation of 1.0 in x
+        });
+        let fixed_op_id = OperationId(operation_store.len());
+        operation_store.push(fixed_op);
+
+        let variable_op = SolveOp::OneDofTransOp(OneDofTransOp {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            value_index: Some(0), // Variable at index 0
+            const_mag: None,
+        });
+        let variable_op_id = OperationId(operation_store.len());
+        operation_store.push(variable_op);
+
+        // Create chains
         let fixed_chain = OperationChain {
-            prev: 0,
-            op: vec![SolveOp::OneDofTransOp(OneDofTransOp {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-                value_index: None,
-                const_mag: Some(1.0), // Fixed translation of 1.0 in x
-            })],
+            id: OperationChainId(0),
+            prev: NodeId(0),
+            op: vec![fixed_op_id],
         };
+        chain_store.push(fixed_chain);
 
         let variable_chain = OperationChain {
-            prev: 0,
-            op: vec![SolveOp::OneDofTransOp(OneDofTransOp {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-                value_index: Some(0), // Variable at index 0
-                const_mag: None,
-            })],
+            id: OperationChainId(1),
+            prev: NodeId(0),
+            op: vec![variable_op_id],
         };
+        chain_store.push(variable_chain);
 
+        // Node 1: target (will be solved)
         node_store.push(Node {
-            id: 1,
-            previous: vec![fixed_chain, variable_chain],
+            id: NodeId(1),
+            previous: vec![OperationChainId(0), OperationChainId(1)],
         });
 
         // Input vector: [variable (1), node0_pos (6), node1_pos (6)]
@@ -693,7 +885,15 @@ mod tests {
         let solve_mask = vec![true; initial_values.len()]; // Solve everything
         let config = SolverConfig::default();
 
-        let result = gauss_newton_solve(&node_store, num_vars, &initial_values, &solve_mask, &config);
+        let result = gauss_newton_solve(
+            &node_store,
+            &operation_store,
+            &chain_store,
+            num_vars,
+            &initial_values,
+            &solve_mask,
+            &config,
+        );
 
         match result {
             Ok(state) => {
@@ -734,48 +934,65 @@ mod tests {
         // Goal: find rotation angle that makes both reach the same point
 
         let mut node_store = NodeStore::new();
+        let mut operation_store = OperationStore::new();
+        let mut chain_store = OperationChainStore::new();
 
         // Node 0: origin
         node_store.push(Node {
-            id: 0,
+            id: NodeId(0),
             previous: vec![],
         });
 
-        // Node 1: target
+        // Create operations
+        let fixed_trans_op = SolveOp::OneDofTransOp(OneDofTransOp {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            value_index: None,
+            const_mag: Some(1.0),
+        });
+        let fixed_trans_op_id = OperationId(operation_store.len());
+        operation_store.push(fixed_trans_op);
+
+        let rot_op = SolveOp::OneDofRotOp(OneDofRotOp {
+            x: 0.0,
+            y: 0.0,
+            z: 1.0, // Rotate around z-axis
+            value_index: Some(0), // Variable rotation angle
+            const_mag: None,
+        });
+        let rot_op_id = OperationId(operation_store.len());
+        operation_store.push(rot_op);
+
+        let variable_trans_op = SolveOp::OneDofTransOp(OneDofTransOp {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+            value_index: None,
+            const_mag: Some(1.0), // Fixed translation
+        });
+        let variable_trans_op_id = OperationId(operation_store.len());
+        operation_store.push(variable_trans_op);
+
+        // Create chains
         let fixed_chain = OperationChain {
-            prev: 0,
-            op: vec![SolveOp::OneDofTransOp(OneDofTransOp {
-                x: 1.0,
-                y: 0.0,
-                z: 0.0,
-                value_index: None,
-                const_mag: Some(1.0),
-            })],
+            id: OperationChainId(0),
+            prev: NodeId(0),
+            op: vec![fixed_trans_op_id],
         };
+        chain_store.push(fixed_chain);
 
         let variable_chain = OperationChain {
-            prev: 0,
-            op: vec![
-                SolveOp::OneDofRotOp(OneDofRotOp {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0, // Rotate around z-axis
-                    value_index: Some(0), // Variable rotation angle
-                    const_mag: None,
-                }),
-                SolveOp::OneDofTransOp(OneDofTransOp {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                    value_index: None,
-                    const_mag: Some(1.0), // Fixed translation
-                }),
-            ],
+            id: OperationChainId(1),
+            prev: NodeId(0),
+            op: vec![rot_op_id, variable_trans_op_id],
         };
+        chain_store.push(variable_chain);
 
+        // Node 1: target
         node_store.push(Node {
-            id: 1,
-            previous: vec![fixed_chain, variable_chain],
+            id: NodeId(1),
+            previous: vec![OperationChainId(0), OperationChainId(1)],
         });
 
         // Input vector: [variable (1), node0_pos (6), node1_pos (6)]
@@ -786,7 +1003,15 @@ mod tests {
         let solve_mask = vec![true; initial_values.len()]; // Solve everything
         let config = SolverConfig::default();
 
-        let result = gauss_newton_solve(&node_store, num_vars, &initial_values, &solve_mask, &config);
+        let result = gauss_newton_solve(
+            &node_store,
+            &operation_store,
+            &chain_store,
+            num_vars,
+            &initial_values,
+            &solve_mask,
+            &config,
+        );
 
         match result {
             Ok(state) => {
