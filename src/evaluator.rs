@@ -25,7 +25,7 @@ pub struct Program {
 
 impl Program {
     /// Evaluate the program by executing all operations and building up a model
-    pub fn evaluate(&self) -> Result<Model, String> {
+    pub fn evaluate(&self, index: usize) -> Result<(Model, Vec<StackItem>), String> {
         let mut model = Model::new();
         let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
 
@@ -72,7 +72,8 @@ impl Program {
             }
         };
 
-        for (idx, op) in self.operations.iter().enumerate() {
+        let end_index = index.min(self.operations.len());
+        for (idx, op) in self.operations.iter().enumerate().take(end_index) {
             println!("Operation {}: {:?}, stack size: {}", idx, op, stack.len());
             
             match op {
@@ -141,12 +142,18 @@ impl Program {
             }
         }
 
+        Ok((model, stack))
+    }
+
+    /// Evaluate the full program
+    pub fn evaluate_full(&self) -> Result<Model, String> {
+        let (model, _) = self.evaluate(self.operations.len())?;
         Ok(model)
     }
 
     /// Solve the model by evaluating the program and running the solver
     pub fn solve(&self) -> Result<SolverState, String> {
-        let mut model = self.evaluate()?;
+        let mut model = self.evaluate_full()?;
         model.solve()
     }
 }

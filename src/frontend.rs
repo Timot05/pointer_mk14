@@ -19,6 +19,7 @@ struct SceneState {
     selected_operation: Option<usize>,
     needs_solve: bool,
     error_message: Option<String>,
+    dragging_operation: Option<usize>, // Track which operation is being dragged
 }
 
 fn main() {
@@ -54,6 +55,7 @@ fn main() {
             selected_operation: None,
             needs_solve: true,
             error_message: None,
+            dragging_operation: None,
         })
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
         .add_plugins((
@@ -120,21 +122,20 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
         state.error_message = None;
         
         // Evaluate and solve the program
-        let model_result = state.program.evaluate();
-        let model = match model_result {
-            Ok(m) => m,
-            Err(e) => {
-                state.error_message = Some(format!("Evaluation error: {}", e));
-                state.solved_model = None;
-                return;
-            }
-        };
-        
         let solver_result = state.program.solve();
         
         // Build solved model from solver result
         match solver_result {
             Ok(solver_state) => {
+                // Evaluate the program to get the model
+                let (model, _) = match state.program.evaluate(state.program.operations.len()) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        state.error_message = Some(format!("Evaluation error: {}", e));
+                        state.solved_model = None;
+                        return;
+                    }
+                };
                 // Build solved model
                 state.solved_model = Some(SolvedModel::build_from_model(&model, &solver_state));
                 println!("  Solver converged! Final loss: {}", solver_state.final_loss);
@@ -268,7 +269,7 @@ fn get_available_node_ids(program: &Program, up_to_index: usize) -> Vec<usize> {
     let partial_program = Program {
         operations: program.operations[..up_to_index].to_vec(),
     };
-    if let Ok(model) = partial_program.evaluate() {
+    if let Ok((model, _)) = partial_program.evaluate(up_to_index) {
         let num_nodes = model.num_nodes();
         
         // Add all nodes that exist
@@ -285,11 +286,36 @@ fn get_available_chain_ids(program: &Program, up_to_index: usize) -> Vec<usize> 
     let partial_program = Program {
         operations: program.operations[..up_to_index].to_vec(),
     };
-    if let Ok(model) = partial_program.evaluate() {
+    if let Ok((model, _)) = partial_program.evaluate(up_to_index) {
         return (0..model.operation_chains.len()).collect();
     }
     
     Vec::new()
+}
+
+// Helper function to add an operation and handle selection/insertion
+fn add_operation(state: &mut SceneState, op: Operation) {
+    let insert_pos = if let Some(selected_idx) = state.selected_operation {
+        // Insert after the selected operation
+        selected_idx + 1
+    } else {
+        // Insert at the end
+        state.program.operations.len()
+    };
+    
+    state.program.operations.insert(insert_pos, op);
+    // Select the newly added operation
+    state.selected_operation = Some(insert_pos);
+    state.needs_solve = true;
+}
+
+// Helper function to format stack items for display
+fn format_stack_item(item: &pointer_mk14::gradient_solver_2::StackItem) -> String {
+    match item {
+        pointer_mk14::gradient_solver_2::StackItem::SolveOp(idx) => format!("SolveOp({})", idx),
+        pointer_mk14::gradient_solver_2::StackItem::OperationChain(idx) => format!("Chain({})", idx),
+        pointer_mk14::gradient_solver_2::StackItem::Node(idx) => format!("Node({})", idx),
+    }
 }
 
 fn format_operation_title(op: &Operation) -> String {
@@ -319,23 +345,117 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
             ui.heading("Operations");
             ui.separator();
             
+            // Stack preview at the top - evaluate before mutable borrows
+            let (stack_result, eval_index) = {
+                let selected_idx = state.selected_operation;
+                let num_ops = state.program.operations.len();
+                let eval_idx = selected_idx.map(|idx| idx + 1).unwrap_or(num_ops);
+                (state.program.evaluate(eval_idx), eval_idx)
+            };
+            
+            ui.collapsing("Stack Preview", |ui| {
+                match stack_result {
+                    Ok((_, stack)) => {
+                        if stack.is_empty() {
+                            ui.label("Stack is empty");
+                        } else {
+                            let op_idx = eval_index.saturating_sub(1);
+                            ui.label(format!("Stack after operation {} ({} items):", op_idx, stack.len()));
+                            for (idx, item) in stack.iter().rev().enumerate() {
+                                ui.label(format!("  [{}] {}", idx, format_stack_item(item)));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        ui.label(egui::RichText::new("Evaluation error:").color(egui::Color32::RED));
+                        ui.label(egui::RichText::new(e).color(egui::Color32::RED));
+                    }
+                }
+            });
+            ui.separator();
+            
+            let operations_snapshot = state.program.operations.clone();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut selected_idx = None;
                 let mut delete_idx = None;
+                let mut drop_target = None;
+                let pointer_pos = ui.ctx().pointer_latest_pos();
                 
-                for (idx, op) in state.program.operations.iter().enumerate() {
+                for (idx, op) in operations_snapshot.iter().enumerate() {
                     let is_selected = state.selected_operation == Some(idx);
                     let label = format!("{}: {}", idx, format_operation_title(op));
                     
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(is_selected, label).clicked() {
+                    let row_response = ui.horizontal(|ui| {
+                        let drag_handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()));
+                        if drag_handle.drag_started() {
+                            state.dragging_operation = Some(idx);
+                        }
+                        
+                        let label_response = ui.selectable_label(is_selected, label);
+                        if label_response.clicked() {
                             selected_idx = Some(idx);
                         }
                         
                         if ui.small_button("✖").clicked() {
                             delete_idx = Some(idx);
                         }
-                    });
+                        
+                        label_response
+                    }).response;
+                    
+                    if let Some(dragging_idx) = state.dragging_operation {
+                        if dragging_idx != idx {
+                            if let Some(pos) = pointer_pos {
+                                if row_response.rect.contains(pos) {
+                                    drop_target = Some(idx);
+                                }
+                            }
+                        }
+                    }
+                    
+                    if state.dragging_operation == Some(idx) {
+                        ui.painter().rect_filled(
+                            row_response.rect.expand(2.0),
+                            2.0,
+                            egui::Color32::from_rgba_unmultiplied(255, 200, 100, 150),
+                        );
+                    } else if drop_target == Some(idx) {
+                        ui.painter().rect_filled(
+                            row_response.rect.expand(2.0),
+                            2.0,
+                            egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
+                        );
+                    }
+                }
+                
+                // Handle reordering on drag end
+                if let Some(dragging_idx) = state.dragging_operation {
+                    if ui.ctx().input(|i| i.pointer.primary_released()) {
+                        if let Some(target_idx) = drop_target {
+                            if dragging_idx != target_idx {
+                                let op = state.program.operations.remove(dragging_idx);
+                                let insert_pos = if target_idx > dragging_idx {
+                                    target_idx.saturating_sub(1)
+                                } else {
+                                    target_idx
+                                };
+                                state.program.operations.insert(insert_pos, op);
+                                
+                                // Update selection
+                                if state.selected_operation == Some(dragging_idx) {
+                                    state.selected_operation = Some(insert_pos);
+                                } else if let Some(sel) = state.selected_operation {
+                                    if sel > dragging_idx && sel <= target_idx {
+                                        state.selected_operation = Some(sel - 1);
+                                    } else if sel >= target_idx && sel < dragging_idx {
+                                        state.selected_operation = Some(sel + 1);
+                                    }
+                                }
+                                state.needs_solve = true;
+                            }
+                        }
+                        state.dragging_operation = None;
+                    }
                 }
                 
                 if let Some(idx) = selected_idx {
@@ -344,13 +464,18 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                 
                 if let Some(idx) = delete_idx {
                     state.program.operations.remove(idx);
-                    // Clear selection if deleted operation was selected
                     if state.selected_operation == Some(idx) {
                         state.selected_operation = None;
                     } else if let Some(sel) = state.selected_operation {
-                        // Adjust selection if an operation before the selected one was deleted
                         if sel > idx {
                             state.selected_operation = Some(sel - 1);
+                        }
+                    }
+                    if state.dragging_operation == Some(idx) {
+                        state.dragging_operation = None;
+                    } else if let Some(drag) = state.dragging_operation {
+                        if drag > idx {
+                            state.dragging_operation = Some(drag - 1);
                         }
                     }
                     state.needs_solve = true;
@@ -731,48 +856,39 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                 ui.group(|ui| {
                     ui.label("Rotations:");
                     if ui.button("1-DOF Rot").clicked() {
-                        state.program.operations.push(Operation::OneDofRotOp(1.0, 0.0, 0.0, Some(0.0)));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::OneDofRotOp(1.0, 0.0, 0.0, Some(0.0)));
                     }
                     if ui.button("2-DOF Rot").clicked() {
-                        state.program.operations.push(Operation::TwoDofRotOp(Some((0.0, 0.0))));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::TwoDofRotOp(Some((0.0, 0.0))));
                     }
                     if ui.button("3-DOF Rot").clicked() {
-                        state.program.operations.push(Operation::ThreeDofRotOp(Some((0.0, 0.0, 0.0))));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::ThreeDofRotOp(Some((0.0, 0.0, 0.0))));
                     }
                 });
                 
                 ui.group(|ui| {
                     ui.label("Translations:");
                     if ui.button("1-DOF Trans").clicked() {
-                        state.program.operations.push(Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(0.0)));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::OneDofTransOp(1.0, 0.0, 0.0, Some(0.0)));
                     }
                     if ui.button("2-DOF Trans").clicked() {
-                        state.program.operations.push(Operation::TwoDofTransOp(Some((0.0, 0.0))));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::TwoDofTransOp(Some((0.0, 0.0))));
                     }
                     if ui.button("3-DOF Trans").clicked() {
-                        state.program.operations.push(Operation::ThreeDofTransOp(Some((0.0, 0.0, 0.0))));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::ThreeDofTransOp(Some((0.0, 0.0, 0.0))));
                     }
                 });
                 
                 ui.group(|ui| {
                     ui.label("Control:");
                     if ui.button("Tie").clicked() {
-                        state.program.operations.push(Operation::Tie(None, None));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::Tie(None, None));
                     }
                     if ui.button("Compose").clicked() {
-                        state.program.operations.push(Operation::Compose(None, None));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::Compose(None, None));
                     }
                     if ui.button("Collapse").clicked() {
-                        state.program.operations.push(Operation::Collapse(None, None));
-                        state.needs_solve = true;
+                        add_operation(&mut state, Operation::Collapse(None, None));
                     }
                 });
             });
