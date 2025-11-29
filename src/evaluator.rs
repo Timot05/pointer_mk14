@@ -6,8 +6,8 @@ use crate::dual::Dual;
 use crate::translation::Translation as DualTranslation;
 use crate::quaternion::Quaternion;
 
-#[derive(Debug)]
-enum Operation {
+#[derive(Debug, Clone)]
+pub enum Operation {
     OneDofRotOp(f64, f64, f64, Option<f64>), // x, y, z, value
     TwoDofRotOp(Option<(f64, f64)>), // value
     ThreeDofRotOp(Option<(f64, f64, f64)>), // value
@@ -19,46 +19,18 @@ enum Operation {
     Compose(Option<OperationChainId>, Option<OperationId>),
 }
 
-struct Program {
-    operations: Vec<Operation>,
+pub struct Program {
+    pub operations: Vec<Operation>,
 }
 
 impl Program {
     /// Evaluate the program by executing all operations and building up a model
-    fn evaluate(&self) -> Model {
+    pub fn evaluate(&self) -> Result<Model, String> {
         let mut model = Model::new();
         let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
 
         for (idx, op) in self.operations.iter().enumerate() {
             println!("Operation {}: {:?}, stack size: {}", idx, op, stack.len());
-            
-            // // Helper closures to extract IDs from optional params or stack
-            // let mut get_op_id = |opt: Option<OperationId>| -> OperationId {
-            //     opt.unwrap_or_else(|| {
-            //         match stack.pop().unwrap() {
-            //             StackItem::SolveOp(idx) => OperationId::from(idx),
-            //             item => panic!("Expected SolveOp on stack, got {:?}", item),
-            //         }
-            //     })
-            // };
-            
-            // let mut get_node_id = |opt: Option<NodeId>| -> NodeId {
-            //     opt.unwrap_or_else(|| {
-            //         match stack.pop().unwrap() {
-            //             StackItem::Node(idx) => NodeId::from(idx),
-            //             item => panic!("Expected Node on stack, got {:?}", item),
-            //         }
-            //     })
-            // };
-            
-            // let mut get_chain_id = |opt: Option<OperationChainId>| -> OperationChainId {
-            //     opt.unwrap_or_else(|| {
-            //         match stack.pop().unwrap() {
-            //             StackItem::OperationChain(idx) => OperationChainId::from(idx),
-            //             item => panic!("Expected OperationChain on stack, got {:?}", item),
-            //         }
-            //     })
-            // };
             
             match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
@@ -91,10 +63,12 @@ impl Program {
                         *op_id
                     } else {
                         // Get from stack - should be the most recent SolveOp
-                        let item = stack.pop().unwrap();
+                        let item = stack.pop().ok_or_else(|| {
+                            format!("Tie at operation {}: stack is empty, expected SolveOp", idx)
+                        })?;
                         match item {
                             StackItem::SolveOp(op_idx) => OperationId::from(op_idx),
-                            _ => panic!("Tie: expected SolveOp on stack, got {:?}", item),
+                            _ => return Err(format!("Tie at operation {}: expected SolveOp on stack, got {:?}", idx, item)),
                         }
                     };
                     
@@ -103,10 +77,12 @@ impl Program {
                         *node_id
                     } else {
                         // Get from stack - should be a Node
-                        let item = stack.pop().unwrap();
+                        let item = stack.pop().ok_or_else(|| {
+                            format!("Tie at operation {}: stack is empty, expected Node", idx)
+                        })?;
                         match item {
                             StackItem::Node(node_idx) => NodeId::from(node_idx),
-                            _ => panic!("Tie: expected Node on stack, got {:?}", item),
+                            _ => return Err(format!("Tie at operation {}: expected Node on stack, got {:?}", idx, item)),
                         }
                     };
                     
@@ -115,29 +91,33 @@ impl Program {
                     stack.push(StackItem::OperationChain(chain_id.index()));
                 }
                 Operation::Compose(chain_id_opt, op_id_opt) => {
-                    // Get chain ID: from parameter or stack
-                    let chain_id = if let Some(chain_id) = chain_id_opt {
-                        *chain_id
-                    } else {
-                        // Get from stack
-                        let item = stack.pop().unwrap();
-                        match item {
-                            StackItem::OperationChain(chain_idx) => OperationChainId::from(chain_idx),
-                            _ => panic!("Compose: expected OperationChain on stack, got {:?}", item),
-                        }
-                    };
-                    
                     // Get operation ID: from parameter or stack
                     let op_id = if let Some(op_id) = op_id_opt {
                         *op_id
                     } else {
                         // Get from stack
-                        let item = stack.pop().unwrap();
+                        let item = stack.pop().ok_or_else(|| {
+                            format!("Compose at operation {}: stack is empty, expected SolveOp", idx)
+                        })?;
                         match item {
                             StackItem::SolveOp(op_idx) => OperationId::from(op_idx),
-                            _ => panic!("Compose: expected SolveOp on stack, got {:?}", item),
+                            _ => return Err(format!("Compose at operation {}: expected SolveOp on stack, got {:?}", idx, item)),
                         }
                     };
+                    // Get chain ID: from parameter or stack
+                    let chain_id = if let Some(chain_id) = chain_id_opt {
+                        *chain_id
+                    } else {
+                        // Get from stack
+                        let item = stack.pop().ok_or_else(|| {
+                            format!("Compose at operation {}: stack is empty, expected OperationChain", idx)
+                        })?;
+                        match item {
+                            StackItem::OperationChain(chain_idx) => OperationChainId::from(chain_idx),
+                            _ => return Err(format!("Compose at operation {}: expected OperationChain on stack, got {:?}", idx, item)),
+                        }
+                    };
+                    
                     
                     let result_chain_id = model.compose(chain_id, op_id);
                     // Push the result chain onto the stack
@@ -155,7 +135,7 @@ impl Program {
                             let item1 = stack.pop().unwrap();
                             model.collapse(item1, item2)
                         } else {
-                            panic!("Collapse requires 2 items on stack or explicit chain IDs, got {} items", stack.len());
+                            return Err(format!("Collapse at operation {}: requires 2 items on stack or explicit chain IDs, got {} items", idx, stack.len()));
                         }
                     };
                     stack.push(result);
@@ -163,12 +143,12 @@ impl Program {
             }
         }
 
-        model
+        Ok(model)
     }
 
     /// Solve the model by evaluating the program and running the solver
-    fn solve(&self) -> Result<SolverState, String> {
-        let mut model = self.evaluate();
+    pub fn solve(&self) -> Result<SolverState, String> {
+        let mut model = self.evaluate()?;
         model.solve()
     }
 }

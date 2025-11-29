@@ -46,4 +46,4 @@ path = "src/viewer.rs"
 
 [[bin]]
 name = "gradient_viewer_2"
-path = "src/gradient_viewer_2.rs"
+path = "src/frontend.rs"

@@ -13,6 +13,5 @@ pub mod translation;
 pub mod visual_model;
 pub mod gradient_solver_2;
 pub mod evaluator;
-pub mod frontend;
 
 pub use model::Model;
