@@ -5,7 +5,7 @@ use crate::translation::Translation as DualTranslation;
 use std::collections::{HashMap, HashSet};
 use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
-use serde::Serialize;
+use serde::{Serialize, Deserialize};
 
 // around an axis
 #[derive(Serialize, Clone)]
@@ -63,7 +63,7 @@ pub enum SolveOp {
     ThreeDofTransOp(ThreeDofTransOp),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct OperationId(usize);
 
 impl From<usize> for OperationId {
@@ -107,7 +107,7 @@ struct OperationChainCache {
     operations: Vec<OperationId>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct NodeId(usize);
 
 impl From<usize> for NodeId {
@@ -429,52 +429,102 @@ impl SolvedModel {
             }
         }).collect();
 
-        // Build the chain cache to resolve operation chains
-        let chain_cache = match build_operation_chain_map(&model.nodes, &model.operations) {
-            Ok(cache) => cache,
-            Err(e) => {
-                eprintln!("Failed to build operation chain map: {}", e);
-                return Self {
-                    nodes: solved_nodes,
-                    operations: vec![],
-                    status: SolvedStatus::Estimated,
-                };
-            }
-        };
+        // Helper function to walk back from an operation to find root node and build chain
+        fn resolve_operation_to_root(
+            op_id: OperationId,
+            operation_store: &OperationStore,
+            node_store: &NodeStore,
+        ) -> Result<(NodeId, Vec<OperationId>), String> {
+            let mut visited = HashSet::new();
+            let mut chain = Vec::new();
+            let mut current_op_id = op_id;
+            let mut root_node: Option<NodeId> = None;
 
-        let solved_operations: Vec<SolvedOperation> = model.nodes.iter().flat_map(|node| {
-            node.previous.iter().flat_map(|&op_id| {
-                // Get the chain for this operation
-                let chain = match chain_cache.get(&op_id.index()) {
-                    Some(c) => c,
-                    None => {
-                        eprintln!("Chain not found for operation {}", op_id.index());
-                        return vec![];
-                    }
-                };
-                
-                // Start at the chain's starting node position
-                let mut current_pos = get_node_position(chain.start_node, model.vars(), &solved_values_dual);
-                let mut operations = Vec::new();
-                
-                // For each operation in the chain, compute position after applying it
-                for &chain_op_id in &chain.operations {
-                    let op = model.get_operation(chain_op_id);
-                    let start_position = current_pos;
-                    let op_transform = eval_op(&op.current_op, &solved_values_dual);
-                    current_pos = start_position.compose(&op_transform);
-                    
-                    operations.push(SolvedOperation {
-                        op: op.current_op.clone(),
-                        start_position,
-                        end_position: current_pos,
-                        status: SolvedStatus::Solved,
-                    });
+            // Walk back to find root node
+            loop {
+                if !visited.insert(current_op_id.index()) {
+                    return Err(format!("Cycle detected while resolving operation {}", current_op_id.index()));
                 }
-                
-                operations
+
+                let op = operation_store
+                    .get(current_op_id.index())
+                    .ok_or_else(|| format!("Operation {} not found", current_op_id.index()))?;
+
+                chain.push(current_op_id);
+
+                match (op.prev_node_id, op.prev_operation_id) {
+                    (Some(node_id), None) => {
+                        root_node = Some(node_id);
+                        break;
+                    }
+                    (None, Some(prev_op_id)) => {
+                        current_op_id = prev_op_id;
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "Operation {} has both previous node and operation",
+                            current_op_id.index()
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(format!(
+                            "Operation {} is missing previous node/operation",
+                            current_op_id.index()
+                        ));
+                    }
+                }
+            }
+
+            let root_node = root_node.ok_or_else(|| {
+                format!("Operation {} could not be resolved to a root node", op_id.index())
+            })?;
+
+            // Ensure node exists
+            if root_node.index() >= node_store.len() {
+                return Err(format!("Root node {} not found", root_node.index()));
+            }
+
+            // Reverse chain to get forward order (from root to operation)
+            chain.reverse();
+            Ok((root_node, chain))
+        }
+
+        // Iterate over all operations and compute their positions
+        let solved_operations: Vec<SolvedOperation> = model.operations.iter()
+            .enumerate()
+            .filter_map(|(idx, _)| {
+                let op_id = OperationId::from(idx);
+                match resolve_operation_to_root(op_id, &model.operations, &model.nodes) {
+                    Ok((root_node, chain)) => {
+                        // Start at root node position
+                        let mut current_pos = get_node_position(root_node, model.vars(), &solved_values_dual);
+                        let mut operations = Vec::new();
+                        
+                        // Walk forward through chain to compute positions
+                        for &chain_op_id in &chain {
+                            let op = model.get_operation(chain_op_id);
+                            let start_position = current_pos;
+                            let op_transform = eval_op(&op.current_op, &solved_values_dual);
+                            current_pos = start_position.compose(&op_transform);
+                            
+                            operations.push(SolvedOperation {
+                                op: op.current_op.clone(),
+                                start_position,
+                                end_position: current_pos,
+                                status: SolvedStatus::Solved,
+                            });
+                        }
+                        
+                        Some(operations)
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to resolve operation {}: {}", idx, e);
+                        None
+                    }
+                }
             })
-        }).collect();
+            .flatten()
+            .collect();
 
         Self {
             nodes: solved_nodes,

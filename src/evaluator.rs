@@ -1,8 +1,15 @@
 use crate::gradient_solver_2::{
     Model, StackItem, SolverState, OperationId, NodeId,
 };
+use serde::{Serialize, Deserialize};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CollapseTarget {
+    Operation(OperationId),
+    Node(NodeId),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Operation {
     OneDofRotOp(f64, f64, f64, Option<f64>), // x, y, z, value
     TwoDofRotOp(Option<(f64, f64)>), // value
@@ -10,11 +17,12 @@ pub enum Operation {
     OneDofTransOp(f64, f64, f64, Option<f64>), // x, y, z, value
     TwoDofTransOp(Option<(f64, f64)>), // value
     ThreeDofTransOp(Option<(f64, f64, f64)>), // value
-    Collapse(Option<OperationId>, Option<OperationId>), // Can also collapse op into node (second param can be NodeId from stack)
+    Collapse(Option<OperationId>, Option<CollapseTarget>), // Can collapse op into op or op into node
     Tie(Option<OperationId>, Option<NodeId>),
     Compose(Option<OperationId>, Option<OperationId>),
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Program {
     pub operations: Vec<Operation>,
 }
@@ -96,13 +104,21 @@ impl Program {
                     let result_op_id = model.compose(op_id1, op_id2);
                     stack.push(StackItem::SolveOp(result_op_id.index()));
                 }
-                Operation::Collapse(op1_id_opt, op2_id_opt) => {
+                Operation::Collapse(op1_id_opt, target_opt) => {
                     let op1_id = get_op_id(&mut stack, op1_id_opt, idx)?;
                     
                     // Second element can be either an operation or a node
-                    let node_id = if let Some(op2_id) = op2_id_opt {
-                        // Explicit operation ID provided - collapse two operations
-                        model.collapse_ops(op1_id, *op2_id)
+                    let node_id = if let Some(target) = target_opt {
+                        match target {
+                            CollapseTarget::Operation(op2_id) => {
+                                // Explicit operation ID provided - collapse two operations
+                                model.collapse_ops(op1_id, *op2_id)
+                            }
+                            CollapseTarget::Node(node_id) => {
+                                // Explicit node ID provided - collapse operation into node
+                                model.collapse_op_into_node(op1_id, *node_id)
+                            }
+                        }
                     } else {
                         // Try to get from stack - check if it's an operation or node
                         let item = stack.pop().ok_or_else(|| {
@@ -138,6 +154,23 @@ impl Program {
     pub fn solve(&self) -> Result<SolverState, String> {
         let mut model = self.evaluate_full()?;
         model.solve()
+    }
+
+    /// Save the program to a JSON file
+    pub fn save(&self, path: &str) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize program: {}", e))?;
+        std::fs::write(path, json)
+            .map_err(|e| format!("Failed to write file: {}", e))?;
+        Ok(())
+    }
+
+    /// Load a program from a JSON file
+    pub fn load(path: &str) -> Result<Self, String> {
+        let json = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read file: {}", e))?;
+        serde_json::from_str(&json)
+            .map_err(|e| format!("Failed to deserialize program: {}", e))
     }
 }
 

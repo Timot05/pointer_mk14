@@ -1,0 +1,189 @@
+{
+  "operations": [
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        0.08
+      ]
+    },
+    {
+      "Tie": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        0.0,
+        1.0,
+        -0.04
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "TwoDofTransOp": null
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        0.09
+      ]
+    },
+    {
+      "Tie": [
+        null,
+        0
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        0.0,
+        1.0,
+        null
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "Collapse": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        0.2
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        0
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        0.5
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        0.2
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        -0.1
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        1.0,
+        0.0,
+        0.0,
+        0.02
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "ThreeDofRotOp": null
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        null
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "ThreeDofRotOp": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "Collapse": [
+        null,
+        {
+          "Operation": 2
+        }
+      ]
+    }
+  ]
+}

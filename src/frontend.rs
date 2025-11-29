@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use bevy::prelude::MessageReader;
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
-use pointer_mk14::evaluator::{Program, Operation};
+use pointer_mk14::evaluator::{Program, Operation, CollapseTarget};
 use pointer_mk14::gradient_solver_2::{
     OperationId, NodeId, SolvedModel,
 };
@@ -16,6 +16,7 @@ struct SceneState {
     needs_solve: bool,
     error_message: Option<String>,
     dragging_operation: Option<usize>, // Track which operation is being dragged
+    save_filename: String, // Filename for save/load
 }
 
 fn main() {
@@ -52,6 +53,7 @@ fn main() {
             needs_solve: true,
             error_message: None,
             dragging_operation: None,
+            save_filename: "program.json".to_string(),
         })
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
         .add_plugins((
@@ -328,6 +330,37 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
         .default_width(250.0)
         .show(ctx, |ui| {
             ui.heading("Operations");
+            
+            // Save/Load section
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut state.save_filename);
+                if ui.button("💾 Save").clicked() {
+                    match state.program.save(&state.save_filename) {
+                        Ok(_) => {
+                            state.error_message = None;
+                            println!("Program saved to {}", state.save_filename);
+                        }
+                        Err(e) => {
+                            state.error_message = Some(format!("Save error: {}", e));
+                        }
+                    }
+                }
+                if ui.button("📂 Load").clicked() {
+                    match Program::load(&state.save_filename) {
+                        Ok(loaded_program) => {
+                            state.program = loaded_program;
+                            state.selected_operation = None;
+                            state.needs_solve = true;
+                            state.error_message = None;
+                            println!("Program loaded from {}", state.save_filename);
+                        }
+                        Err(e) => {
+                            state.error_message = Some(format!("Load error: {}", e));
+                        }
+                    }
+                }
+            });
+            
             ui.separator();
             
             // Stack preview at the top - evaluate before mutable borrows
@@ -626,7 +659,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                 ui.label("Values: Variable (Free)");
                             }
                         }
-                        Operation::Collapse(op1_opt, op2_opt) => {
+                        Operation::Collapse(op1_opt, target_opt) => {
                             ui.label("Collapse");
                             ui.label("Combines two operations into a node, or adds an operation to an existing node");
                             
@@ -659,33 +692,58 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                 }
                             });
                             
-                            // Operation 2 dropdown (can also be a node from stack)
+                            // Target dropdown (can be operation or node)
                             ui.horizontal(|ui| {
-                                ui.label("Operation 2 (or Node from stack):");
-                                let mut selected_idx = op2_opt.map(|o| o.index());
+                                ui.label("Target (Operation or Node):");
                                 
-                                egui::ComboBox::from_id_source("collapse_op2")
-                                    .selected_text(if let Some(idx) = selected_idx {
-                                        format!("Op {}", idx)
-                                    } else {
-                                        "None (use stack)".to_string()
-                                    })
+                                // Determine current selection state
+                                let current_text = match target_opt {
+                                    Some(CollapseTarget::Operation(op_id)) => format!("Op {}", op_id.index()),
+                                    Some(CollapseTarget::Node(node_id)) => format!("Node {}", node_id.index()),
+                                    None => "None (use stack)".to_string(),
+                                };
+                                
+                                let mut is_op_selected = false;
+                                let mut selected_op_idx = None;
+                                let mut is_node_selected = false;
+                                let mut selected_node_idx = None;
+                                
+                                if let Some(CollapseTarget::Operation(op_id)) = target_opt {
+                                    is_op_selected = true;
+                                    selected_op_idx = Some(op_id.index());
+                                } else if let Some(CollapseTarget::Node(node_id)) = target_opt {
+                                    is_node_selected = true;
+                                    selected_node_idx = Some(node_id.index());
+                                }
+                                
+                                egui::ComboBox::from_id_source("collapse_target")
+                                    .selected_text(current_text)
                                     .show_ui(ui, |ui| {
-                                        if ui.selectable_label(selected_idx.is_none(), "None (use stack)").clicked() {
-                                            selected_idx = None;
+                                        if ui.selectable_label(target_opt.is_none(), "None (use stack)").clicked() {
+                                            *target_opt = None;
+                                            changed = true;
                                         }
+                                        
+                                        ui.separator();
+                                        ui.label("Operations:");
                                         for &op_idx in &available_ops {
-                                            if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
-                                                selected_idx = Some(op_idx);
+                                            let is_selected = is_op_selected && selected_op_idx == Some(op_idx);
+                                            if ui.selectable_label(is_selected, format!("Op {}", op_idx)).clicked() {
+                                                *target_opt = Some(CollapseTarget::Operation(OperationId::from(op_idx)));
+                                                changed = true;
+                                            }
+                                        }
+                                        
+                                        ui.separator();
+                                        ui.label("Nodes:");
+                                        for &node_idx in &available_nodes {
+                                            let is_selected = is_node_selected && selected_node_idx == Some(node_idx);
+                                            if ui.selectable_label(is_selected, format!("Node {}", node_idx)).clicked() {
+                                                *target_opt = Some(CollapseTarget::Node(NodeId::from(node_idx)));
+                                                changed = true;
                                             }
                                         }
                                     });
-                                
-                                let new_val = selected_idx.map(|idx| OperationId::from(idx));
-                                if new_val.map(|o| o.index()) != op2_opt.map(|o| o.index()) {
-                                    *op2_opt = new_val;
-                                    changed = true;
-                                }
                             });
                         }
                         Operation::Tie(op_id_opt, node_id_opt) => {
