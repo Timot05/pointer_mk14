@@ -1,6 +1,14 @@
+use bevy::input::mouse::{MouseMotion, MouseWheel};
+use bevy::prelude::*;
+use bevy::prelude::MessageReader;
+use bevy::window::{WindowPlugin, WindowResolution};
 use pointer_mk14::gradient_solver_2::{
     Model, StackItem, SolverState, OperationId, OperationChainId, NodeId,
 };
+use pointer_mk14::rigid_transform::RigidTransform;
+use pointer_mk14::dual::Dual;
+use pointer_mk14::translation::Translation as DualTranslation;
+use pointer_mk14::quaternion::Quaternion;
 
 #[derive(Debug)]
 enum Operation {
@@ -53,77 +61,34 @@ impl Program {
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::Tie(op_id_opt, node_id_opt) => {
-                    // Get operation ID: from parameter or stack
-                    let op_id = if let Some(op_id) = op_id_opt {
-                        *op_id
-                    } else {
-                        // Get from stack - should be the most recent SolveOp
-                        let item = stack.pop().unwrap();
-                        match item {
-                            StackItem::SolveOp(op_idx) => OperationId::from(op_idx),
-                            _ => panic!("Tie: expected SolveOp on stack, got {:?}", item),
-                        }
-                    };
-                    
-                    // Get node ID: from parameter or stack
-                    let node_id = if let Some(node_id) = node_id_opt {
-                        *node_id
-                    } else {
-                        // Get from stack - should be a Node
-                        let item = stack.pop().unwrap();
-                        match item {
-                            StackItem::Node(node_idx) => NodeId::from(node_idx),
-                            _ => panic!("Tie: expected Node on stack, got {:?}", item),
-                        }
-                    };
-                    
-                    let (_node_id, chain_id) = model.tie(op_id, node_id);
-                    // Push the created chain onto the stack
-                    stack.push(StackItem::OperationChain(chain_id.index()));
+                    let op_id = op_id_opt.unwrap_or_else(|| match stack.pop().unwrap() {
+                        StackItem::SolveOp(idx) => OperationId::from(idx),
+                        item => panic!("Tie: expected SolveOp, got {:?}", item),
+                    });
+                    let node_id = node_id_opt.unwrap_or_else(|| match stack.pop().unwrap() {
+                        StackItem::Node(idx) => NodeId::from(idx),
+                        item => panic!("Tie: expected Node, got {:?}", item),
+                    });
+                    stack.push(StackItem::OperationChain(model.tie_operation_to_node(op_id, node_id).index()));
                 }
                 Operation::Compose(chain_id_opt, op_id_opt) => {
-                    // Get chain ID: from parameter or stack
-                    let chain_id = if let Some(chain_id) = chain_id_opt {
-                        *chain_id
-                    } else {
-                        // Get from stack
-                        let item = stack.pop().unwrap();
-                        match item {
-                            StackItem::OperationChain(chain_idx) => OperationChainId::from(chain_idx),
-                            _ => panic!("Compose: expected OperationChain on stack, got {:?}", item),
-                        }
-                    };
-                    
-                    // Get operation ID: from parameter or stack
-                    let op_id = if let Some(op_id) = op_id_opt {
-                        *op_id
-                    } else {
-                        // Get from stack
-                        let item = stack.pop().unwrap();
-                        match item {
-                            StackItem::SolveOp(op_idx) => OperationId::from(op_idx),
-                            _ => panic!("Compose: expected SolveOp on stack, got {:?}", item),
-                        }
-                    };
-                    
-                    let result_chain_id = model.compose(chain_id, op_id);
-                    // Push the result chain onto the stack
-                    stack.push(StackItem::OperationChain(result_chain_id.index()));
+                    let chain_id = chain_id_opt.unwrap_or_else(|| match stack.pop().unwrap() {
+                        StackItem::OperationChain(idx) => OperationChainId::from(idx),
+                        item => panic!("Compose: expected OperationChain, got {:?}", item),
+                    });
+                    let op_id = op_id_opt.unwrap_or_else(|| match stack.pop().unwrap() {
+                        StackItem::SolveOp(idx) => OperationId::from(idx),
+                        item => panic!("Compose: expected SolveOp, got {:?}", item),
+                    });
+                    stack.push(StackItem::OperationChain(model.compose(chain_id, op_id).index()));
                 }
                 Operation::Collapse(chain1_id_opt, chain2_id_opt) => {
-                    let result = if let (Some(chain1_id), Some(chain2_id)) = (chain1_id_opt, chain2_id_opt) {
-                        // Use provided IDs directly - collapse two chains into a new node
-                        let node_id = model.collapse_chains(*chain1_id, *chain2_id);
-                        StackItem::Node(node_id.index())
+                    let result = if let (Some(c1), Some(c2)) = (chain1_id_opt, chain2_id_opt) {
+                        StackItem::Node(model.collapse_chains(*c1, *c2).index())
                     } else {
-                        // Fall back to stack
-                        if stack.len() >= 2 {
-                            let item2 = stack.pop().unwrap();
-                            let item1 = stack.pop().unwrap();
-                            model.collapse(item1, item2)
-                        } else {
-                            panic!("Collapse requires 2 items on stack or explicit chain IDs, got {} items", stack.len());
-                        }
+                        let item2 = stack.pop().unwrap();
+                        let item1 = stack.pop().unwrap();
+                        model.collapse(item1, item2)
                     };
                     stack.push(result);
                 }
@@ -138,6 +103,12 @@ impl Program {
         let mut model = self.evaluate();
         model.solve()
     }
+}
+
+#[derive(Resource)]
+struct SceneState {
+    program: Program,
+    node_positions: Vec<RigidTransform>,
 }
 
 fn main() {
@@ -161,32 +132,186 @@ fn main() {
             
             // Collapse the two chains into a single node (both chains from stack)
             Operation::Collapse(None, None),
+
+            Operation::OneDofTransOp(0.0, 1.0, 0.0, Some(1.0)),
+            Operation::Tie(None, None),
+
+            Operation::TwoDofTransOp(None),
+            Operation::Tie(None, Some(origin_node_id)),
+
+            Operation::Collapse(None, None),
         ],
     };
     
     println!("Program has {} operations", program.operations.len());
     
-    // Evaluate the program to build the model
-    println!("\nEvaluating program...");
+    // Evaluate and solve the program
     let model = program.evaluate();
+    let solver_result = program.solve();
     
-    // Print model state
-    println!("\nModel state:");
-    println!("  Nodes: {}", model.num_nodes());
-    println!("  Chains: {}", model.operation_chains.len());
-    println!("  Variables: {}", model.vars());
+    // Extract node positions from solver result
+    let mut node_positions = Vec::new();
+    if let Ok(solver_state) = solver_result {
+        let num_vars = model.vars();
+        let num_nodes = model.num_nodes();
+        
+        for node_idx in 0..num_nodes {
+            let offset = num_vars + node_idx * 6;
+            if offset + 5 < solver_state.values.len() {
+                let tx = solver_state.values[offset];
+                let ty = solver_state.values[offset + 1];
+                let tz = solver_state.values[offset + 2];
+                let rx = solver_state.values[offset + 3];
+                let ry = solver_state.values[offset + 4];
+                let rz = solver_state.values[offset + 5];
+                
+                let translation = DualTranslation::new(
+                    Dual::constant(tx),
+                    Dual::constant(ty),
+                    Dual::constant(tz),
+                );
+                let rotation = Quaternion::exp(&[
+                    Dual::constant(rx),
+                    Dual::constant(ry),
+                    Dual::constant(rz),
+                ]);
+                let transform = RigidTransform::new(rotation, translation);
+                node_positions.push(transform);
+            } else {
+                node_positions.push(RigidTransform::identity());
+            }
+        }
+        
+        println!("  Solver converged! Final loss: {}", solver_state.final_loss);
+    } else {
+        // If solve failed, use identity transforms
+        let num_nodes = model.num_nodes();
+        node_positions = vec![RigidTransform::identity(); num_nodes];
+        println!("  Solver failed");
+    }
     
-    // Solve the model
-    println!("\nSolving model...");
-    match program.solve() {
-        Ok(state) => {
-            println!("  Solver converged!");
-            println!("  Solution: x = {}", state.values[0]);
-            println!("  Final loss: {}", state.final_loss);
-            println!("  Converged indices: {:?}", state.converged_indices);
+    // Start Bevy app
+    App::new()
+        .insert_resource(SceneState {
+            program,
+            node_positions,
+        })
+        .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
+        .add_plugins((
+            DefaultPlugins.set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Gradient Viewer 2".to_string(),
+                    resolution: WindowResolution::new(1280, 720),
+                    resizable: true,
+                    ..default()
+                }),
+                ..default()
+            }),
+        ))
+        .add_systems(Startup, setup_scene)
+        .add_systems(Update, (orbit_camera_controls, draw_node_axes))
+        .run();
+}
+
+#[derive(Component)]
+struct OrbitCamera {
+    focus: Vec3,
+    radius: f32,
+    yaw: f32,
+    pitch: f32,
+}
+
+fn setup_scene(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_translation(Vec3::new(0.0, 0.0, 5.0)).looking_at(Vec3::ZERO, Vec3::Y),
+        OrbitCamera {
+            focus: Vec3::ZERO,
+            radius: 5.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
+
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 15_000.0,
+            shadows_enabled: true,
+            ..default()
+        },
+        Transform::from_translation(Vec3::new(2.0, 4.0, 2.0)).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    commands.insert_resource(AmbientLight {
+        color: Color::srgb(1.0, 1.0, 1.0),
+        brightness: 1200.0,
+        affects_lightmapped_meshes: true,
+    });
+}
+
+fn draw_node_axes(mut gizmos: Gizmos, state: Res<SceneState>) {
+    const AXIS_LENGTH: f32 = 0.3;
+    
+    for (node_idx, transform) in state.node_positions.iter().enumerate() {
+        // Extract translation and rotation from RigidTransform
+        let translation = Vec3::new(
+            transform.translation.x.value() as f32,
+            transform.translation.y.value() as f32,
+            transform.translation.z.value() as f32,
+        );
+        
+        let q = &transform.rotation;
+        let rotation = Quat::from_xyzw(
+            q.x.value() as f32,
+            q.y.value() as f32,
+            q.z.value() as f32,
+            q.w.value() as f32,
+        );
+        
+        // Draw coordinate axes at node
+        let x_axis = rotation * Vec3::X * AXIS_LENGTH;
+        let y_axis = rotation * Vec3::Y * AXIS_LENGTH;
+        let z_axis = rotation * Vec3::Z * AXIS_LENGTH;
+        
+        gizmos.line(translation, translation + x_axis, Color::srgb_u8(255, 0, 0)); // Red X
+        gizmos.line(translation, translation + y_axis, Color::srgb_u8(0, 255, 0)); // Green Y
+        gizmos.line(translation, translation + z_axis, Color::srgb_u8(0, 0, 255)); // Blue Z
+        
+        // Draw a small sphere at the node position
+        gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
+    }
+}
+
+fn orbit_camera_controls(
+    mut motion_events: MessageReader<MouseMotion>,
+    mut scroll_events: MessageReader<MouseWheel>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut query: Query<(&mut OrbitCamera, &mut Transform)>,
+) {
+    let mut mouse_delta = Vec2::ZERO;
+    for event in motion_events.read() {
+        mouse_delta += event.delta;
+    }
+
+    let mut scroll_delta = 0.0;
+    for event in scroll_events.read() {
+        scroll_delta += event.y;
+    }
+
+    for (mut orbit, mut transform) in &mut query {
+        if mouse_buttons.pressed(MouseButton::Right) && mouse_delta.length_squared() > 0.0 {
+            orbit.yaw -= mouse_delta.x * 0.01;
+            orbit.pitch -= mouse_delta.y * 0.01;
+            orbit.pitch = orbit.pitch.clamp(-1.4, 1.4);
         }
-        Err(e) => {
-            println!("  Solver failed: {}", e);
+
+        if scroll_delta.abs() > f32::EPSILON {
+            orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.1).clamp(0.05, 100.0);
         }
+
+        let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
+        let offset = rotation * Vec3::new(0.0, 0.0, orbit.radius);
+        transform.translation = orbit.focus + offset;
+        transform.look_at(orbit.focus, Vec3::Y);
     }
 }

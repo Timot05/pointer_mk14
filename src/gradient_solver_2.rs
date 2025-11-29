@@ -304,7 +304,7 @@ impl Model {
         }
     }
 
-    pub fn tie(&mut self, op_id: OperationId, node_id: NodeId) -> (NodeId, OperationChainId) {
+    pub fn tie_operation_to_node(&mut self, op_id: OperationId, node_id: NodeId) -> OperationChainId {
         // Create a chain starting from the given node
         // Note: we don't add the chain to the node's previous list here - that happens when we collapse
         let node = self.nodes[node_id.0].clone();
@@ -315,8 +315,7 @@ impl Model {
             op: vec![op_id],
         };
         self.operation_chains.push(op_chain);
-        // Return the node_id and chain_id - the chain will be added to a target node's previous when collapsed
-        (node_id, chain_id)
+        chain_id
     }
 
     pub fn compose(&mut self, chain_id: OperationChainId, op_id: OperationId) -> OperationChainId {
@@ -809,12 +808,12 @@ mod tests {
         // Branch 1: fixed translation
         let op1_idx = model.one_dof_trans(1.0, 0.0, 0.0, Some(1.0));
         let op1_id = OperationId(op1_idx);
-        let (_node1, chain1_id) = model.tie(op1_id, origin_node_id);
+        let chain1_id = model.tie_operation_to_node(op1_id, origin_node_id);
 
         // Branch 2: variable translation
         let op2_idx = model.one_dof_trans(1.0, 0.0, 0.0, None);
         let op2_id = OperationId(op2_idx);
-        let (_node2, chain2_id) = model.tie(op2_id, origin_node_id);
+        let chain2_id = model.tie_operation_to_node(op2_id, origin_node_id);
 
         // Collapse the two chains into a single node
         let _final_node = model.collapse_chains(chain1_id, chain2_id);
