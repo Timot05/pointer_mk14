@@ -5,12 +5,8 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation};
 use pointer_mk14::gradient_solver_2::{
-    Model, SolverState, OperationId, OperationChainId, NodeId, SolvedModel,
+    OperationId, NodeId, SolvedModel,
 };
-use pointer_mk14::rigid_transform::RigidTransform;
-use pointer_mk14::dual::Dual;
-use pointer_mk14::translation::Translation as DualTranslation;
-use pointer_mk14::quaternion::Quaternion;
 
 #[derive(Resource)]
 struct SceneState {
@@ -281,17 +277,6 @@ fn get_available_node_ids(program: &Program, up_to_index: usize) -> Vec<usize> {
     available
 }
 
-fn get_available_chain_ids(program: &Program, up_to_index: usize) -> Vec<usize> {
-    // Partially evaluate to see what chains exist
-    let partial_program = Program {
-        operations: program.operations[..up_to_index].to_vec(),
-    };
-    if let Ok((model, _)) = partial_program.evaluate(up_to_index) {
-        return (0..model.operation_chains.len()).collect();
-    }
-    
-    Vec::new()
-}
 
 // Helper function to add an operation and handle selection/insertion
 fn add_operation(state: &mut SceneState, op: Operation) {
@@ -504,7 +489,6 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                     // Get available IDs before mutable borrow
                     let available_ops = get_available_operation_ids(&state.program, selected_idx);
                     let available_nodes = get_available_node_ids(&state.program, selected_idx);
-                    let available_chains = get_available_chain_ids(&state.program, selected_idx);
                     
                     let op = &mut state.program.operations[selected_idx];
                     let mut changed = false;
@@ -642,18 +626,18 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                 ui.label("Values: Variable (Free)");
                             }
                         }
-                        Operation::Collapse(chain1_opt, chain2_opt) => {
+                        Operation::Collapse(op1_opt, op2_opt) => {
                             ui.label("Collapse");
-                            ui.label("Combines two chains into a node");
+                            ui.label("Combines two operations into a node, or adds an operation to an existing node");
                             
-                            // Chain 1 dropdown
+                            // Operation 1 dropdown
                             ui.horizontal(|ui| {
-                                ui.label("Chain 1:");
-                                let mut selected_idx = chain1_opt.map(|c| c.index());
+                                ui.label("Operation 1:");
+                                let mut selected_idx = op1_opt.map(|o| o.index());
                                 
-                                egui::ComboBox::from_id_source("collapse_chain1")
+                                egui::ComboBox::from_id_source("collapse_op1")
                                     .selected_text(if let Some(idx) = selected_idx {
-                                        format!("Chain {}", idx)
+                                        format!("Op {}", idx)
                                     } else {
                                         "None".to_string()
                                     })
@@ -661,45 +645,45 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &chain_idx in &available_chains {
-                                            if ui.selectable_label(selected_idx == Some(chain_idx), format!("Chain {}", chain_idx)).clicked() {
-                                                selected_idx = Some(chain_idx);
+                                        for &op_idx in &available_ops {
+                                            if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+                                                selected_idx = Some(op_idx);
                                             }
                                         }
                                     });
                                 
-                                let new_val = selected_idx.map(|idx| OperationChainId::from(idx));
-                                if new_val.map(|c| c.index()) != chain1_opt.map(|c| c.index()) {
-                                    *chain1_opt = new_val;
+                                let new_val = selected_idx.map(|idx| OperationId::from(idx));
+                                if new_val.map(|o| o.index()) != op1_opt.map(|o| o.index()) {
+                                    *op1_opt = new_val;
                                     changed = true;
                                 }
                             });
                             
-                            // Chain 2 dropdown
+                            // Operation 2 dropdown (can also be a node from stack)
                             ui.horizontal(|ui| {
-                                ui.label("Chain 2:");
-                                let mut selected_idx = chain2_opt.map(|c| c.index());
+                                ui.label("Operation 2 (or Node from stack):");
+                                let mut selected_idx = op2_opt.map(|o| o.index());
                                 
-                                egui::ComboBox::from_id_source("collapse_chain2")
+                                egui::ComboBox::from_id_source("collapse_op2")
                                     .selected_text(if let Some(idx) = selected_idx {
-                                        format!("Chain {}", idx)
+                                        format!("Op {}", idx)
                                     } else {
-                                        "None".to_string()
+                                        "None (use stack)".to_string()
                                     })
                                     .show_ui(ui, |ui| {
-                                        if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+                                        if ui.selectable_label(selected_idx.is_none(), "None (use stack)").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &chain_idx in &available_chains {
-                                            if ui.selectable_label(selected_idx == Some(chain_idx), format!("Chain {}", chain_idx)).clicked() {
-                                                selected_idx = Some(chain_idx);
+                                        for &op_idx in &available_ops {
+                                            if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+                                                selected_idx = Some(op_idx);
                                             }
                                         }
                                     });
                                 
-                                let new_val = selected_idx.map(|idx| OperationChainId::from(idx));
-                                if new_val.map(|c| c.index()) != chain2_opt.map(|c| c.index()) {
-                                    *chain2_opt = new_val;
+                                let new_val = selected_idx.map(|idx| OperationId::from(idx));
+                                if new_val.map(|o| o.index()) != op2_opt.map(|o| o.index()) {
+                                    *op2_opt = new_val;
                                     changed = true;
                                 }
                             });
@@ -766,45 +750,16 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                 }
                             });
                         }
-                        Operation::Compose(chain_id_opt, op_id_opt) => {
+                        Operation::Compose(op1_id_opt, op2_id_opt) => {
                             ui.label("Compose");
-                            ui.label("Composes an operation onto a chain");
+                            ui.label("Composes two operations together");
                             
-                            // Chain ID dropdown
+                            // Operation 1 dropdown
                             ui.horizontal(|ui| {
-                                ui.label("Chain:");
-                                let mut selected_idx = chain_id_opt.map(|c| c.index());
+                                ui.label("Operation 1:");
+                                let mut selected_idx = op1_id_opt.map(|o| o.index());
                                 
-                                egui::ComboBox::from_id_source("compose_chain")
-                                    .selected_text(if let Some(idx) = selected_idx {
-                                        format!("Chain {}", idx)
-                                    } else {
-                                        "None".to_string()
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
-                                            selected_idx = None;
-                                        }
-                                        for &chain_idx in &available_chains {
-                                            if ui.selectable_label(selected_idx == Some(chain_idx), format!("Chain {}", chain_idx)).clicked() {
-                                                selected_idx = Some(chain_idx);
-                                            }
-                                        }
-                                    });
-                                
-                                let new_val = selected_idx.map(|idx| OperationChainId::from(idx));
-                                if new_val.map(|c| c.index()) != chain_id_opt.map(|c| c.index()) {
-                                    *chain_id_opt = new_val;
-                                    changed = true;
-                                }
-                            });
-                            
-                            // Operation ID dropdown
-                            ui.horizontal(|ui| {
-                                ui.label("Operation:");
-                                let mut selected_idx = op_id_opt.map(|o| o.index());
-                                
-                                egui::ComboBox::from_id_source("compose_operation")
+                                egui::ComboBox::from_id_source("compose_op1")
                                     .selected_text(if let Some(idx) = selected_idx {
                                         format!("Op {}", idx)
                                     } else {
@@ -822,8 +777,37 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                     });
                                 
                                 let new_val = selected_idx.map(|idx| OperationId::from(idx));
-                                if new_val.map(|o| o.index()) != op_id_opt.map(|o| o.index()) {
-                                    *op_id_opt = new_val;
+                                if new_val.map(|o| o.index()) != op1_id_opt.map(|o| o.index()) {
+                                    *op1_id_opt = new_val;
+                                    changed = true;
+                                }
+                            });
+                            
+                            // Operation 2 dropdown
+                            ui.horizontal(|ui| {
+                                ui.label("Operation 2:");
+                                let mut selected_idx = op2_id_opt.map(|o| o.index());
+                                
+                                egui::ComboBox::from_id_source("compose_op2")
+                                    .selected_text(if let Some(idx) = selected_idx {
+                                        format!("Op {}", idx)
+                                    } else {
+                                        "None".to_string()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+                                            selected_idx = None;
+                                        }
+                                        for &op_idx in &available_ops {
+                                            if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+                                                selected_idx = Some(op_idx);
+                                            }
+                                        }
+                                    });
+                                
+                                let new_val = selected_idx.map(|idx| OperationId::from(idx));
+                                if new_val.map(|o| o.index()) != op2_id_opt.map(|o| o.index()) {
+                                    *op2_id_opt = new_val;
                                     changed = true;
                                 }
                             });

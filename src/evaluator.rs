@@ -1,10 +1,6 @@
 use crate::gradient_solver_2::{
-    Model, StackItem, SolverState, OperationId, OperationChainId, NodeId,
+    Model, StackItem, SolverState, OperationId, NodeId,
 };
-use crate::rigid_transform::RigidTransform;
-use crate::dual::Dual;
-use crate::translation::Translation as DualTranslation;
-use crate::quaternion::Quaternion;
 
 #[derive(Debug, Clone)]
 pub enum Operation {
@@ -14,9 +10,9 @@ pub enum Operation {
     OneDofTransOp(f64, f64, f64, Option<f64>), // x, y, z, value
     TwoDofTransOp(Option<(f64, f64)>), // value
     ThreeDofTransOp(Option<(f64, f64, f64)>), // value
-    Collapse(Option<OperationChainId>, Option<OperationChainId>),
+    Collapse(Option<OperationId>, Option<OperationId>), // Can also collapse op into node (second param can be NodeId from stack)
     Tie(Option<OperationId>, Option<NodeId>),
-    Compose(Option<OperationChainId>, Option<OperationId>),
+    Compose(Option<OperationId>, Option<OperationId>),
 }
 
 pub struct Program {
@@ -58,19 +54,6 @@ impl Program {
             }
         };
 
-        let get_chain_id = |stack: &mut Vec<StackItem>, opt: &Option<OperationChainId>, idx: usize| -> Result<OperationChainId, String> {
-            if let Some(chain_id) = opt {
-                Ok(*chain_id)
-            } else {
-                let item = stack.pop().ok_or_else(|| {
-                    format!("Operation {}: stack is empty, expected OperationChain", idx)
-                })?;
-                match item {
-                    StackItem::OperationChain(chain_idx) => Ok(OperationChainId::from(chain_idx)),
-                    _ => Err(format!("Operation {}: expected OperationChain on stack, got {:?}", idx, item)),
-                }
-            }
-        };
 
         let end_index = index.min(self.operations.len());
         for (idx, op) in self.operations.iter().enumerate().take(end_index) {
@@ -104,37 +87,37 @@ impl Program {
                 Operation::Tie(op_id_opt, node_id_opt) => {
                     let op_id = get_op_id(&mut stack, op_id_opt, idx)?;
                     let node_id = get_node_id(&mut stack, node_id_opt, idx)?;
-                    let chain_id = model.tie_operation_to_node(op_id, node_id);
-                    stack.push(StackItem::OperationChain(chain_id.index()));
+                    let result_op_id = model.tie_operation_to_node(op_id, node_id);
+                    stack.push(StackItem::SolveOp(result_op_id.index()));
                 }
-                Operation::Compose(chain_id_opt, op_id_opt) => {
-                    let op_id = get_op_id(&mut stack, op_id_opt, idx)?;
-                    let chain_id = get_chain_id(&mut stack, chain_id_opt, idx)?;
-                    let result_chain_id = model.compose(chain_id, op_id);
-                    stack.push(StackItem::OperationChain(result_chain_id.index()));
+                Operation::Compose(op_id1_opt, op_id2_opt) => {
+                    let op_id1 = get_op_id(&mut stack, op_id1_opt, idx)?;
+                    let op_id2 = get_op_id(&mut stack, op_id2_opt, idx)?;
+                    let result_op_id = model.compose(op_id1, op_id2);
+                    stack.push(StackItem::SolveOp(result_op_id.index()));
                 }
-                Operation::Collapse(chain1_id_opt, chain2_id_opt) => {
-                    let chain1_id = get_chain_id(&mut stack, chain1_id_opt, idx)?;
+                Operation::Collapse(op1_id_opt, op2_id_opt) => {
+                    let op1_id = get_op_id(&mut stack, op1_id_opt, idx)?;
                     
-                    // Second element can be either a chain or a node
-                    let node_id = if let Some(chain2_id) = chain2_id_opt {
-                        // Explicit chain ID provided
-                        model.collapse_chains(chain1_id, *chain2_id)
+                    // Second element can be either an operation or a node
+                    let node_id = if let Some(op2_id) = op2_id_opt {
+                        // Explicit operation ID provided - collapse two operations
+                        model.collapse_ops(op1_id, *op2_id)
                     } else {
-                        // Try to get from stack - check if it's a chain or node
+                        // Try to get from stack - check if it's an operation or node
                         let item = stack.pop().ok_or_else(|| {
-                            format!("Operation {}: stack is empty, expected OperationChain or Node", idx)
+                            format!("Operation {}: stack is empty, expected SolveOp or Node", idx)
                         })?;
                         match item {
-                            StackItem::OperationChain(chain_idx) => {
-                                let chain2_id = OperationChainId::from(chain_idx);
-                                model.collapse_chains(chain1_id, chain2_id)
+                            StackItem::SolveOp(op_idx) => {
+                                let op2_id = OperationId::from(op_idx);
+                                model.collapse_ops(op1_id, op2_id)
                             }
                             StackItem::Node(node_idx) => {
                                 let node_id = NodeId::from(node_idx);
-                                model.collapse_chain_into_node(chain1_id, node_id)
+                                model.collapse_op_into_node(op1_id, node_id)
                             }
-                            _ => return Err(format!("Operation {}: expected OperationChain or Node on stack, got {:?}", idx, item)),
+                            _ => return Err(format!("Operation {}: expected SolveOp or Node on stack, got {:?}", idx, item)),
                         }
                     };
                     stack.push(StackItem::Node(node_id.index()));
