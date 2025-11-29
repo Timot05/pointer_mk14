@@ -5,7 +5,7 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget};
 use pointer_mk14::gradient_solver_2::{
-    OperationId, NodeId, SolvedModel, SolverState,
+    OperationId, NodeId, SolvedModel, SolverState, Model,
 };
 
 #[derive(Resource)]
@@ -280,46 +280,6 @@ fn orbit_camera_controls(
     }
 }
 
-// Helper functions to get available IDs by partially evaluating the program
-fn get_available_operation_ids(program: &Program, up_to_index: usize) -> Vec<usize> {
-    let mut available = Vec::new();
-    for (idx, op) in program.operations.iter().enumerate().take(up_to_index) {
-        match op {
-            Operation::OneDofRotOp(_, _, _, _)
-            | Operation::TwoDofRotOp(_)
-            | Operation::ThreeDofRotOp(_)
-            | Operation::OneDofTransOp(_, _, _, _)
-            | Operation::TwoDofTransOp(_)
-            | Operation::ThreeDofTransOp(_) => {
-                available.push(idx);
-            }
-            _ => {}
-        }
-    }
-    available
-}
-
-fn get_available_node_ids(program: &Program, up_to_index: usize) -> Vec<usize> {
-    // Always include origin node (0)
-    let mut available = vec![0];
-    
-    // Partially evaluate to see what nodes exist
-    let partial_program = Program {
-        operations: program.operations[..up_to_index].to_vec(),
-    };
-    if let Ok((model, _)) = partial_program.evaluate(up_to_index) {
-        let num_nodes = model.num_nodes();
-        
-        // Add all nodes that exist
-        for i in 1..num_nodes {
-            available.push(i);
-        }
-    }
-    
-    available
-}
-
-
 // Helper function to add an operation and handle selection/insertion
 fn add_operation(state: &mut SceneState, op: Operation) {
     let insert_pos = if let Some(selected_idx) = state.selected_operation {
@@ -559,9 +519,17 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
             
             if let Some(selected_idx) = state.selected_operation {
                 if selected_idx < state.program.operations.len() {
-                    // Get available IDs before mutable borrow
-                    let available_ops = get_available_operation_ids(&state.program, selected_idx);
-                    let available_nodes = get_available_node_ids(&state.program, selected_idx);
+                    // Get available IDs by partially evaluating the program
+                    let eval_index = selected_idx;// + 1;
+                    let (partial_model, _) = match state.program.evaluate(eval_index) {
+                        Ok(m) => m,
+                        Err(_) => {
+                            // If evaluation fails, skip property editing
+                            return;
+                        }
+                    };
+                    let available_ops = partial_model.get_operation_ids();
+                    let available_nodes = partial_model.get_node_ids();
                     
                     let op = &mut state.program.operations[selected_idx];
                     let mut changed = false;
@@ -718,7 +686,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &op_idx in &available_ops {
+                                        for &op_id in &available_ops {
+                                            let op_idx = op_id.index();
                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
                                                 selected_idx = Some(op_idx);
                                             }
@@ -766,20 +735,22 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         
                                         ui.separator();
                                         ui.label("Operations:");
-                                        for &op_idx in &available_ops {
+                                        for &op_id in &available_ops {
+                                            let op_idx = op_id.index();
                                             let is_selected = is_op_selected && selected_op_idx == Some(op_idx);
                                             if ui.selectable_label(is_selected, format!("Op {}", op_idx)).clicked() {
-                                                *target_opt = Some(CollapseTarget::Operation(OperationId::from(op_idx)));
+                                                *target_opt = Some(CollapseTarget::Operation(op_id));
                                                 changed = true;
                                             }
                                         }
                                         
                                         ui.separator();
                                         ui.label("Nodes:");
-                                        for &node_idx in &available_nodes {
+                                        for &node_id in &available_nodes {
+                                            let node_idx = node_id.index();
                                             let is_selected = is_node_selected && selected_node_idx == Some(node_idx);
                                             if ui.selectable_label(is_selected, format!("Node {}", node_idx)).clicked() {
-                                                *target_opt = Some(CollapseTarget::Node(NodeId::from(node_idx)));
+                                                *target_opt = Some(CollapseTarget::Node(node_id));
                                                 changed = true;
                                             }
                                         }
@@ -805,7 +776,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &op_idx in &available_ops {
+                                        for &op_id in &available_ops {
+                                            let op_idx = op_id.index();
                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
                                                 selected_idx = Some(op_idx);
                                             }
@@ -834,7 +806,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &node_idx in &available_nodes {
+                                        for &node_id in &available_nodes {
+                                            let node_idx = node_id.index();
                                             if ui.selectable_label(selected_idx == Some(node_idx), format!("Node {}", node_idx)).clicked() {
                                                 selected_idx = Some(node_idx);
                                             }
@@ -867,7 +840,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &op_idx in &available_ops {
+                                        for &op_id in &available_ops {
+                                            let op_idx = op_id.index();
                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
                                                 selected_idx = Some(op_idx);
                                             }
@@ -896,7 +870,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
                                             selected_idx = None;
                                         }
-                                        for &op_idx in &available_ops {
+                                        for &op_id in &available_ops {
+                                            let op_idx = op_id.index();
                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
                                                 selected_idx = Some(op_idx);
                                             }

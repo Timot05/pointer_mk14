@@ -95,13 +95,13 @@ impl Program {
                 Operation::Tie(op_id_opt, node_id_opt) => {
                     let op_id = get_op_id(&mut stack, op_id_opt, idx)?;
                     let node_id = get_node_id(&mut stack, node_id_opt, idx)?;
-                    let result_op_id = model.tie_operation_to_node(op_id, node_id);
+                    let result_op_id = model.tie_operation_to_node(op_id, node_id)?;
                     stack.push(StackItem::SolveOp(result_op_id.index()));
                 }
                 Operation::Compose(op_id1_opt, op_id2_opt) => {
                     let op_id1 = get_op_id(&mut stack, op_id1_opt, idx)?;
                     let op_id2 = get_op_id(&mut stack, op_id2_opt, idx)?;
-                    let result_op_id = model.compose(op_id1, op_id2);
+                    let result_op_id = model.compose(op_id1, op_id2)?;
                     stack.push(StackItem::SolveOp(result_op_id.index()));
                 }
                 Operation::Collapse(op1_id_opt, target_opt) => {

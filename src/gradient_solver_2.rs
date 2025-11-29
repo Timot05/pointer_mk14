@@ -163,6 +163,14 @@ impl Model {
         self.vars
     }
 
+    pub fn get_node_ids(&self) -> Vec<NodeId> {
+        self.nodes.iter().map(|node| node.id).collect()
+    }
+
+    pub fn get_operation_ids(&self) -> Vec<OperationId> {
+        self.operations.iter().map(|op| op.id).collect()
+    }
+
     fn next_node_id(&mut self) -> NodeId {
         NodeId(self.nodes.len())
     }
@@ -317,32 +325,32 @@ impl Model {
         node_id
     }
 
-    pub fn tie_operation_to_node(&mut self, op_id: OperationId, node_id: NodeId) -> OperationId {
+    pub fn tie_operation_to_node(&mut self, op_id: OperationId, node_id: NodeId) -> Result<OperationId, String> {
         let mut op = self.operations[op_id.0].clone();
         match (op.prev_node_id, op.prev_operation_id) {
             (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => {
-                panic!("Operation already has a previous node and operation");
+                return Err(format!("Operation {} already has a previous node and operation", op_id.index()));
             }
             (None, None) => {
                 op.prev_node_id = Some(node_id);
             }
         }
         self.operations[op_id.0] = op; // Update the existing operation in place
-        op_id
+        Ok(op_id)
     }
 
-    pub fn compose(&mut self, op_id1: OperationId, op_id2: OperationId) -> OperationId {
+    pub fn compose(&mut self, op_id1: OperationId, op_id2: OperationId) -> Result<OperationId, String> {
         let mut op = self.operations[op_id1.0].clone();
         match (op.prev_node_id, op.prev_operation_id) {
             (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => {
-                panic!("Operation already has a previous node and operation");
+                return Err(format!("Operation {} already has a previous node and operation", op_id1.index()));
             }
             (None, None) => {
                 op.prev_operation_id = Some(op_id2);
             }
         }
         self.operations[op_id1.0] = op;
-        op_id1
+        Ok(op_id1)
     }
 
     pub fn solve(&mut self) -> Result<SolverState, String> {
