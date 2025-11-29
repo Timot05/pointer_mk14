@@ -62,11 +62,35 @@ pub enum SolveOp {
     ThreeDofTransOp(ThreeDofTransOp),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct OperationId(usize);
 
-#[derive(Clone, Copy)]
+impl From<usize> for OperationId {
+    fn from(value: usize) -> Self {
+        OperationId(value)
+    }
+}
+
+impl OperationId {
+    pub fn index(&self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct OperationChainId(usize);
+
+impl From<usize> for OperationChainId {
+    fn from(value: usize) -> Self {
+        OperationChainId(value)
+    }
+}
+
+impl OperationChainId {
+    pub fn index(&self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Clone)]
 pub struct OperationChain {
@@ -75,8 +99,20 @@ pub struct OperationChain {
     op: Vec<OperationId>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct NodeId(usize);
+
+impl From<usize> for NodeId {
+    fn from(value: usize) -> Self {
+        NodeId(value)
+    }
+}
+
+impl NodeId {
+    pub fn index(&self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Clone)]
 pub struct Node {
@@ -88,6 +124,7 @@ type OperationStore = Vec<SolveOp>;
 type OperationChainStore = Vec<OperationChain>;
 type NodeStore = Vec<Node>;
 
+#[derive(Debug)]
 pub enum StackItem {
     SolveOp(usize),
     OperationChain(usize),
