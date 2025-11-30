@@ -67,7 +67,7 @@ impl Program {
 
         let end_index = index.min(self.operations.len());
         for (idx, op) in self.operations.iter().enumerate().take(end_index) {
-            println!("Operation {}: {:?}, stack size: {}", idx, op, stack.len());
+            // println!("Operation {}: {:?}, stack size: {}", idx, op, stack.len());
             
             match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
