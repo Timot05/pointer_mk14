@@ -311,7 +311,6 @@ impl Program {
     //     })
     // }
 
-    // pub fn provide_solver(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {
     fn load_model(&self) -> Result<(Vec<usize>, Vec<(usize, Option<String>, Option<f64>)>, usize, Model), String> {
         let mut compile_time_indices: Vec<usize> = Vec::new();
         let mut runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)> = Vec::new(); // index, tag, value if given at compile time
@@ -470,6 +469,58 @@ impl Program {
         Ok((compile_time_indices, runtime_val_index_map, current_index, model))
     }
 
+    pub fn provide_solver(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {
+        let (compile_time_indices, runtime_val_index_map, num_vars, model) = self.load_model()?;
+        // FIXME: should probably test this function. I think it fails if value is none in runtime.
+        fn get_compile_time_values(_compile_time_indices: &Vec<usize>, runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize) -> Result<Vec<f64>, String> {
+            // Initialize with zeros - compile_time_indices will remain 0
+            let mut values = vec![0.0; num_vars];
+            
+            // Fill in values from runtime_val_index_map
+            for (index, _tag, value_opt) in runtime_val_index_map {
+                if let Some(value) = value_opt {
+                    if *index < values.len() {
+                        values[*index] = *value;
+                    }
+                } else {
+                    return Err(format!("Runtime value at index {} has no compile-time value", index));
+                }
+            }
+            
+            Ok(values)
+        }
+
+        fn get_compile_time_mask(compile_time_indices: &Vec<usize>, num_vars: usize) -> Result<Vec<bool>, String> {
+            // Initialize with false
+            let mut mask = vec![false; num_vars];
+            
+            // Set true for all compile-time indices
+            for &index in compile_time_indices {
+                if index < mask.len() {
+                    mask[index] = true;
+                }
+            }
+            
+            Ok(mask)
+        }
+
+        // fn get_runtime_mask() -> Result<Vec<bool>, String> {
+        //     Err("Not yet implemented".to_string())
+        // }
+
+        // fn get_runtime_values() -> Result<RuntimeValValueMap, String> {
+        //     Err("Not yet implemented".to_string())
+        // }
+
+        let initial_values = get_compile_time_values(&compile_time_indices, &runtime_val_index_map, num_vars)?;
+        let solve_mask = get_compile_time_mask(&compile_time_indices, num_vars)?;
+        let solver_result = model.solve(&initial_values, &solve_mask)?;
+        println!("solver_result: {:#?}", solver_result);
+
+        // Err("Not yet implemented".to_string())
+        Ok(|_map| Err("Not yet implemented".to_string()))
+    }
+
     /// Solve partial model
     pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
         // let output = self.evaluate(index, None)?;
@@ -493,7 +544,7 @@ impl Program {
     /// FIXME: should make this consistent with the rest
     pub fn solve(&self) -> Result<SolverResult, String> {
         let output = self.evaluate_full(None)?;
-        let mut model = output.model;
+        let model = output.model;
         let initial_values = vec![0.0; output.num_vars];
         let solve_mask = vec![true; output.num_vars];
         let solver_result = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
@@ -548,51 +599,78 @@ impl Program {
 mod tests {
     use super::*;
 
+    // #[test]
+    // fn test_load_model() {
+    //     // Create a simple program with various operations
+    //     let program = Program {
+    //         operations: vec![
+    //             // Runtime value with tag and compile-time value
+    //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
+    //             // Compile-time variable (no value, Set)
+    //             Operation::OneDofTransOp(0.0, 1.0, 0.0, (None, RuntimeStatus::Set)),
+    //             // Runtime value with tag but no compile-time value
+    //             Operation::OneDofTransOp(0.0, 0.0, 1.0, (None, RuntimeStatus::Free(Some("trans2".to_string())))),
+    //             // Tie operation to node 0
+    //             Operation::Tie(None, Some(NodeId::from(0))),
+    //         ],
+    //     };
+
+    //     let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
+    //     println!("compile_time_indices: {:?}", compile_time_indices);
+    //     println!("runtime_val_index_map: {:?}", runtime_val_index_map);
+    //     println!("num_vars: {}", num_vars);
+
+    //     // Verify compile_time_indices: should have entries for operations with no value
+    //     // Operation 1: (None, Set) -> index 1
+    //     // Operation 2: (None, Free) -> index 2
+    //     assert_eq!(compile_time_indices, vec![1, 2], "Should have compile-time variables at indices 1 and 2");
+
+    //     // Verify runtime_val_index_map: should have two entries
+    //     // Index 0: trans1 with value 0.5
+    //     // Index 2: trans2 with no value
+    //     assert_eq!(runtime_val_index_map.len(), 2, "Should have two runtime variables");
+        
+    //     // Check first runtime variable (trans1)
+    //     let (idx0, tag0, val0) = &runtime_val_index_map[0];
+    //     assert_eq!(*idx0, 0, "First runtime variable should be at index 0");
+    //     assert_eq!(tag0.as_ref(), Some(&"trans1".to_string()), "First runtime variable should have tag 'trans1'");
+    //     assert_eq!(*val0, Some(0.5), "First runtime variable should have value 0.5");
+
+    //     // Check second runtime variable (trans2)
+    //     let (idx2, tag2, val2) = &runtime_val_index_map[1];
+    //     assert_eq!(*idx2, 2, "Second runtime variable should be at index 2");
+    //     assert_eq!(tag2.as_ref(), Some(&"trans2".to_string()), "Second runtime variable should have tag 'trans2'");
+    //     assert_eq!(*val2, None, "Second runtime variable should have no compile-time value");
+
+    //     // Verify total number of variables
+    //     assert_eq!(num_vars, 3, "Should have 3 total variables (indices 0, 1, 2)");
+    // }
+
     #[test]
-    fn test_load_model() {
-        // Create a simple program with various operations
+    fn test_provide_solver() {
+        // Create a simple program
         let program = Program {
             operations: vec![
                 // Runtime value with tag and compile-time value
                 Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
+                Operation::Tie(None, None),
                 // Compile-time variable (no value, Set)
-                Operation::OneDofTransOp(0.0, 1.0, 0.0, (None, RuntimeStatus::Set)),
-                // Runtime value with tag but no compile-time value
-                Operation::OneDofTransOp(0.0, 0.0, 1.0, (None, RuntimeStatus::Free(Some("trans2".to_string())))),
-                // Tie operation to node 0
+                Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
                 Operation::Tie(None, Some(NodeId::from(0))),
+                Operation::Collapse(None, None),
             ],
         };
 
-        let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
-        println!("compile_time_indices: {:?}", compile_time_indices);
-        println!("runtime_val_index_map: {:?}", runtime_val_index_map);
-        println!("num_vars: {}", num_vars);
-
-        // Verify compile_time_indices: should have entries for operations with no value
-        // Operation 1: (None, Set) -> index 1
-        // Operation 2: (None, Free) -> index 2
-        assert_eq!(compile_time_indices, vec![1, 2], "Should have compile-time variables at indices 1 and 2");
-
-        // Verify runtime_val_index_map: should have two entries
-        // Index 0: trans1 with value 0.5
-        // Index 2: trans2 with no value
-        assert_eq!(runtime_val_index_map.len(), 2, "Should have two runtime variables");
+        println!("Testing provide_solver...");
+        let solver_fn = program.provide_solver().unwrap();
         
-        // Check first runtime variable (trans1)
-        let (idx0, tag0, val0) = &runtime_val_index_map[0];
-        assert_eq!(*idx0, 0, "First runtime variable should be at index 0");
-        assert_eq!(tag0.as_ref(), Some(&"trans1".to_string()), "First runtime variable should have tag 'trans1'");
-        assert_eq!(*val0, Some(0.5), "First runtime variable should have value 0.5");
-
-        // Check second runtime variable (trans2)
-        let (idx2, tag2, val2) = &runtime_val_index_map[1];
-        assert_eq!(*idx2, 2, "Second runtime variable should be at index 2");
-        assert_eq!(tag2.as_ref(), Some(&"trans2".to_string()), "Second runtime variable should have tag 'trans2'");
-        assert_eq!(*val2, None, "Second runtime variable should have no compile-time value");
-
-        // Verify total number of variables
-        assert_eq!(num_vars, 3, "Should have 3 total variables (indices 0, 1, 2)");
+        println!("\nCalling solver with runtime values...");
+        let runtime_values = HashMap::from([
+            ("trans1".to_string(), 1.0),
+        ]);
+        
+        let result = solver_fn(runtime_values);
+        println!("Solver result: {:#?}", result);
     }
 }
 

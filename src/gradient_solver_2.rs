@@ -293,7 +293,7 @@ impl Model {
     // Solver functions
 
     pub fn create_runtime_solver(
-        &mut self,
+        &self,
         num_vars: usize
     ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
         let num_nodes_vars = self.nodes.len() * 6;
@@ -326,7 +326,7 @@ impl Model {
     }
 
     #[deprecated]
-    pub fn solve(&mut self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
+    pub fn solve(&self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
         self.create_runtime_solver(initial_values.len())?(initial_values, solve_mask)
     }
 
@@ -713,7 +713,7 @@ impl Default for SolverConfig {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SolverResult {
     pub values: Vec<f64>,
     pub converged_indices: Vec<usize>,
