@@ -5,6 +5,7 @@ use crate::gradient_solver_2::{
 };
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
+use std::cell::RefCell;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CollapseTarget {
@@ -35,6 +36,7 @@ pub struct ProgramOutput {
     pub stack: Vec<StackItem>,
     pub num_vars: usize,
     pub runtime_val_index_map: HashMap<String, usize>,
+    pub offsets_from_solve: Vec<f64>, // offset to apply from the solved values
 }
 
 impl Program {
@@ -43,6 +45,7 @@ impl Program {
         let mut model = Model::new();
         let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
         let mut runtime_val_index_map = HashMap::new();
+        let mut offsets_from_solve = Vec::new();
 
         // Helper functions to extract IDs from optional params or stack
         let get_op_id = |stack: &mut Vec<StackItem>, opt: &Option<OperationId>, idx: usize| -> Result<OperationId, String> {
@@ -73,7 +76,132 @@ impl Program {
             }
         };
 
-        let mut next_var_idx = 0;
+        let next_var_idx = RefCell::new(0);
+        let runtime_val_index_map_rc = RefCell::new(runtime_val_index_map);
+        let offsets_from_solve_rc = RefCell::new(offsets_from_solve);
+
+        // FIXME: Dogs breakfast here. pls fix.
+        let get_value_entry = |value: Option<f64>, runtime_status: Option<&RuntimeStatus>| -> ValueEntry {
+            match solver_state_o {
+                Some(ref solver_state) => {
+                    // Check if this is a runtime value
+                    if let Some((is_runtime, tag_opt)) = runtime_status.map(|rs| (rs.0, &rs.1)) {
+                        if is_runtime {
+                            // Runtime value: return an index and handle offsets
+                            let var_idx = if let Some(tag) = tag_opt {
+                                // Use existing index if tag exists, otherwise create new one
+                                if let Some(&existing_idx) = runtime_val_index_map_rc.borrow().get(tag) {
+                                    existing_idx
+                                } else {
+                                    let mut idx_ref = next_var_idx.borrow_mut();
+                                    let idx = *idx_ref;
+                                    *idx_ref += 1;
+                                    runtime_val_index_map_rc.borrow_mut().insert(tag.clone(), idx);
+                                    idx
+                                }
+                            } else {
+                                // No tag, create new index
+                                let mut idx_ref = next_var_idx.borrow_mut();
+                                let idx = *idx_ref;
+                                *idx_ref += 1;
+                                idx
+                            };
+                            
+                            // Handle offset: if value is provided, use it; otherwise use solved value
+                            if let Some(v) = value {
+                                // Value provided: put it in the offset
+                                let mut offsets = offsets_from_solve_rc.borrow_mut();
+                                if var_idx >= offsets.len() {
+                                    offsets.resize(var_idx + 1, 0.0);
+                                }
+                                offsets[var_idx] = v;
+                            } else {
+                                // No value provided: use solved value from solver_state
+                                if var_idx < solver_state.values.len() {
+                                    let solved_val = solver_state.values[var_idx];
+                                    let mut offsets = offsets_from_solve_rc.borrow_mut();
+                                    if var_idx >= offsets.len() {
+                                        offsets.resize(var_idx + 1, 0.0);
+                                    }
+                                    offsets[var_idx] = solved_val;
+                                }
+                            }
+                            
+                            ValueEntry::VariableValue(var_idx)
+                        } else {
+                            // Not runtime: if no value, use solved value; otherwise use provided value
+                            match value {
+                                Some(v) => ValueEntry::ActualValue(v),
+                                None => {
+                                    // Create new variable and use solved value if available
+                                    let mut idx_ref = next_var_idx.borrow_mut();
+                                    let var_idx = *idx_ref;
+                                    *idx_ref += 1;
+                                    if var_idx < solver_state.values.len() {
+                                        ValueEntry::ActualValue(solver_state.values[var_idx])
+                                    } else {
+                                        ValueEntry::VariableValue(var_idx)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // No runtime status: if no value, use solved value; otherwise use provided value
+                        match value {
+                            Some(v) => ValueEntry::ActualValue(v),
+                            None => {
+                                // Create new variable and use solved value if available
+                                let var_idx = *next_var_idx.borrow();
+                                *next_var_idx.borrow_mut() += 1;
+                                if var_idx < solver_state.values.len() {
+                                    ValueEntry::ActualValue(solver_state.values[var_idx])
+                                } else {
+                                    ValueEntry::VariableValue(var_idx)
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {
+                    // No solver state: if no value, return index; otherwise return actual value
+                    match value {
+                        Some(v) => ValueEntry::ActualValue(v),
+                        None => {
+                            let mut idx_ref = next_var_idx.borrow_mut();
+                            let idx = *idx_ref;
+                            *idx_ref += 1;
+                            ValueEntry::VariableValue(idx)
+                        }
+                    }
+                }
+            }
+        };
+
+        // Helper functions for 2-value and 3-value cases
+        let get_value_entry_2 = |value: Option<(f64, f64)>, runtime_status: Option<&RuntimeStatus>| -> (ValueEntry, ValueEntry) {
+            match value {
+                Some((v1, v2)) => (ValueEntry::ActualValue(v1), ValueEntry::ActualValue(v2)),
+                None => (
+                    get_value_entry(None, runtime_status),
+                    get_value_entry(None, runtime_status)
+                )
+            }
+        };
+
+        let get_value_entry_3 = |value: Option<(f64, f64, f64)>, runtime_status: Option<&RuntimeStatus>| -> (ValueEntry, ValueEntry, ValueEntry) {
+            match value {
+                Some((v1, v2, v3)) => (
+                    ValueEntry::ActualValue(v1),
+                    ValueEntry::ActualValue(v2),
+                    ValueEntry::ActualValue(v3)
+                ),
+                None => (
+                    get_value_entry(None, runtime_status),
+                    get_value_entry(None, runtime_status),
+                    get_value_entry(None, runtime_status)
+                )
+            }
+        };
 
         let end_index = index.min(self.operations.len());
         for (idx, op) in self.operations.iter().enumerate().take(end_index) {
@@ -81,118 +209,32 @@ impl Program {
             
             match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
-                    let value_entry = match value {
-                        Some(v) => ValueEntry::ActualValue(*v),
-                        None => {
-                            let idx = next_var_idx;
-                            next_var_idx += 1;
-                            ValueEntry::VariableValue(idx)
-                        }
-                    };
+                    let value_entry = get_value_entry(*value, None);
                     let op_idx = model.one_dof_rot(*x, *y, *z, value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::TwoDofRotOp(value) => {
-                    let value_entry = match value {
-                        Some((v1, v2)) => (ValueEntry::ActualValue(*v1), ValueEntry::ActualValue(*v2)),
-                        None => {
-                            let idx1 = next_var_idx;
-                            next_var_idx += 1;
-                            let idx2 = next_var_idx;
-                            next_var_idx += 1;
-                            (ValueEntry::VariableValue(idx1), ValueEntry::VariableValue(idx2))
-                        }
-                    };
+                    let value_entry = get_value_entry_2(*value, None);
                     let op_idx = model.two_dof_rot(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::ThreeDofRotOp(value) => {
-                    let value_entry = match value {
-                        Some((v1, v2, v3)) => (
-                            ValueEntry::ActualValue(*v1),
-                            ValueEntry::ActualValue(*v2),
-                            ValueEntry::ActualValue(*v3)
-                        ),
-                        None => {
-                            let idx1 = next_var_idx;
-                            next_var_idx += 1;
-                            let idx2 = next_var_idx;
-                            next_var_idx += 1;
-                            let idx3 = next_var_idx;
-                            next_var_idx += 1;
-                            (
-                                ValueEntry::VariableValue(idx1),
-                                ValueEntry::VariableValue(idx2),
-                                ValueEntry::VariableValue(idx3)
-                            )
-                        }
-                    };
+                    let value_entry = get_value_entry_3(*value, None);
                     let op_idx = model.three_dof_rot(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::OneDofTransOp(x, y, z, value, runtime_status) => {
-                    let value_entry = if runtime_status.0 && runtime_status.1.is_some() {
-                        // Runtime value with tag - need to map tag to variable index
-                        let tag = runtime_status.1.as_ref().unwrap();
-                        if let Some(&existing_idx) = runtime_val_index_map.get(tag) {
-                            // Reuse existing variable index for this tag
-                            ValueEntry::VariableValue(existing_idx)
-                        } else {
-                            // Create new variable index and map tag to it
-                            let var_idx = next_var_idx;
-                            next_var_idx += 1;
-                            runtime_val_index_map.insert(tag.clone(), var_idx);
-                            ValueEntry::VariableValue(var_idx)
-                        }
-                    } else {
-                        // Regular value (fixed or variable without tag)
-                        match value {
-                            Some(v) => ValueEntry::ActualValue(*v),
-                            None => {
-                                let idx = next_var_idx;
-                                next_var_idx += 1;
-                                ValueEntry::VariableValue(idx)
-                            }
-                        }
-                    };
+                    let value_entry = get_value_entry(*value, Some(runtime_status));
                     let op_idx = model.one_dof_trans(*x, *y, *z, value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::TwoDofTransOp(value) => {
-                    let value_entry = match value {
-                        Some((v1, v2)) => (ValueEntry::ActualValue(*v1), ValueEntry::ActualValue(*v2)),
-                        None => {
-                            let idx1 = next_var_idx;
-                            next_var_idx += 1;
-                            let idx2 = next_var_idx;
-                            next_var_idx += 1;
-                            (ValueEntry::VariableValue(idx1), ValueEntry::VariableValue(idx2))
-                        }
-                    };
+                    let value_entry = get_value_entry_2(*value, None);
                     let op_idx = model.two_dof_trans(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::ThreeDofTransOp(value) => {
-                    let value_entry = match value {
-                        Some((v1, v2, v3)) => (
-                            ValueEntry::ActualValue(*v1),
-                            ValueEntry::ActualValue(*v2),
-                            ValueEntry::ActualValue(*v3)
-                        ),
-                        None => {
-                            let idx1 = next_var_idx;
-                            next_var_idx += 1;
-                            let idx2 = next_var_idx;
-                            next_var_idx += 1;
-                            let idx3 = next_var_idx;
-                            next_var_idx += 1;
-                            (
-                                ValueEntry::VariableValue(idx1),
-                                ValueEntry::VariableValue(idx2),
-                                ValueEntry::VariableValue(idx3)
-                            )
-                        }
-                    };
+                    let value_entry = get_value_entry_3(*value, None);
                     let op_idx = model.three_dof_trans(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
@@ -246,13 +288,16 @@ impl Program {
         }
 
         // vars is the total count of variables (next_var_idx is the next available index)
-        let num_vars = next_var_idx;
+        let num_vars = *next_var_idx.borrow();
+        let runtime_val_index_map = runtime_val_index_map_rc.into_inner();
+        let offsets_from_solve = offsets_from_solve_rc.into_inner();
 
         Ok(ProgramOutput {
             model,
             stack,
             num_vars,
             runtime_val_index_map,
+            offsets_from_solve,
         })
     }
 
