@@ -7,7 +7,11 @@ use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
 use serde::{Serialize, Deserialize};
 
-pub type RuntimeStatus = (bool, Option<String>); // runtime free or not and tag
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub enum ValueEntry {
+    ActualValue(f64),
+    VariableValue(usize),
+}
 
 // around an axis
 #[derive(Serialize, Clone)]
@@ -117,12 +121,6 @@ pub enum StackItem {
     SolveOp(usize),
     OperationChain(usize),
     Node(usize),
-}
-
-#[derive(Clone, Serialize, Deserialize, Debug)]
-pub enum ValueEntry {
-    ActualValue(f64),
-    VariableValue(usize),
 }
 
 #[derive(Clone)]
