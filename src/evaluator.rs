@@ -1,5 +1,5 @@
 use crate::gradient_solver_2::{
-    Model, StackItem, SolverState, OperationId, NodeId,
+    Model, StackItem, SolverResult, OperationId, NodeId,
     SolvedModel,
     RuntimeStatus, ValueEntry,
 };
@@ -43,7 +43,7 @@ type RuntimeValValueMap = HashMap<String, f64>;
 
 impl Program {
     /// Evaluate the program by executing all operations and building up a model
-    pub fn evaluate(&self, index: usize, solver_state_o: Option<SolverState>) -> Result<ProgramOutput, String> {
+    pub fn evaluate(&self, index: usize, solver_result_o: Option<SolverResult>) -> Result<ProgramOutput, String> {
         let mut model = Model::new();
         let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
         let mut runtime_val_index_map = HashMap::new();
@@ -84,8 +84,8 @@ impl Program {
 
         // FIXME: Dogs breakfast here. pls fix.
         let get_value_entry = |value: Option<f64>, runtime_status: Option<&RuntimeStatus>| -> ValueEntry {
-            match solver_state_o {
-                Some(ref solver_state) => {
+            match solver_result_o {
+                Some(ref solver_result) => {
                     // Check if this is a runtime value
                     if let Some((is_runtime, tag_opt)) = runtime_status.map(|rs| (rs.0, &rs.1)) {
                         if is_runtime {
@@ -119,8 +119,8 @@ impl Program {
                                 offsets[var_idx] = v;
                             } else {
                                 // No value provided: use solved value from solver_state
-                                if var_idx < solver_state.values.len() {
-                                    let solved_val = solver_state.values[var_idx];
+                                if var_idx < solver_result.values.len() {
+                                    let solved_val = solver_result.values[var_idx];
                                     let mut offsets = offsets_from_solve_rc.borrow_mut();
                                     if var_idx >= offsets.len() {
                                         offsets.resize(var_idx + 1, 0.0);
@@ -139,8 +139,8 @@ impl Program {
                                     let mut idx_ref = next_var_idx.borrow_mut();
                                     let var_idx = *idx_ref;
                                     *idx_ref += 1;
-                                    if var_idx < solver_state.values.len() {
-                                        ValueEntry::ActualValue(solver_state.values[var_idx])
+                                    if var_idx < solver_result.values.len() {
+                                        ValueEntry::ActualValue(solver_result.values[var_idx])
                                     } else {
                                         ValueEntry::VariableValue(var_idx)
                                     }
@@ -155,8 +155,8 @@ impl Program {
                                 // Create new variable and use solved value if available
                                 let var_idx = *next_var_idx.borrow();
                                 *next_var_idx.borrow_mut() += 1;
-                                if var_idx < solver_state.values.len() {
-                                    ValueEntry::ActualValue(solver_state.values[var_idx])
+                                if var_idx < solver_result.values.len() {
+                                    ValueEntry::ActualValue(solver_result.values[var_idx])
                                 } else {
                                     ValueEntry::VariableValue(var_idx)
                                 }
@@ -315,31 +315,31 @@ impl Program {
     }
 
     /// Evaluate the full program
-    pub fn evaluate_full(&self, solver_state_o: Option<SolverState>) -> Result<ProgramOutput, String> {
+    pub fn evaluate_full(&self, solver_state_o: Option<SolverResult>) -> Result<ProgramOutput, String> {
         let output = self.evaluate(self.operations.len(), solver_state_o)?;
         Ok(output)
     }
 
     /// Solve the model by evaluating the program and running the solver
     /// FIXME: should make this consistent with the rest
-    pub fn solve(&self) -> Result<SolverState, String> {
+    pub fn solve(&self) -> Result<SolverResult, String> {
         let output = self.evaluate_full(None)?;
         let mut model = output.model;
         let initial_values = vec![0.0; output.num_vars];
         let solve_mask = vec![true; output.num_vars];
-        let solver_state = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
-        let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_state);
-        Ok(solver_state)    
+        let solver_result = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
+        let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_result);
+        Ok(solver_result)    
     }
 
-    pub fn runtime_solve(&self, solver_state: &SolverState) -> Result<Box<dyn Fn(RuntimeValValueMap) -> Result<SolverState, String>>, String> {
-        let output = self.evaluate_full(Some(solver_state.clone()))?;
+    pub fn runtime_solve(&self, solver_result: &SolverResult) -> Result<Box<dyn Fn(RuntimeValValueMap) -> Result<SolverResult, String>>, String> {
+        let output = self.evaluate_full(Some(solver_result.clone()))?;
         let model = output.model;
         let runtime_val_index_map = output.runtime_val_index_map;
         let offsets_from_solve = output.offsets_from_solve;
         let num_vars = output.num_vars;
         
-        Ok(Box::new(move |runtime_values: RuntimeValValueMap| -> Result<SolverState, String> {
+        Ok(Box::new(move |runtime_values: RuntimeValValueMap| -> Result<SolverResult, String> {
             let mut model = model.clone();
             let mut initial_values = offsets_from_solve.clone();
             

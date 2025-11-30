@@ -292,7 +292,42 @@ impl Model {
         Ok(op_id1)
     }
 
-    pub fn solve(&mut self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverState, String> {
+    // Solver functions
+
+    pub fn create_runtime_solver(
+        &mut self,
+        num_vars: usize
+    ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
+        let num_nodes_vars = self.nodes.len() * 6;
+    
+        // Values captured by the closure must be cloneable inside it
+        let initial_node_values = vec![0.0; num_nodes_vars];
+    
+        let mut node_solve_mask = vec![true; num_nodes_vars];
+        for i in 0..6 {
+            node_solve_mask[i] = false; // Fix origin node
+        }
+    
+        let config = SolverConfig::default();
+        let solver = build_gauss_newton_solver(&self.nodes, &self.operations, num_vars, config)?;
+    
+        Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
+            // Clone to avoid moving capture
+            let full_initial = [
+                initial_values.to_vec(),
+                initial_node_values.clone()
+            ].concat();
+    
+            let full_mask = [
+                solve_mask.to_vec(),
+                node_solve_mask.clone()
+            ].concat();
+    
+            solver(&full_initial, &full_mask)
+        })
+    }
+
+    pub fn solve(&mut self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
         // Input vector: [variable_values (vars), node_positions (nodes * 6)]
         // Node positions are stored as [tx, ty, tz, rx, ry, rz] for each node
         let num_nodes = self.nodes.len();
@@ -366,7 +401,7 @@ pub struct SolvedModel {
 }
 
 impl SolvedModel {
-    pub fn build_from_model(model: &Model, num_vars: usize, solver_state: &SolverState) -> Self {
+    pub fn build_from_model(model: &Model, num_vars: usize, solver_state: &SolverResult) -> Self {
         // Convert f64 values to Dual for evaluation
         let solved_values_dual: Vec<Dual> = solver_state.values.iter().map(|&v| Dual::constant(v)).collect();
         
@@ -709,7 +744,7 @@ impl Default for SolverConfig {
 }
 
 #[derive(Clone)]
-pub struct SolverState {
+pub struct SolverResult {
     pub values: Vec<f64>,
     pub converged_indices: Vec<usize>,
     pub final_loss: f64,
@@ -744,20 +779,43 @@ pub fn gauss_newton_solve(
     initial_values: &[f64],
     solve_mask: &[bool],
     config: &SolverConfig,
-) -> Result<SolverState, String> {
+) -> Result<SolverResult, String> {
+    let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
+    inner_gauss_newton_solve(residual_fn, initial_values, solve_mask, config)
+}
+
+pub fn build_gauss_newton_solver(
+    node_store: &NodeStore,
+    operation_store: &OperationStore,
+    num_vars: usize,
+    config: SolverConfig,
+) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
+    let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
+    Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
+        let result = gauss_newton_solve(node_store, operation_store, num_vars, initial_values, solve_mask, &config)?;
+        Ok(SolverResult { values: result.values, converged_indices: result.converged_indices, final_loss: result.final_loss })
+    })
+}
+
+
+fn inner_gauss_newton_solve(
+    residual_fn: impl Fn(&[Dual]) -> Vec<Dual> + 'static,
+    initial_values: &[f64],
+    solve_mask: &[bool],
+    config: &SolverConfig,
+) -> Result<SolverResult, String> {
     if initial_values.len() != solve_mask.len() {
         return Err("solve mask length does not match variable count".to_string());
     }
 
     if initial_values.is_empty() {
-        return Ok(SolverState {
+        return Ok(SolverResult {
             values: Vec::new(),
             converged_indices: Vec::new(),
             final_loss: 0.0,
         });
     }
 
-    let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
     let mut x = initial_values.to_vec();
     let mut lam = config.lam_init;
     let mut steps = 0usize;
@@ -876,7 +934,7 @@ pub fn gauss_newton_solve(
         loss_from_residual(&residual)
     };
 
-    Ok(SolverState {
+    Ok(SolverResult {
         values: x,
         converged_indices,
         final_loss,
