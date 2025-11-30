@@ -327,37 +327,9 @@ impl Model {
         })
     }
 
+    #[deprecated]
     pub fn solve(&mut self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
-        // Input vector: [variable_values (vars), node_positions (nodes * 6)]
-        // Node positions are stored as [tx, ty, tz, rx, ry, rz] for each node
-        let num_nodes = self.nodes.len();
-        let num_node_vars = num_nodes * 6;
-        let total_vars = initial_values.len() + num_node_vars;
-        
-        // Initialize: variables start at 0, node positions start at identity (all zeros in log space)
-        let num_vars = initial_values.len();
-        let initial_node_values = vec![0.0; num_node_vars];
-        let initial_values = [initial_values.to_vec(), initial_node_values].concat();
-        
-        // Build solve mask: all variables are solvable, but origin node (node 0) is fixed
-        let mut node_solve_mask = vec![true; num_node_vars];
-        let mut solve_mask = [solve_mask.to_vec(), node_solve_mask].concat();
-        // Fix origin node position (node 0) - it should remain at identity
-        let origin_offset = num_vars;
-        for i in 0..6 {
-            solve_mask[origin_offset + i] = false;
-        }
-        
-        let config = SolverConfig::default();
-        
-        gauss_newton_solve(
-            &self.nodes,
-            &self.operations,
-            num_vars,
-            &initial_values,
-            &solve_mask,
-            &config,
-        )
+        self.create_runtime_solver(initial_values.len())?(initial_values, solve_mask)
     }
 
     pub fn num_nodes(&self) -> usize {
@@ -781,7 +753,7 @@ pub fn gauss_newton_solve(
     config: &SolverConfig,
 ) -> Result<SolverResult, String> {
     let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
-    inner_gauss_newton_solve(residual_fn, initial_values, solve_mask, config)
+    inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, config)
 }
 
 pub fn build_gauss_newton_solver(
@@ -790,16 +762,20 @@ pub fn build_gauss_newton_solver(
     num_vars: usize,
     config: SolverConfig,
 ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
+    // we precompute the residual function to avoid recomputing it for each solve
     let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
+    let config_clone = config.clone();
+
+    // this function should run at 60 fps bascially.
+    // might have some issues due to the fact that many variables will be masked out at runtime.
     Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
-        let result = gauss_newton_solve(node_store, operation_store, num_vars, initial_values, solve_mask, &config)?;
-        Ok(SolverResult { values: result.values, converged_indices: result.converged_indices, final_loss: result.final_loss })
+        inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, &config_clone)
     })
 }
 
 
 fn inner_gauss_newton_solve(
-    residual_fn: impl Fn(&[Dual]) -> Vec<Dual> + 'static,
+    residual_fn: &impl Fn(&[Dual]) -> Vec<Dual>,
     initial_values: &[f64],
     solve_mask: &[bool],
     config: &SolverConfig,
