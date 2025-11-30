@@ -1,22 +1,14 @@
 use pointer_mk14::dual::Dual;
 use pointer_mk14::loads;
 use pointer_mk14::loads::LoadSystemBuilder;
-use pointer_mk14::model::ConstraintType;
-use pointer_mk14::model::Model;
 use pointer_mk14::rigid_transform::RigidTransform;
 use pointer_mk14::translation::Translation;
 mod constraint;
 
 mod dual;
-mod gradient_solver;
-mod loop_builder;
 mod macros;
-mod model;
-mod model_to_loads;
 mod quaternion;
 mod rigid_transform;
-mod script;
-mod server;
 mod translation;
 
 // use crate::dual::Dual;
@@ -33,10 +25,10 @@ mod translation;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     
-    // Start the server
-    crate::server::start_server(2014)
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    // // Start the server
+    // crate::server::start_server(2014)
+    //     .await
+    //     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
     // let mut builder = LoadSystemBuilder::new();
     // let all_dofs = [true, true, true, true, true, true];
