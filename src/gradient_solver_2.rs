@@ -15,20 +15,17 @@ pub struct OneDofRotOp {
     x: f64,
     y: f64,
     z: f64,
-    value_index: Option<usize>,
-    const_mag: Option<f64>,
+    value: ValueEntry,
 }
 
 #[derive(Serialize, Clone)]
 pub struct TwoDofRotOp {
-    value_index: Option<(usize, usize)>,
-    const_mag: Option<(f64, f64)>,
+    value: (ValueEntry, ValueEntry),
 }
 
 #[derive(Serialize, Clone)]
 pub struct ThreeDofRotOp {
-    value_index: Option<(usize, usize, usize)>,
-    const_mag: Option<(f64, f64, f64)>,
+    value: (ValueEntry, ValueEntry, ValueEntry),
 }
 
 // along an axis
@@ -37,22 +34,19 @@ pub struct OneDofTransOp {
     x: f64,
     y: f64,
     z: f64,
-    value_index: Option<usize>,
-    const_mag: Option<f64>,
+    value: ValueEntry,
 }
 
 // along a given rotated plane (xyz defines the rotation)
 #[derive(Serialize, Clone)]
 pub struct TwoDofTransOp {
-    value_index: Option<(usize, usize)>,
-    const_mag: Option<(f64, f64)>,
+    value: (ValueEntry, ValueEntry),
 }
 
 // removing the rotation for this one
 #[derive(Serialize, Clone)]
 pub struct ThreeDofTransOp {
-    value_index: Option<(usize, usize, usize)>,
-    const_mag: Option<(f64, f64, f64)>,
+    value: (ValueEntry, ValueEntry, ValueEntry),
 }
 
 #[derive(Serialize, Clone)]
@@ -125,11 +119,15 @@ pub enum StackItem {
     Node(usize),
 }
 
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub enum ValueEntry {
+    ActualValue(f64),
+    VariableValue(usize),
+}
+
 pub struct Model {
-    vars: usize,
     operations: OperationStore,
     nodes: NodeStore,
-    runtime_val_index_map: HashMap<String, usize>,
 }
 
 impl Model {
@@ -140,16 +138,9 @@ impl Model {
         };
         let nodes = vec![origin_node.clone()];
         Self {
-            vars: 0,
             operations: vec![],
             nodes,
-            runtime_val_index_map: HashMap::new(),
         }
-    }
-
-    fn next_var_id(&mut self) -> usize {
-        self.vars += 1;
-        self.vars
     }
 
     pub fn get_node_ids(&self) -> Vec<NodeId> {
@@ -187,109 +178,67 @@ impl Model {
     }
 
     // Operation builders
-    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: Option<f64>) -> usize {
-        let (value_index, const_mag) = if let Some(val) = value {
-            (None, Some(val))
-        } else {
-            let idx = self.next_var_id() - 1;
-            (Some(idx), None)
-        };
+    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
-            current_op: SolveOp::OneDofRotOp(OneDofRotOp { x, y, z, value_index, const_mag }),
+            current_op: SolveOp::OneDofRotOp(OneDofRotOp { x, y, z, value }),
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn two_dof_rot(&mut self, value: Option<(f64, f64)>) -> usize {
-        let (value_index, const_mag) = if let Some(val) = value {
-            (None, Some(val))
-        } else {
-            let idx1 = self.next_var_id() - 1;
-            let idx2 = self.next_var_id() - 1;
-            (Some((idx1, idx2)), None)
-        };
+    pub fn two_dof_rot(&mut self, value: (ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
-            current_op: SolveOp::TwoDofRotOp(TwoDofRotOp { value_index, const_mag }),
+            current_op: SolveOp::TwoDofRotOp(TwoDofRotOp { value }),
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn three_dof_rot(&mut self, value: Option<(f64, f64, f64)>) -> usize {
-        let (value_index, const_mag) = if let Some(val) = value {
-            (None, Some(val))
-        } else {
-            let idx1 = self.next_var_id() - 1;
-            let idx2 = self.next_var_id() - 1;
-            let idx3 = self.next_var_id() - 1;
-            (Some((idx1, idx2, idx3)), None)
-        };
+    pub fn three_dof_rot(&mut self, value: (ValueEntry, ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
-            current_op: SolveOp::ThreeDofRotOp(ThreeDofRotOp { value_index, const_mag }),
+            current_op: SolveOp::ThreeDofRotOp(ThreeDofRotOp { value }),
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: Option<f64>) -> usize {
-        let (value_index, const_mag) = if let Some(val) = value {
-            (None, Some(val))
-        } else {
-            let idx = self.next_var_id() - 1;
-            (Some(idx), None)
-        };
+    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
-            current_op: SolveOp::OneDofTransOp(OneDofTransOp { x, y, z, value_index, const_mag }),
+            current_op: SolveOp::OneDofTransOp(OneDofTransOp { x, y, z, value }),
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn two_dof_trans(&mut self, value: Option<(f64, f64)>) -> usize {
-        let (value_index, const_mag) = if let Some(val) = value {
-            (None, Some(val))
-        } else {
-            let idx1 = self.next_var_id() - 1;
-            let idx2 = self.next_var_id() - 1;
-            (Some((idx1, idx2)), None)
-        };
+    pub fn two_dof_trans(&mut self, value: (ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
-            current_op: SolveOp::TwoDofTransOp(TwoDofTransOp { value_index, const_mag }),
+            current_op: SolveOp::TwoDofTransOp(TwoDofTransOp { value }),
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn three_dof_trans(&mut self, value: Option<(f64, f64, f64)>) -> usize {
-        let (value_index, const_mag) = if let Some(val) = value {
-            (None, Some(val))
-        } else {
-            let idx1 = self.next_var_id() - 1;
-            let idx2 = self.next_var_id() - 1;
-            let idx3 = self.next_var_id() - 1;
-            (Some((idx1, idx2, idx3)), None)
-        };
+    pub fn three_dof_trans(&mut self, value: (ValueEntry, ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
-            current_op: SolveOp::ThreeDofTransOp(ThreeDofTransOp { value_index, const_mag }),
+            current_op: SolveOp::ThreeDofTransOp(ThreeDofTransOp { value }),
         };
         self.operations.push(op);
         self.operations.len() - 1
@@ -342,20 +291,22 @@ impl Model {
         Ok(op_id1)
     }
 
-    pub fn solve(&mut self) -> Result<SolverState, String> {
+    pub fn solve(&mut self, initial_values: &[f64]) -> Result<SolverState, String> {
         // Input vector: [variable_values (vars), node_positions (nodes * 6)]
         // Node positions are stored as [tx, ty, tz, rx, ry, rz] for each node
         let num_nodes = self.nodes.len();
         let num_node_vars = num_nodes * 6;
-        let total_vars = self.vars + num_node_vars;
+        let total_vars = initial_values.len() + num_node_vars;
         
         // Initialize: variables start at 0, node positions start at identity (all zeros in log space)
-        let initial_values = vec![0.0; total_vars];
+        let num_vars = initial_values.len();
+        let initial_node_values = vec![0.0; num_node_vars];
+        let initial_values = [initial_values.to_vec(), initial_node_values].concat();
         
         // Build solve mask: all variables are solvable, but origin node (node 0) is fixed
         let mut solve_mask = vec![true; total_vars];
         // Fix origin node position (node 0) - it should remain at identity
-        let origin_offset = self.vars;
+        let origin_offset = num_vars;
         for i in 0..6 {
             solve_mask[origin_offset + i] = false;
         }
@@ -365,7 +316,7 @@ impl Model {
         gauss_newton_solve(
             &self.nodes,
             &self.operations,
-            self.vars,
+            num_vars,
             &initial_values,
             &solve_mask,
             &config,
@@ -374,10 +325,6 @@ impl Model {
 
     pub fn num_nodes(&self) -> usize {
         self.nodes.len()
-    }
-
-    pub fn vars(&self) -> usize {
-        self.vars
     }
 
     pub fn num_operations(&self) -> usize {
@@ -417,12 +364,12 @@ pub struct SolvedModel {
 }
 
 impl SolvedModel {
-    pub fn build_from_model(model: &Model, solver_state: &SolverState) -> Self {
+    pub fn build_from_model(model: &Model, num_vars: usize, solver_state: &SolverState) -> Self {
         // Convert f64 values to Dual for evaluation
         let solved_values_dual: Vec<Dual> = solver_state.values.iter().map(|&v| Dual::constant(v)).collect();
         
         let solved_nodes = model.nodes.iter().map(|node| {
-            let position = get_node_position(node.id, model.vars(), &solved_values_dual);
+            let position = get_node_position(node.id, num_vars, &solved_values_dual);
             SolvedNode {
                 id: node.id,
                 position,
@@ -498,7 +445,7 @@ impl SolvedModel {
                 match resolve_operation_to_root(op_id, &model.operations, &model.nodes) {
                     Ok((root_node, chain)) => {
                         // Start at root node position
-                        let mut current_pos = get_node_position(root_node, model.vars(), &solved_values_dual);
+                        let mut current_pos = get_node_position(root_node, num_vars, &solved_values_dual);
                         let mut operations = Vec::new();
                         
                         // Walk forward through chain to compute positions
@@ -537,20 +484,19 @@ impl SolvedModel {
 
 // ================================
 
-fn get_value(idx: Option<usize>, const_val: Option<f64>, x: &[Dual]) -> Dual {
-    idx.map(|i| x[i]).or_else(|| const_val.map(Dual::constant)).unwrap_or(Dual::constant(0.0))
+fn get_value(value: &ValueEntry, x: &[Dual]) -> Dual {
+    match value {
+        ValueEntry::ActualValue(v) => Dual::constant(*v),
+        ValueEntry::VariableValue(idx) => x[*idx],
+    }
 }
 
-fn get_values_2(idx: Option<(usize, usize)>, const_val: Option<(f64, f64)>, x: &[Dual]) -> (Dual, Dual) {
-    idx.map(|(i, j)| (x[i], x[j]))
-        .or_else(|| const_val.map(|(a, b)| (Dual::constant(a), Dual::constant(b))))
-        .unwrap_or((Dual::constant(0.0), Dual::constant(0.0)))
+fn get_values_2(value: &(ValueEntry, ValueEntry), x: &[Dual]) -> (Dual, Dual) {
+    (get_value(&value.0, x), get_value(&value.1, x))
 }
 
-fn get_values_3(idx: Option<(usize, usize, usize)>, const_val: Option<(f64, f64, f64)>, x: &[Dual]) -> (Dual, Dual, Dual) {
-    idx.map(|(i, j, k)| (x[i], x[j], x[k]))
-        .or_else(|| const_val.map(|(a, b, c)| (Dual::constant(a), Dual::constant(b), Dual::constant(c))))
-        .unwrap_or((Dual::constant(0.0), Dual::constant(0.0), Dual::constant(0.0)))
+fn get_values_3(value: &(ValueEntry, ValueEntry, ValueEntry), x: &[Dual]) -> (Dual, Dual, Dual) {
+    (get_value(&value.0, x), get_value(&value.1, x), get_value(&value.2, x))
 }
 
 fn normalize(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
@@ -561,33 +507,33 @@ fn normalize(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
 fn eval_op(op: &SolveOp, x: &[Dual]) -> RigidTransform {
     match op {
         SolveOp::OneDofRotOp(r) => {
-            let mag = get_value(r.value_index, r.const_mag, x);
+            let mag = get_value(&r.value, x);
             let (nx, ny, nz) = normalize(r.x, r.y, r.z);
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(nx) * mag, Dual::constant(ny) * mag, Dual::constant(nz) * mag
             ]))
         }
         SolveOp::TwoDofRotOp(r) => {
-            let (v1, v2) = get_values_2(r.value_index, r.const_mag, x);
+            let (v1, v2) = get_values_2(&r.value, x);
             RigidTransform::from_rotation(Quaternion::exp(&[v1, v2, Dual::constant(0.0)]))
         }
         SolveOp::ThreeDofRotOp(r) => {
-            let (v1, v2, v3) = get_values_3(r.value_index, r.const_mag, x);
+            let (v1, v2, v3) = get_values_3(&r.value, x);
             RigidTransform::from_rotation(Quaternion::exp(&[v1, v2, v3]))
         }
         SolveOp::OneDofTransOp(t) => {
-            let mag = get_value(t.value_index, t.const_mag, x);
+            let mag = get_value(&t.value, x);
             let (nx, ny, nz) = normalize(t.x, t.y, t.z);
             RigidTransform::from_translation(DualTranslation::new(
                 Dual::constant(nx) * mag, Dual::constant(ny) * mag, Dual::constant(nz) * mag
             ))
         }
         SolveOp::TwoDofTransOp(t) => {
-            let (v1, v2) = get_values_2(t.value_index, t.const_mag, x);
+            let (v1, v2) = get_values_2(&t.value, x);
             RigidTransform::from_translation(DualTranslation::new(v1, v2, Dual::constant(0.0)))
         }
         SolveOp::ThreeDofTransOp(t) => {
-            let (v1, v2, v3) = get_values_3(t.value_index, t.const_mag, x);
+            let (v1, v2, v3) = get_values_3(&t.value, x);
             RigidTransform::from_translation(DualTranslation::new(v1, v2, v3))
         }
     }

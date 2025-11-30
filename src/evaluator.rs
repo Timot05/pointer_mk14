@@ -1,9 +1,10 @@
 use crate::gradient_solver_2::{
     Model, StackItem, SolverState, OperationId, NodeId,
     SolvedModel,
-    RuntimeStatus,
+    RuntimeStatus, ValueEntry,
 };
 use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CollapseTarget {
@@ -29,11 +30,19 @@ pub struct Program {
     pub operations: Vec<Operation>,
 }
 
+pub struct ProgramOutput {
+    pub model: Model,
+    pub stack: Vec<StackItem>,
+    pub num_vars: usize,
+    pub runtime_val_index_map: HashMap<String, usize>,
+}
+
 impl Program {
     /// Evaluate the program by executing all operations and building up a model
-    pub fn evaluate(&self, index: usize, solver_state_o: Option<SolverState>) -> Result<(Model, Vec<StackItem>), String> {
+    pub fn evaluate(&self, index: usize, solver_state_o: Option<SolverState>) -> Result<ProgramOutput, String> {
         let mut model = Model::new();
         let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
+        let mut runtime_val_index_map = HashMap::new();
 
         // Helper functions to extract IDs from optional params or stack
         let get_op_id = |stack: &mut Vec<StackItem>, opt: &Option<OperationId>, idx: usize| -> Result<OperationId, String> {
@@ -64,6 +73,7 @@ impl Program {
             }
         };
 
+        let mut next_var_idx = 0;
 
         let end_index = index.min(self.operations.len());
         for (idx, op) in self.operations.iter().enumerate().take(end_index) {
@@ -71,27 +81,119 @@ impl Program {
             
             match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
-                    let op_idx = model.one_dof_rot(*x, *y, *z, *value);
+                    let value_entry = match value {
+                        Some(v) => ValueEntry::ActualValue(*v),
+                        None => {
+                            let idx = next_var_idx;
+                            next_var_idx += 1;
+                            ValueEntry::VariableValue(idx)
+                        }
+                    };
+                    let op_idx = model.one_dof_rot(*x, *y, *z, value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::TwoDofRotOp(value) => {
-                    let op_idx = model.two_dof_rot(*value);
+                    let value_entry = match value {
+                        Some((v1, v2)) => (ValueEntry::ActualValue(*v1), ValueEntry::ActualValue(*v2)),
+                        None => {
+                            let idx1 = next_var_idx;
+                            next_var_idx += 1;
+                            let idx2 = next_var_idx;
+                            next_var_idx += 1;
+                            (ValueEntry::VariableValue(idx1), ValueEntry::VariableValue(idx2))
+                        }
+                    };
+                    let op_idx = model.two_dof_rot(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::ThreeDofRotOp(value) => {
-                    let op_idx = model.three_dof_rot(*value);
+                    let value_entry = match value {
+                        Some((v1, v2, v3)) => (
+                            ValueEntry::ActualValue(*v1),
+                            ValueEntry::ActualValue(*v2),
+                            ValueEntry::ActualValue(*v3)
+                        ),
+                        None => {
+                            let idx1 = next_var_idx;
+                            next_var_idx += 1;
+                            let idx2 = next_var_idx;
+                            next_var_idx += 1;
+                            let idx3 = next_var_idx;
+                            next_var_idx += 1;
+                            (
+                                ValueEntry::VariableValue(idx1),
+                                ValueEntry::VariableValue(idx2),
+                                ValueEntry::VariableValue(idx3)
+                            )
+                        }
+                    };
+                    let op_idx = model.three_dof_rot(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
-                Operation::OneDofTransOp(x, y, z, value, _) => {
-                    let op_idx = model.one_dof_trans(*x, *y, *z, *value);
+                Operation::OneDofTransOp(x, y, z, value, runtime_status) => {
+                    let value_entry = if runtime_status.0 && runtime_status.1.is_some() {
+                        // Runtime value with tag - need to map tag to variable index
+                        let tag = runtime_status.1.as_ref().unwrap();
+                        if let Some(&existing_idx) = runtime_val_index_map.get(tag) {
+                            // Reuse existing variable index for this tag
+                            ValueEntry::VariableValue(existing_idx)
+                        } else {
+                            // Create new variable index and map tag to it
+                            let var_idx = next_var_idx;
+                            next_var_idx += 1;
+                            runtime_val_index_map.insert(tag.clone(), var_idx);
+                            ValueEntry::VariableValue(var_idx)
+                        }
+                    } else {
+                        // Regular value (fixed or variable without tag)
+                        match value {
+                            Some(v) => ValueEntry::ActualValue(*v),
+                            None => {
+                                let idx = next_var_idx;
+                                next_var_idx += 1;
+                                ValueEntry::VariableValue(idx)
+                            }
+                        }
+                    };
+                    let op_idx = model.one_dof_trans(*x, *y, *z, value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::TwoDofTransOp(value) => {
-                    let op_idx = model.two_dof_trans(*value);
+                    let value_entry = match value {
+                        Some((v1, v2)) => (ValueEntry::ActualValue(*v1), ValueEntry::ActualValue(*v2)),
+                        None => {
+                            let idx1 = next_var_idx;
+                            next_var_idx += 1;
+                            let idx2 = next_var_idx;
+                            next_var_idx += 1;
+                            (ValueEntry::VariableValue(idx1), ValueEntry::VariableValue(idx2))
+                        }
+                    };
+                    let op_idx = model.two_dof_trans(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::ThreeDofTransOp(value) => {
-                    let op_idx = model.three_dof_trans(*value);
+                    let value_entry = match value {
+                        Some((v1, v2, v3)) => (
+                            ValueEntry::ActualValue(*v1),
+                            ValueEntry::ActualValue(*v2),
+                            ValueEntry::ActualValue(*v3)
+                        ),
+                        None => {
+                            let idx1 = next_var_idx;
+                            next_var_idx += 1;
+                            let idx2 = next_var_idx;
+                            next_var_idx += 1;
+                            let idx3 = next_var_idx;
+                            next_var_idx += 1;
+                            (
+                                ValueEntry::VariableValue(idx1),
+                                ValueEntry::VariableValue(idx2),
+                                ValueEntry::VariableValue(idx3)
+                            )
+                        }
+                    };
+                    let op_idx = model.three_dof_trans(value_entry);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::Tie(op_id_opt, node_id_opt) => {
@@ -143,27 +245,42 @@ impl Program {
             }
         }
 
-        Ok((model, stack))
+        // vars is the total count of variables (next_var_idx is the next available index)
+        let num_vars = next_var_idx;
+
+        Ok(ProgramOutput {
+            model,
+            stack,
+            num_vars,
+            runtime_val_index_map,
+        })
     }
 
     /// Solve partial model
     pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
-        let (mut model, stack) = self.evaluate(index, None)?;
-        let solver_state = model.solve()?;
-        let solved_model = SolvedModel::build_from_model(&model, &solver_state);
-        Ok((solved_model, stack))
+        let output = self.evaluate(index, None)?;
+        let mut model = output.model;
+        let initial_values = vec![0.0; output.num_vars];
+        let solver_state = model.solve(&initial_values)?; // migh want to add the initial node positions as well.
+        let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_state);
+        Ok((solved_model, output.stack))    
     }
 
     /// Evaluate the full program
-    pub fn evaluate_full(&self) -> Result<Model, String> {
-        let (model, _) = self.evaluate(self.operations.len(), None)?;
-        Ok(model)
+    pub fn evaluate_full(&self) -> Result<ProgramOutput, String> {
+        let output = self.evaluate(self.operations.len(), None)?;
+        Ok(output)
     }
 
     /// Solve the model by evaluating the program and running the solver
+    /// FIXME: should make this consistent with the rest
     pub fn solve(&self) -> Result<SolverState, String> {
-        let mut model = self.evaluate_full()?;
-        model.solve()
+        let output = self.evaluate_full()?;
+        let mut model = output.model;
+        let initial_values = vec![0.0; output.num_vars];
+        let solver_state = model.solve(&initial_values)?; // migh want to add the initial node positions as well.
+        let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_state);
+        Ok(solver_state)    
     }
 
     /// Save the program to a JSON file

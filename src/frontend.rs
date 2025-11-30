@@ -5,14 +5,13 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget};
 use pointer_mk14::gradient_solver_2::{
-    OperationId, NodeId, SolvedModel, SolverState,
+    OperationId, NodeId, SolvedModel,
 };
 
 #[derive(Resource)]
 struct SceneState {
     program: Program,
     solved_model: Option<SolvedModel>,
-    solver_state: Option<SolverState>, // Store solver state to rebuild partial models
     selected_operation: Option<usize>,
     needs_solve: bool,
     error_message: Option<String>,
@@ -50,7 +49,6 @@ fn main() {
         .insert_resource(SceneState {
             program,
             solved_model: None,
-            solver_state: None,
             selected_operation: None,
             needs_solve: true,
             error_message: None,
@@ -121,26 +119,12 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
         state.needs_solve = false;
         state.error_message = None;
         
-        // Evaluate and solve the program
-        let solver_result = state.program.solve();
-        
-        // Build solved model from solver result
-        match solver_result {
-            Ok(solver_state) => {
-                // Evaluate the program to get the model
-                let (model, _) = match state.program.evaluate(state.program.operations.len(), None) {
-                    Ok(result) => result,
-                    Err(e) => {
-                        state.error_message = Some(format!("Evaluation error: {}", e));
-                        state.solved_model = None;
-                        return;
-                    }
-                };
-                // Store solver state for partial model rebuilding
-                state.solver_state = Some(solver_state.clone());
-                // Build solved model
-                state.solved_model = Some(SolvedModel::build_from_model(&model, &solver_state));
-                println!("  Solver converged! Final loss: {}", solver_state.final_loss);
+        // Use solve_partial to evaluate and solve the full program
+        let full_index = state.program.operations.len();
+        match state.program.solve_partial(full_index) {
+            Ok((solved_model, _)) => {
+                state.solved_model = Some(solved_model);
+                println!("  Solver converged!");
             }
             Err(e) => {
                 state.error_message = Some(format!("Solver error: {}", e));
@@ -375,7 +359,8 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             
             ui.collapsing("Stack Preview", |ui| {
                 match stack_result {
-                    Ok((_, stack)) => {
+                    Ok(output) => {
+                        let stack = &output.stack;
                         if stack.is_empty() {
                             ui.label("Stack is empty");
                         } else {
@@ -523,13 +508,14 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 if selected_idx < state.program.operations.len() {
                     // Get available IDs by partially evaluating the program
                     let eval_index = selected_idx;// + 1;
-                    let (partial_model, _) = match state.program.evaluate(eval_index, None) {
-                        Ok(m) => m,
+                    let output = match state.program.evaluate(eval_index, None) {
+                        Ok(o) => o,
                         Err(_) => {
                             // If evaluation fails, skip property editing
                             return;
                         }
                     };
+                    let partial_model = &output.model;
                     let available_ops = partial_model.get_operation_ids();
                     let available_nodes = partial_model.get_node_ids();
                     
