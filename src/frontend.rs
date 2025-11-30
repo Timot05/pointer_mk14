@@ -307,9 +307,16 @@ fn format_operation_title(op: &Operation) -> String {
     }
 }
 
-fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
+fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<Time>) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
+    };
+    
+    // Calculate FPS
+    let fps = if time.delta_secs() > 0.0 {
+        1.0 / time.delta_secs()
+    } else {
+        0.0
     };
     
     // Left panel: Operations list
@@ -318,6 +325,13 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>) {
         .default_width(250.0)
         .show(ctx, |ui| {
             ui.heading("Operations");
+            
+            // FPS display
+            ui.horizontal(|ui| {
+                ui.label("FPS:");
+                ui.label(format!("{:.1}", fps));
+            });
+            ui.separator();
             
             // Save/Load section
             ui.horizontal(|ui| {
