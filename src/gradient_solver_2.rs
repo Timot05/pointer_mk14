@@ -125,6 +125,7 @@ pub enum ValueEntry {
     VariableValue(usize),
 }
 
+#[derive(Clone)]
 pub struct Model {
     operations: OperationStore,
     nodes: NodeStore,
@@ -291,7 +292,7 @@ impl Model {
         Ok(op_id1)
     }
 
-    pub fn solve(&mut self, initial_values: &[f64]) -> Result<SolverState, String> {
+    pub fn solve(&mut self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverState, String> {
         // Input vector: [variable_values (vars), node_positions (nodes * 6)]
         // Node positions are stored as [tx, ty, tz, rx, ry, rz] for each node
         let num_nodes = self.nodes.len();
@@ -304,7 +305,8 @@ impl Model {
         let initial_values = [initial_values.to_vec(), initial_node_values].concat();
         
         // Build solve mask: all variables are solvable, but origin node (node 0) is fixed
-        let mut solve_mask = vec![true; total_vars];
+        let mut node_solve_mask = vec![true; num_node_vars];
+        let mut solve_mask = [solve_mask.to_vec(), node_solve_mask].concat();
         // Fix origin node position (node 0) - it should remain at identity
         let origin_offset = num_vars;
         for i in 0..6 {

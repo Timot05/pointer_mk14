@@ -39,6 +39,8 @@ pub struct ProgramOutput {
     pub offsets_from_solve: Vec<f64>, // offset to apply from the solved values
 }
 
+type RuntimeValValueMap = HashMap<String, f64>;
+
 impl Program {
     /// Evaluate the program by executing all operations and building up a model
     pub fn evaluate(&self, index: usize, solver_state_o: Option<SolverState>) -> Result<ProgramOutput, String> {
@@ -306,26 +308,53 @@ impl Program {
         let output = self.evaluate(index, None)?;
         let mut model = output.model;
         let initial_values = vec![0.0; output.num_vars];
-        let solver_state = model.solve(&initial_values)?; // migh want to add the initial node positions as well.
+        let solve_mask = vec![true; output.num_vars];
+        let solver_state = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
         let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_state);
         Ok((solved_model, output.stack))    
     }
 
     /// Evaluate the full program
-    pub fn evaluate_full(&self) -> Result<ProgramOutput, String> {
-        let output = self.evaluate(self.operations.len(), None)?;
+    pub fn evaluate_full(&self, solver_state_o: Option<SolverState>) -> Result<ProgramOutput, String> {
+        let output = self.evaluate(self.operations.len(), solver_state_o)?;
         Ok(output)
     }
 
     /// Solve the model by evaluating the program and running the solver
     /// FIXME: should make this consistent with the rest
     pub fn solve(&self) -> Result<SolverState, String> {
-        let output = self.evaluate_full()?;
+        let output = self.evaluate_full(None)?;
         let mut model = output.model;
         let initial_values = vec![0.0; output.num_vars];
-        let solver_state = model.solve(&initial_values)?; // migh want to add the initial node positions as well.
+        let solve_mask = vec![true; output.num_vars];
+        let solver_state = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
         let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_state);
         Ok(solver_state)    
+    }
+
+    pub fn runtime_solve(&self, solver_state: &SolverState) -> Result<Box<dyn Fn(RuntimeValValueMap) -> Result<SolverState, String>>, String> {
+        let output = self.evaluate_full(Some(solver_state.clone()))?;
+        let model = output.model;
+        let runtime_val_index_map = output.runtime_val_index_map;
+        let offsets_from_solve = output.offsets_from_solve;
+        let num_vars = output.num_vars;
+        
+        Ok(Box::new(move |runtime_values: RuntimeValValueMap| -> Result<SolverState, String> {
+            let mut model = model.clone();
+            let mut initial_values = offsets_from_solve.clone();
+            
+            // Apply runtime values to the initial values
+            for (tag, value) in runtime_values {
+                if let Some(&var_idx) = runtime_val_index_map.get(&tag) {
+                    if var_idx < initial_values.len() {
+                        initial_values[var_idx] = value;
+                    }
+                }
+            }
+            
+            let solve_mask = vec![true; num_vars];
+            model.solve(&initial_values, &solve_mask)
+        }))
     }
 
     /// Save the program to a JSON file
@@ -343,6 +372,49 @@ impl Program {
             .map_err(|e| format!("Failed to read file: {}", e))?;
         serde_json::from_str(&json)
             .map_err(|e| format!("Failed to deserialize program: {}", e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_runtime_solve() {
+        // Create a simple program with runtime values
+        let program = Program {
+            operations: vec![
+                Operation::OneDofTransOp(1.0, 0.0, 0.0, None, (true, Some("trans1".to_string()))),
+                Operation::Tie(None, Some(NodeId::from(0))),
+                Operation::OneDofTransOp(0.0, 1.0, 0.0, None, (true, Some("trans2".to_string()))),
+                Operation::Tie(None, Some(NodeId::from(0))),
+                Operation::Collapse(None, None),
+            ],
+        };
+
+        // First solve: initial solve without runtime values
+        let solver_state1 = program.solve().unwrap();
+        println!("First solve - Final loss: {}", solver_state1.final_loss);
+        if solver_state1.values.len() > 0 {
+            println!("First solve - Values: {:?}", &solver_state1.values[..solver_state1.values.len().min(5)]);
+        }
+
+        // Second solve: create runtime solver function
+        let runtime_solver = program.runtime_solve(&solver_state1).unwrap();
+        
+        // Test with different runtime values
+        let mut runtime_values = RuntimeValValueMap::new();
+        runtime_values.insert("trans1".to_string(), 0.5);
+        runtime_values.insert("trans2".to_string(), 0.3);
+        
+        let solver_state2 = runtime_solver(runtime_values).unwrap();
+        println!("Runtime solve - Final loss: {}", solver_state2.final_loss);
+        if solver_state2.values.len() > 0 {
+            println!("Runtime solve - Values: {:?}", &solver_state2.values[..solver_state2.values.len().min(5)]);
+        }
+
+        // Verify that the runtime solve converged
+        assert!(solver_state2.final_loss < 1e-5, "Runtime solve should converge");
     }
 }
 
