@@ -7,6 +7,8 @@ use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
 use serde::{Serialize, Deserialize};
 
+pub type RuntimeStatus = (bool, Option<String>); // runtime free or not and tag
+
 // around an axis
 #[derive(Serialize, Clone)]
 pub struct OneDofRotOp {
@@ -127,6 +129,7 @@ pub struct Model {
     vars: usize,
     operations: OperationStore,
     nodes: NodeStore,
+    runtime_val_index_map: HashMap<String, usize>,
 }
 
 impl Model {
@@ -140,6 +143,7 @@ impl Model {
             vars: 0,
             operations: vec![],
             nodes,
+            runtime_val_index_map: HashMap::new(),
         }
     }
 

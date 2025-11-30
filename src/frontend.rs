@@ -128,7 +128,7 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
         match solver_result {
             Ok(solver_state) => {
                 // Evaluate the program to get the model
-                let (model, _) = match state.program.evaluate(state.program.operations.len()) {
+                let (model, _) = match state.program.evaluate(state.program.operations.len(), None) {
                     Ok(result) => result,
                     Err(e) => {
                         state.error_message = Some(format!("Evaluation error: {}", e));
@@ -370,7 +370,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 let selected_idx = state.selected_operation;
                 let num_ops = state.program.operations.len();
                 let eval_idx = selected_idx.map(|idx| idx + 1).unwrap_or(num_ops);
-                (state.program.evaluate(eval_idx), eval_idx)
+                (state.program.evaluate(eval_idx, None), eval_idx)
             };
             
             ui.collapsing("Stack Preview", |ui| {
@@ -523,7 +523,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 if selected_idx < state.program.operations.len() {
                     // Get available IDs by partially evaluating the program
                     let eval_index = selected_idx;// + 1;
-                    let (partial_model, _) = match state.program.evaluate(eval_index) {
+                    let (partial_model, _) = match state.program.evaluate(eval_index, None) {
                         Ok(m) => m,
                         Err(_) => {
                             // If evaluation fails, skip property editing

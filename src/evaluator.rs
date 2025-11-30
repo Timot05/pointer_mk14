@@ -1,6 +1,7 @@
 use crate::gradient_solver_2::{
     Model, StackItem, SolverState, OperationId, NodeId,
     SolvedModel,
+    RuntimeStatus,
 };
 use serde::{Serialize, Deserialize};
 
@@ -9,8 +10,6 @@ pub enum CollapseTarget {
     Operation(OperationId),
     Node(NodeId),
 }
-
-type RuntimeStatus = (bool, Option<String>); // runtime free or not and tag
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Operation {
@@ -32,7 +31,7 @@ pub struct Program {
 
 impl Program {
     /// Evaluate the program by executing all operations and building up a model
-    pub fn evaluate(&self, index: usize) -> Result<(Model, Vec<StackItem>), String> {
+    pub fn evaluate(&self, index: usize, solver_state_o: Option<SolverState>) -> Result<(Model, Vec<StackItem>), String> {
         let mut model = Model::new();
         let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
 
@@ -149,7 +148,7 @@ impl Program {
 
     /// Solve partial model
     pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
-        let (mut model, stack) = self.evaluate(index)?;
+        let (mut model, stack) = self.evaluate(index, None)?;
         let solver_state = model.solve()?;
         let solved_model = SolvedModel::build_from_model(&model, &solver_state);
         Ok((solved_model, stack))
@@ -157,7 +156,7 @@ impl Program {
 
     /// Evaluate the full program
     pub fn evaluate_full(&self) -> Result<Model, String> {
-        let (model, _) = self.evaluate(self.operations.len())?;
+        let (model, _) = self.evaluate(self.operations.len(), None)?;
         Ok(model)
     }
 
