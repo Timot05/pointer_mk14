@@ -7,6 +7,7 @@ use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{CollapseTarget, Operation, Program};
 use pointer_mk14::gradient_solver_2::{NodeId, OperationId, SolvedModel};
+use std::collections::HashMap;
 
 #[derive(Resource)]
 struct SceneState {
@@ -402,6 +403,7 @@ fn axis_gizmo_input(
     mut hover: ResMut<AxisGizmoHoverState>,
     mut drag: ResMut<AxisGizmoDragState>,
     mut overrides: ResMut<NodeOverrides>,
+    mut state: ResMut<SceneState>,
     display_model: Res<DisplaySolvedModel>,
     gizmo_transforms: Query<&GlobalTransform, With<AxisGizmoRoot>>,
 ) {
@@ -463,7 +465,17 @@ fn axis_gizmo_input(
     }
 
     if buttons.just_released(MouseButton::Left) {
-        drag.dragging = None;
+        if let Some((node_idx, axis)) = drag.dragging.take() {
+            apply_gizmo_adjustment_to_program(
+                node_idx,
+                axis,
+                &mut state,
+                &mut overrides,
+                &display_model,
+            );
+        } else {
+            drag.dragging = None;
+        }
     }
 
     if buttons.pressed(MouseButton::Left) {
@@ -823,6 +835,348 @@ fn node_world_position(solved_model: &SolvedModel, idx: usize) -> Vec3 {
             )
         })
         .unwrap_or(Vec3::ZERO)
+}
+
+fn apply_gizmo_adjustment_to_program(
+    node_idx: usize,
+    axis: GizmoAxis,
+    state: &mut SceneState,
+    overrides: &mut NodeOverrides,
+    display_model: &DisplaySolvedModel,
+) {
+    let Some(ref solved_model) = display_model.model else {
+        return;
+    };
+
+    if node_idx >= solved_model.nodes.len() {
+        return;
+    }
+
+    let offset = overrides.offset(node_idx);
+    if offset.length_squared() < 1e-8 {
+        return;
+    }
+
+    let solved_node = &solved_model.nodes[node_idx];
+    let rot = &solved_node.position.rotation;
+    let node_rotation = Quat::from_xyzw(
+        rot.x.value() as f32,
+        rot.y.value() as f32,
+        rot.z.value() as f32,
+        rot.w.value() as f32,
+    );
+
+    let axis_world = match axis {
+        GizmoAxis::X => (node_rotation * Vec3::X).normalize_or_zero(),
+        GizmoAxis::Y => (node_rotation * Vec3::Y).normalize_or_zero(),
+        GizmoAxis::Z => (node_rotation * Vec3::Z).normalize_or_zero(),
+    };
+
+    if axis_world.length_squared() < f32::EPSILON {
+        return;
+    }
+
+    let delta = offset.dot(axis_world);
+    if delta.abs() < 1e-5 {
+        overrides.set_offset(node_idx, Vec3::ZERO);
+        return;
+    }
+
+    if let Some((program_index, alignment_sign)) =
+        find_matching_translation_op(axis_world, state, solved_node)
+    {
+        if let Some(Operation::OneDofTransOp(_, _, _, value, _)) =
+            state.program.operations.get_mut(program_index)
+        {
+            let current = value.unwrap_or(0.0);
+            *value = Some(current + (delta as f64) * alignment_sign as f64);
+        }
+    } else {
+        insert_translation_op_for_node(node_idx, axis_world, delta, state, node_rotation);
+    }
+
+    overrides.set_offset(node_idx, Vec3::ZERO);
+    state.needs_solve = true;
+}
+
+fn find_matching_translation_op(
+    axis_world: Vec3,
+    state: &SceneState,
+    solved_node: &pointer_mk14::gradient_solver_2::SolvedNode,
+) -> Option<(usize, f32)> {
+    let target_dir = axis_world.normalize_or_zero();
+    if target_dir.length_squared() < f32::EPSILON {
+        return None;
+    }
+
+    let local_rotation = solved_node_world_rotation(solved_node);
+    let candidates =
+        gather_node_translation_ops(&state.program, solved_node.id.index(), local_rotation);
+    let mut best: Option<(usize, f32, f32)> = None;
+    for (program_idx, axis) in candidates {
+        let dir_norm = axis.normalize_or_zero();
+        if dir_norm.length_squared() < f32::EPSILON {
+            continue;
+        }
+        let alignment = dir_norm.dot(target_dir);
+        let score = alignment.abs();
+        match best {
+            Some((_, _, best_score)) if score <= best_score => {}
+            _ => {
+                best = Some((program_idx, alignment.signum(), score));
+            }
+        }
+    }
+
+    best.and_then(|(idx, sign, score)| if score > 0.2 { Some((idx, sign)) } else { None })
+}
+
+fn insert_translation_op_for_node(
+    node_idx: usize,
+    axis_world: Vec3,
+    delta: f32,
+    state: &mut SceneState,
+    node_world_rotation: Quat,
+) {
+    let mut dir = node_world_rotation.inverse() * axis_world;
+    dir = dir.normalize_or_zero();
+    if dir.length_squared() < f32::EPSILON {
+        dir = Vec3::X;
+    }
+
+    state.program.operations.push(Operation::OneDofTransOp(
+        dir.x as f64,
+        dir.y as f64,
+        dir.z as f64,
+        Some(delta as f64),
+        (false, None),
+    ));
+
+    state
+        .program
+        .operations
+        .push(Operation::Tie(None, Some(NodeId::from(node_idx))));
+
+    state.program.operations.push(Operation::Collapse(
+        None,
+        Some(CollapseTarget::Node(NodeId::from(node_idx))),
+    ));
+}
+
+#[derive(Clone, Copy)]
+enum SimStackEntry {
+    SolveOp(usize),
+    Node(usize),
+}
+
+fn gather_node_translation_ops(
+    program: &Program,
+    target_node: usize,
+    node_world_rotation: Quat,
+) -> Vec<(usize, Vec3)> {
+    let mut stack: Vec<SimStackEntry> = Vec::new();
+    let mut next_node_id = 1usize;
+    let mut dof_counter = 0usize;
+    let mut op_program_index: Vec<usize> = Vec::new();
+    let mut op_axes: Vec<Option<Vec3>> = Vec::new();
+    let mut node_to_ops: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    let push_op = |stack: &mut Vec<SimStackEntry>,
+                   op_program_index: &mut Vec<usize>,
+                   op_axes: &mut Vec<Option<Vec3>>,
+                   dof_counter: &mut usize,
+                   idx: usize,
+                   axis: Option<Vec3>| {
+        op_program_index.push(idx);
+        op_axes.push(axis.map(|a| a.normalize_or_zero()));
+        stack.push(SimStackEntry::SolveOp(*dof_counter));
+        *dof_counter += 1;
+    };
+
+    let ensure_node_exists = |node_id: usize, next_node_id: &mut usize| {
+        if node_id >= *next_node_id {
+            *next_node_id = node_id + 1;
+        }
+    };
+
+    let record_op_for_node =
+        |node_id: usize,
+         op_id: usize,
+         op_axes: &Vec<Option<Vec3>>,
+         node_to_ops: &mut HashMap<usize, Vec<usize>>| {
+            if let Some(Some(_axis)) = op_axes.get(op_id) {
+                node_to_ops.entry(node_id).or_default().push(op_id);
+            }
+        };
+
+    let resolve_op_id =
+        |stack: &mut Vec<SimStackEntry>, op_opt: &Option<OperationId>| -> Option<usize> {
+            if let Some(op_id) = op_opt {
+                Some(op_id.index())
+            } else {
+                match stack.pop()? {
+                    SimStackEntry::SolveOp(op_id) => Some(op_id),
+                    _ => None,
+                }
+            }
+        };
+
+    let resolve_node_id = |stack: &mut Vec<SimStackEntry>,
+                           node_opt: &Option<NodeId>,
+                           next_node_id: &mut usize|
+     -> Option<usize> {
+        if let Some(node_id) = node_opt {
+            let idx = node_id.index();
+            ensure_node_exists(idx, next_node_id);
+            Some(idx)
+        } else {
+            match stack.pop()? {
+                SimStackEntry::Node(idx) => Some(idx),
+                _ => None,
+            }
+        }
+    };
+
+    for (idx, op) in program.operations.iter().enumerate() {
+        match op {
+            Operation::OneDofRotOp(_, _, _, _) => {
+                push_op(
+                    &mut stack,
+                    &mut op_program_index,
+                    &mut op_axes,
+                    &mut dof_counter,
+                    idx,
+                    None,
+                );
+            }
+            Operation::TwoDofRotOp(_) => {
+                push_op(
+                    &mut stack,
+                    &mut op_program_index,
+                    &mut op_axes,
+                    &mut dof_counter,
+                    idx,
+                    None,
+                );
+            }
+            Operation::ThreeDofRotOp(_) => {
+                push_op(
+                    &mut stack,
+                    &mut op_program_index,
+                    &mut op_axes,
+                    &mut dof_counter,
+                    idx,
+                    None,
+                );
+            }
+            Operation::OneDofTransOp(x, y, z, _, _) => {
+                push_op(
+                    &mut stack,
+                    &mut op_program_index,
+                    &mut op_axes,
+                    &mut dof_counter,
+                    idx,
+                    Some(Vec3::new(*x as f32, *y as f32, *z as f32)),
+                );
+            }
+            Operation::TwoDofTransOp(_) => {
+                push_op(
+                    &mut stack,
+                    &mut op_program_index,
+                    &mut op_axes,
+                    &mut dof_counter,
+                    idx,
+                    None,
+                );
+            }
+            Operation::ThreeDofTransOp(_) => {
+                push_op(
+                    &mut stack,
+                    &mut op_program_index,
+                    &mut op_axes,
+                    &mut dof_counter,
+                    idx,
+                    None,
+                );
+            }
+            Operation::Tie(op_opt, node_opt) => {
+                let op_id = match resolve_op_id(&mut stack, op_opt) {
+                    Some(id) => id,
+                    None => continue,
+                };
+                let _ = resolve_node_id(&mut stack, node_opt, &mut next_node_id);
+                stack.push(SimStackEntry::SolveOp(op_id));
+            }
+            Operation::Compose(op1_opt, op2_opt) => {
+                let op1_id = match resolve_op_id(&mut stack, op1_opt) {
+                    Some(id) => id,
+                    None => continue,
+                };
+                let _ = resolve_op_id(&mut stack, op2_opt);
+                stack.push(SimStackEntry::SolveOp(op1_id));
+            }
+            Operation::Collapse(op1_opt, target_opt) => {
+                let op1_id = match resolve_op_id(&mut stack, op1_opt) {
+                    Some(id) => id,
+                    None => continue,
+                };
+
+                let node_id = match target_opt {
+                    Some(CollapseTarget::Operation(op2_id)) => {
+                        let op2_id = op2_id.index();
+                        let new_node = next_node_id;
+                        next_node_id += 1;
+                        record_op_for_node(new_node, op1_id, &op_axes, &mut node_to_ops);
+                        record_op_for_node(new_node, op2_id, &op_axes, &mut node_to_ops);
+                        new_node
+                    }
+                    Some(CollapseTarget::Node(node_id)) => {
+                        let idx = node_id.index();
+                        ensure_node_exists(idx, &mut next_node_id);
+                        record_op_for_node(idx, op1_id, &op_axes, &mut node_to_ops);
+                        idx
+                    }
+                    None => match stack.pop() {
+                        Some(SimStackEntry::SolveOp(op2_id)) => {
+                            let new_node = next_node_id;
+                            next_node_id += 1;
+                            record_op_for_node(new_node, op1_id, &op_axes, &mut node_to_ops);
+                            record_op_for_node(new_node, op2_id, &op_axes, &mut node_to_ops);
+                            new_node
+                        }
+                        Some(SimStackEntry::Node(node_idx)) => {
+                            record_op_for_node(node_idx, op1_id, &op_axes, &mut node_to_ops);
+                            node_idx
+                        }
+                        None => continue,
+                    },
+                };
+
+                stack.push(SimStackEntry::Node(node_id));
+            }
+        }
+    }
+
+    node_to_ops
+        .get(&target_node)
+        .into_iter()
+        .flatten()
+        .filter_map(|op_id| {
+            let axis = op_axes.get(*op_id)?.as_ref()?;
+            let program_idx = *op_program_index.get(*op_id)?;
+            Some((program_idx, node_world_rotation * *axis))
+        })
+        .collect()
+}
+
+fn solved_node_world_rotation(solved_node: &pointer_mk14::gradient_solver_2::SolvedNode) -> Quat {
+    let rot = &solved_node.position.rotation;
+    Quat::from_xyzw(
+        rot.x.value() as f32,
+        rot.y.value() as f32,
+        rot.z.value() as f32,
+        rot.w.value() as f32,
+    )
 }
 
 // Helper function to add an operation and handle selection/insertion

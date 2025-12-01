@@ -80,7 +80,8 @@ impl RigidTransform {
             Dual::constant(x),
             Dual::constant(y),
             Dual::constant(z),
-        ).normalize();
+        )
+        .normalize();
 
         // Create a random translation in [-1, 1] for each axis
         let tx = Dual::constant(rng.gen_range(-1.0..=1.0));
@@ -153,7 +154,6 @@ impl RigidTransform {
     }
 }
 
-
 /// Returns the 6-element error vector between two RigidTransforms.
 /// Returns [dx, dy, dz, rx, ry, rz] as Dual values.
 ///
@@ -174,9 +174,15 @@ pub fn error_between(a: &RigidTransform, b: &RigidTransform) -> [Dual; 6] {
     let rel_rotation = b.rotation.multiply(a.rotation.conjugate());
     let rotation_error = rel_rotation.log();
 
-    [dx, dy, dz, rotation_error[0], rotation_error[1], rotation_error[2]]
+    [
+        dx,
+        dy,
+        dz,
+        rotation_error[0],
+        rotation_error[1],
+        rotation_error[2],
+    ]
 }
-
 
 pub fn mean_rigid_transform(transforms: &[RigidTransform]) -> RigidTransform {
     assert!(!transforms.is_empty(), "Cannot average zero transforms");
@@ -248,35 +254,47 @@ mod tests {
     fn test_error_between_identity_and_180_rotation_z() {
         // Create identity transform
         let identity = RigidTransform::identity();
-        
+
         // Create a 180 degree rotation around z-axis
         // In log space: [0, 0, π] represents rotation of π radians around z-axis
         let rotated_180_z = RigidTransform::from_tangent(&[
-            Dual::constant(0.0), // tx
-            Dual::constant(0.0), // ty
-            Dual::constant(0.0), // tz
-            Dual::constant(0.0), // rx
-            Dual::constant(0.0), // ry
-            Dual::constant(PI +0.1),  // rz - 180 degrees around z-axis
+            Dual::constant(0.0),      // tx
+            Dual::constant(0.0),      // ty
+            Dual::constant(0.0),      // tz
+            Dual::constant(0.0),      // rx
+            Dual::constant(0.0),      // ry
+            Dual::constant(PI + 0.1), // rz - 180 degrees around z-axis
         ]);
-        
+
         // Compute error
         let error = error_between(&identity, &rotated_180_z);
-        
+
         // Translation errors should be zero (both have zero translation)
-        assert!((error[0].value()).abs() < 1e-10, "dx should be ~0, got {}", error[0].value());
-        assert!((error[1].value()).abs() < 1e-10, "dy should be ~0, got {}", error[1].value());
-        assert!((error[2].value()).abs() < 1e-10, "dz should be ~0, got {}", error[2].value());
-        
+        assert!(
+            (error[0].value()).abs() < 1e-10,
+            "dx should be ~0, got {}",
+            error[0].value()
+        );
+        assert!(
+            (error[1].value()).abs() < 1e-10,
+            "dy should be ~0, got {}",
+            error[1].value()
+        );
+        assert!(
+            (error[2].value()).abs() < 1e-10,
+            "dz should be ~0, got {}",
+            error[2].value()
+        );
+
         // Rotation errors: should be approximately [0, 0, π] (or [0, 0, -π])
         // The quaternion log returns the smallest rotation, so it could be either direction
         let rx = error[3].value();
         let ry = error[4].value();
         let rz = error[5].value();
-        
+
         assert!((rx).abs() < 1e-10, "rx should be ~0, got {}", rx);
         assert!((ry).abs() < 1e-10, "ry should be ~0, got {}", ry);
-        
+
         // rz should be approximately π or -π (180 degrees)
         let rz_abs = rz.abs();
         assert!(
@@ -285,7 +303,7 @@ mod tests {
             rz,
             rz_abs
         );
-        
+
         println!("Rotation error: rx={}, ry={}, rz={}", rx, ry, rz);
         println!("Expected: rx≈0, ry≈0, rz≈±π");
     }

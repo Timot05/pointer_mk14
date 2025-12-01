@@ -1,11 +1,11 @@
 use crate::dual::{self, Dual};
 use crate::quaternion::Quaternion;
-use crate::rigid_transform::{RigidTransform, mean_rigid_transform, error_between};
+use crate::rigid_transform::{RigidTransform, error_between, mean_rigid_transform};
 use crate::translation::Translation as DualTranslation;
-use std::collections::{HashMap, HashSet};
 use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 pub type RuntimeStatus = (bool, Option<String>); // runtime free or not and tag
 
@@ -264,11 +264,18 @@ impl Model {
         node_id
     }
 
-    pub fn tie_operation_to_node(&mut self, op_id: OperationId, node_id: NodeId) -> Result<OperationId, String> {
+    pub fn tie_operation_to_node(
+        &mut self,
+        op_id: OperationId,
+        node_id: NodeId,
+    ) -> Result<OperationId, String> {
         let mut op = self.operations[op_id.0].clone();
         match (op.prev_node_id, op.prev_operation_id) {
             (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => {
-                return Err(format!("Operation {} already has a previous node and operation", op_id.index()));
+                return Err(format!(
+                    "Operation {} already has a previous node and operation",
+                    op_id.index()
+                ));
             }
             (None, None) => {
                 op.prev_node_id = Some(node_id);
@@ -278,11 +285,18 @@ impl Model {
         Ok(op_id)
     }
 
-    pub fn compose(&mut self, op_id1: OperationId, op_id2: OperationId) -> Result<OperationId, String> {
+    pub fn compose(
+        &mut self,
+        op_id1: OperationId,
+        op_id2: OperationId,
+    ) -> Result<OperationId, String> {
         let mut op = self.operations[op_id1.0].clone();
         match (op.prev_node_id, op.prev_operation_id) {
             (Some(_), Some(_)) | (Some(_), None) | (None, Some(_)) => {
-                return Err(format!("Operation {} already has a previous node and operation", op_id1.index()));
+                return Err(format!(
+                    "Operation {} already has a previous node and operation",
+                    op_id1.index()
+                ));
             }
             (None, None) => {
                 op.prev_operation_id = Some(op_id2);
@@ -296,39 +310,39 @@ impl Model {
 
     pub fn create_runtime_solver(
         &mut self,
-        num_vars: usize
+        num_vars: usize,
     ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
         let num_nodes_vars = self.nodes.len() * 6;
-    
+
         // Values captured by the closure must be cloneable inside it
         let initial_node_values = vec![0.0; num_nodes_vars];
-    
+
         let mut node_solve_mask = vec![true; num_nodes_vars];
         for i in 0..6 {
             node_solve_mask[i] = false; // Fix origin node
         }
-    
+
         let config = SolverConfig::default();
         let solver = build_gauss_newton_solver(&self.nodes, &self.operations, num_vars, config)?;
-    
-        Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
-            // Clone to avoid moving capture
-            let full_initial = [
-                initial_values.to_vec(),
-                initial_node_values.clone()
-            ].concat();
-    
-            let full_mask = [
-                solve_mask.to_vec(),
-                node_solve_mask.clone()
-            ].concat();
-    
-            solver(&full_initial, &full_mask)
-        })
+
+        Ok(
+            move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
+                // Clone to avoid moving capture
+                let full_initial = [initial_values.to_vec(), initial_node_values.clone()].concat();
+
+                let full_mask = [solve_mask.to_vec(), node_solve_mask.clone()].concat();
+
+                solver(&full_initial, &full_mask)
+            },
+        )
     }
 
     #[deprecated]
-    pub fn solve(&mut self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
+    pub fn solve(
+        &mut self,
+        initial_values: &[f64],
+        solve_mask: &[bool],
+    ) -> Result<SolverResult, String> {
         self.create_runtime_solver(initial_values.len())?(initial_values, solve_mask)
     }
 
@@ -375,16 +389,24 @@ pub struct SolvedModel {
 impl SolvedModel {
     pub fn build_from_model(model: &Model, num_vars: usize, solver_state: &SolverResult) -> Self {
         // Convert f64 values to Dual for evaluation
-        let solved_values_dual: Vec<Dual> = solver_state.values.iter().map(|&v| Dual::constant(v)).collect();
-        
-        let solved_nodes = model.nodes.iter().map(|node| {
-            let position = get_node_position(node.id, num_vars, &solved_values_dual);
-            SolvedNode {
-                id: node.id,
-                position,
-                previous: node.previous.clone(),
-            }
-        }).collect();
+        let solved_values_dual: Vec<Dual> = solver_state
+            .values
+            .iter()
+            .map(|&v| Dual::constant(v))
+            .collect();
+
+        let solved_nodes = model
+            .nodes
+            .iter()
+            .map(|node| {
+                let position = get_node_position(node.id, num_vars, &solved_values_dual);
+                SolvedNode {
+                    id: node.id,
+                    position,
+                    previous: node.previous.clone(),
+                }
+            })
+            .collect();
 
         // Helper function to walk back from an operation to find root node and build chain
         fn resolve_operation_to_root(
@@ -400,7 +422,10 @@ impl SolvedModel {
             // Walk back to find root node
             loop {
                 if !visited.insert(current_op_id.index()) {
-                    return Err(format!("Cycle detected while resolving operation {}", current_op_id.index()));
+                    return Err(format!(
+                        "Cycle detected while resolving operation {}",
+                        current_op_id.index()
+                    ));
                 }
 
                 let op = operation_store
@@ -433,7 +458,10 @@ impl SolvedModel {
             }
 
             let root_node = root_node.ok_or_else(|| {
-                format!("Operation {} could not be resolved to a root node", op_id.index())
+                format!(
+                    "Operation {} could not be resolved to a root node",
+                    op_id.index()
+                )
             })?;
 
             // Ensure node exists
@@ -447,23 +475,26 @@ impl SolvedModel {
         }
 
         // Iterate over all operations and compute their positions
-        let solved_operations: Vec<SolvedOperation> = model.operations.iter()
+        let solved_operations: Vec<SolvedOperation> = model
+            .operations
+            .iter()
             .enumerate()
             .filter_map(|(idx, _)| {
                 let op_id = OperationId::from(idx);
                 match resolve_operation_to_root(op_id, &model.operations, &model.nodes) {
                     Ok((root_node, chain)) => {
                         // Start at root node position
-                        let mut current_pos = get_node_position(root_node, num_vars, &solved_values_dual);
+                        let mut current_pos =
+                            get_node_position(root_node, num_vars, &solved_values_dual);
                         let mut operations = Vec::new();
-                        
+
                         // Walk forward through chain to compute positions
                         for &chain_op_id in &chain {
                             let op = model.get_operation(chain_op_id);
                             let start_position = current_pos;
                             let op_transform = eval_op(&op.current_op, &solved_values_dual);
                             current_pos = start_position.compose(&op_transform);
-                            
+
                             operations.push(SolvedOperation {
                                 op: op.current_op.clone(),
                                 start_position,
@@ -471,7 +502,7 @@ impl SolvedModel {
                                 status: SolvedStatus::Solved,
                             });
                         }
-                        
+
                         Some(operations)
                     }
                     Err(e) => {
@@ -505,12 +536,20 @@ fn get_values_2(value: &(ValueEntry, ValueEntry), x: &[Dual]) -> (Dual, Dual) {
 }
 
 fn get_values_3(value: &(ValueEntry, ValueEntry, ValueEntry), x: &[Dual]) -> (Dual, Dual, Dual) {
-    (get_value(&value.0, x), get_value(&value.1, x), get_value(&value.2, x))
+    (
+        get_value(&value.0, x),
+        get_value(&value.1, x),
+        get_value(&value.2, x),
+    )
 }
 
 fn normalize(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     let n = (x * x + y * y + z * z).sqrt();
-    if n < 1e-10 { (1.0, 0.0, 0.0) } else { (x / n, y / n, z / n) }
+    if n < 1e-10 {
+        (1.0, 0.0, 0.0)
+    } else {
+        (x / n, y / n, z / n)
+    }
 }
 
 fn eval_op(op: &SolveOp, x: &[Dual]) -> RigidTransform {
@@ -519,7 +558,9 @@ fn eval_op(op: &SolveOp, x: &[Dual]) -> RigidTransform {
             let mag = get_value(&r.value, x);
             let (nx, ny, nz) = normalize(r.x, r.y, r.z);
             RigidTransform::from_rotation(Quaternion::exp(&[
-                Dual::constant(nx) * mag, Dual::constant(ny) * mag, Dual::constant(nz) * mag
+                Dual::constant(nx) * mag,
+                Dual::constant(ny) * mag,
+                Dual::constant(nz) * mag,
             ]))
         }
         SolveOp::TwoDofRotOp(r) => {
@@ -534,7 +575,9 @@ fn eval_op(op: &SolveOp, x: &[Dual]) -> RigidTransform {
             let mag = get_value(&t.value, x);
             let (nx, ny, nz) = normalize(t.x, t.y, t.z);
             RigidTransform::from_translation(DualTranslation::new(
-                Dual::constant(nx) * mag, Dual::constant(ny) * mag, Dual::constant(nz) * mag
+                Dual::constant(nx) * mag,
+                Dual::constant(ny) * mag,
+                Dual::constant(nz) * mag,
             ))
         }
         SolveOp::TwoDofTransOp(t) => {
@@ -592,7 +635,8 @@ fn build_operation_chain_map(
                 }
             }
             (None, Some(prev_op_id)) => {
-                let mut chain = resolve_chain(prev_op_id, node_store, operation_store, memo, visiting)?;
+                let mut chain =
+                    resolve_chain(prev_op_id, node_store, operation_store, memo, visiting)?;
                 chain.operations.push(op_id);
                 chain
             }
@@ -652,16 +696,24 @@ fn make_residual_fn(
     let chain_cache = build_operation_chain_map(&node_store_cloned, &operation_store_cloned)?;
 
     Ok(move |x: &[Dual]| -> Vec<Dual> {
-        node_store_cloned.iter()
+        node_store_cloned
+            .iter()
             .flat_map(|node| {
                 // Get the node's own position
                 let node_pos = get_node_position(node.id, num_vars, x);
-                
+
                 // Compute transforms from all chains converging to this node
-                let mut transforms: Vec<RigidTransform> = node.previous.iter()
+                let mut transforms: Vec<RigidTransform> = node
+                    .previous
+                    .iter()
                     .filter_map(|&op_id| {
                         if let Some(chain) = chain_cache.get(&op_id.index()) {
-                            Some(apply_operation_chain(chain, &operation_store_cloned, num_vars, x))
+                            Some(apply_operation_chain(
+                                chain,
+                                &operation_store_cloned,
+                                num_vars,
+                                x,
+                            ))
                         } else {
                             eprintln!(
                                 "Operation {} referenced by node {} missing from chain cache",
@@ -672,15 +724,16 @@ fn make_residual_fn(
                         }
                     })
                     .collect();
-                
+
                 // Add the node's own position to the transforms list
                 transforms.push(node_pos);
-                
+
                 if transforms.is_empty() {
                     return vec![];
                 }
                 let mean_transform = mean_rigid_transform(&transforms);
-                transforms.into_iter()
+                transforms
+                    .into_iter()
                     .flat_map(|transform| error_between(&transform, &mean_transform))
                     .collect::<Vec<Dual>>()
             })
@@ -768,11 +821,12 @@ pub fn build_gauss_newton_solver(
 
     // this function should run at 60 fps bascially.
     // might have some issues due to the fact that many variables will be masked out at runtime.
-    Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
-        inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, &config_clone)
-    })
+    Ok(
+        move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
+            inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, &config_clone)
+        },
+    )
 }
-
 
 fn inner_gauss_newton_solve(
     residual_fn: &impl Fn(&[Dual]) -> Vec<Dual>,

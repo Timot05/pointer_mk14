@@ -103,7 +103,7 @@ impl Model {
 
         // Collect constraint indices to remove
         let mut constraints_to_remove: Vec<usize> = Vec::new();
-        
+
         // Remove constraints owned by this position
         if let Some(position) = self.positions.get(index) {
             constraints_to_remove.extend_from_slice(&position.constraints);
@@ -158,7 +158,12 @@ impl Model {
     }
 
     /// Add a new constraint to the model
-    pub fn add_constraint(&mut self, tag: Option<String>, reference: PositionID, position: Operation) -> usize {
+    pub fn add_constraint(
+        &mut self,
+        tag: Option<String>,
+        reference: PositionID,
+        position: Operation,
+    ) -> usize {
         let index = self.constraints.len();
         self.constraints.push(Constraint {
             tag,
@@ -168,10 +173,19 @@ impl Model {
         index
     }
 
-    pub fn add_constraint_to_position(&mut self, position_index: PositionID, constraint_index: ConstraintID) {
+    pub fn add_constraint_to_position(
+        &mut self,
+        position_index: PositionID,
+        constraint_index: ConstraintID,
+    ) {
         // Only add the constraint if it is not already present in the list
-        if !self.positions[position_index].constraints.contains(&constraint_index) {
-            self.positions[position_index].constraints.push(constraint_index);
+        if !self.positions[position_index]
+            .constraints
+            .contains(&constraint_index)
+        {
+            self.positions[position_index]
+                .constraints
+                .push(constraint_index);
         }
     }
 
@@ -211,7 +225,7 @@ impl Model {
         if num_variable_positions == 0 {
             return Ok(0.0); // No variable positions to solve
         }
-        
+
         // Convert current transforms to initial guess in log space
         let mut initial_x = Vec::with_capacity(num_variable_positions * 6);
         for i in 1..self.positions.len() {
@@ -225,18 +239,13 @@ impl Model {
             initial_x.push(log_space[4].value()); // ry
             initial_x.push(log_space[5].value()); // rz
         }
-        
+
         // Solve the model
-        let (solved_x, final_residual) = solve_model(
-            self,
-            &initial_x,
-            200,
-            1e-6,
-        )?;
-        
+        let (solved_x, final_residual) = solve_model(self, &initial_x, 200, 1e-6)?;
+
         // Convert solved_x back to transforms
         let solved_transforms = transforms_from_solution(self, &solved_x);
-        
+
         // Update positions with solved transforms (skip position 0 which is the origin)
         for (i, transform) in solved_transforms.into_iter().skip(1).enumerate() {
             let pos_idx = i + 1;
@@ -244,23 +253,23 @@ impl Model {
                 self.positions[pos_idx].transform = transform;
             }
         }
-        
+
         Ok(final_residual)
     }
 }
 
 /// Helper function to create a RigidTransform from f64 values [tx, ty, tz, rx, ry, rz]
-fn create_initial_transform(tx: f64, ty: f64, tz: f64, rx: f64, ry: f64, rz: f64) -> RigidTransform {
-    let translation = DualTranslation::make(
-        Dual::constant(tx),
-        Dual::constant(ty),
-        Dual::constant(tz),
-    );
-    let rotation_tangent = [
-        Dual::constant(rx),
-        Dual::constant(ry),
-        Dual::constant(rz),
-    ];
+fn create_initial_transform(
+    tx: f64,
+    ty: f64,
+    tz: f64,
+    rx: f64,
+    ry: f64,
+    rz: f64,
+) -> RigidTransform {
+    let translation =
+        DualTranslation::make(Dual::constant(tx), Dual::constant(ty), Dual::constant(tz));
+    let rotation_tangent = [Dual::constant(rx), Dual::constant(ry), Dual::constant(rz)];
     let rotation = Quaternion::exp(&rotation_tangent);
     RigidTransform::new(rotation, translation)
 }
@@ -272,29 +281,48 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Vertical".to_string()),
         reference: 0, // origin
-        position: Operation::Rotation(RotationConstraint { x: false, y: true, z: false, mag: 0.0 }),
+        position: Operation::Rotation(RotationConstraint {
+            x: false,
+            y: true,
+            z: false,
+            mag: 0.0,
+        }),
     });
-    
+
     // Create a single constraint to fix all positions to the XY plane (Z = 0)
     let constraint_xy_plane_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: Some("XY Plane".to_string()),
         reference: 0, // origin
-        position: Operation::Translation(TranslationConstraint { x: true, y: true, z: false, mag: 0.0 }),
+        position: Operation::Translation(TranslationConstraint {
+            x: true,
+            y: true,
+            z: false,
+            mag: 0.0,
+        }),
     });
-    
+
     // Index 1: first_link
     // Initial guess: roughly 0.1 units from origin, slightly rotated
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: Some("Dist 1".to_string()),
         reference: 0, // origin
-        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.7,
+        }),
     });
     model.positions.push(Position {
         tag: Some("First Link".to_string()),
         transform: create_initial_transform(0.1, 0.0, 0.0, 0.1, 0.05, 0.3),
-        constraints: vec![constraint1_idx, vertical_constraint_idx, constraint_xy_plane_idx],
+        constraints: vec![
+            constraint1_idx,
+            vertical_constraint_idx,
+            constraint_xy_plane_idx,
+        ],
     });
 
     // Index 2: second_link
@@ -303,13 +331,23 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 2".to_string()),
         reference: 1, // first_link
-        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.7,
+        }),
     });
     let constraint444_idx = model.constraints.len();
     model.positions.push(Position {
         tag: Some("Second Link".to_string()),
         transform: create_initial_transform(0.2, 0.05, 0.0, 0.15, 0.1, 0.5),
-        constraints: vec![constraint3_idx, vertical_constraint_idx, constraint444_idx, constraint_xy_plane_idx],
+        constraints: vec![
+            constraint3_idx,
+            vertical_constraint_idx,
+            constraint444_idx,
+            constraint_xy_plane_idx,
+        ],
     });
 
     // Index 3: third_link
@@ -318,12 +356,21 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 3".to_string()),
         reference: 2, // second_link
-        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.7,
+        }),
     });
     model.positions.push(Position {
         tag: Some("Third Link".to_string()),
         transform: create_initial_transform(0.25, 0.15, 0.0, 0.2, 0.15, 0.7),
-        constraints: vec![constraint4_idx, constraint_xy_plane_idx, vertical_constraint_idx],
+        constraints: vec![
+            constraint4_idx,
+            constraint_xy_plane_idx,
+            vertical_constraint_idx,
+        ],
     });
 
     // Index 4: fourth_link
@@ -332,18 +379,33 @@ pub fn build_five_bar_linkage() -> Model {
     model.constraints.push(Constraint {
         tag: Some("Dist 4".to_string()),
         reference: 3, // third_link
-        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.7,
+        }),
     });
     let constraint6_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: Some("Dist 5".to_string()),
         reference: 0, // origin
-        position: Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.7 }),
+        position: Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.7,
+        }),
     });
     model.positions.push(Position {
         tag: Some("Fourth Link".to_string()),
         transform: create_initial_transform(0.15, 0.2, 0.0, -0.1, -0.05, -0.2),
-        constraints: vec![constraint5_idx, constraint6_idx, constraint_xy_plane_idx, vertical_constraint_idx],
+        constraints: vec![
+            constraint5_idx,
+            constraint6_idx,
+            constraint_xy_plane_idx,
+            vertical_constraint_idx,
+        ],
     });
 
     model
@@ -380,23 +442,98 @@ pub fn build_robot_leg() -> Model {
     let mut model = Model::new();
     let origin = model.origin();
     let base = model.add_position(Some("Base".to_string()), RigidTransform::random());
-    let base_constraint = model.add_constraint(None, origin, Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.08 }));
+    let base_constraint = model.add_constraint(
+        None,
+        origin,
+        Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.08,
+        }),
+    );
     model.add_constraint_to_position(base, base_constraint);
 
-    let calf_piston_arrival_rot = model.add_position(Some("Calf Piston Arrival".to_string()), RigidTransform::random());
-    let calf_piston_arrival_rot_constraint = model.add_constraint(None, base, Operation::Rotation(RotationConstraint { x: true, y: false, z: true, mag: 0.174 }));
+    let calf_piston_arrival_rot = model.add_position(
+        Some("Calf Piston Arrival".to_string()),
+        RigidTransform::random(),
+    );
+    let calf_piston_arrival_rot_constraint = model.add_constraint(
+        None,
+        base,
+        Operation::Rotation(RotationConstraint {
+            x: true,
+            y: false,
+            z: true,
+            mag: 0.174,
+        }),
+    );
     model.add_constraint_to_position(calf_piston_arrival_rot, calf_piston_arrival_rot_constraint);
-    let calf_piston_arrival_rot_2_constraint = model.add_constraint(None, base, Operation::Rotation(RotationConstraint { x: false, y: true, z: false, mag: 0.0 }));
-    model.add_constraint_to_position(calf_piston_arrival_rot, calf_piston_arrival_rot_2_constraint);
-    let calf_piston_arrival_rot_3_constraint = model.add_constraint(None, base, Operation::Translation(TranslationConstraint { x: false, y: false, z: false, mag: 0.0 }));
-    model.add_constraint_to_position(calf_piston_arrival_rot, calf_piston_arrival_rot_3_constraint);
+    let calf_piston_arrival_rot_2_constraint = model.add_constraint(
+        None,
+        base,
+        Operation::Rotation(RotationConstraint {
+            x: false,
+            y: true,
+            z: false,
+            mag: 0.0,
+        }),
+    );
+    model.add_constraint_to_position(
+        calf_piston_arrival_rot,
+        calf_piston_arrival_rot_2_constraint,
+    );
+    let calf_piston_arrival_rot_3_constraint = model.add_constraint(
+        None,
+        base,
+        Operation::Translation(TranslationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.0,
+        }),
+    );
+    model.add_constraint_to_position(
+        calf_piston_arrival_rot,
+        calf_piston_arrival_rot_3_constraint,
+    );
 
-    let calf_piston_start = model.add_position(Some("Calf Piston Start".to_string()), RigidTransform::random());
-    let calf_piston_start_constraint = model.add_constraint(None, calf_piston_arrival_rot, Operation::Translation(TranslationConstraint { x: false, y: true, z: true, mag: 0.04 }));
+    let calf_piston_start = model.add_position(
+        Some("Calf Piston Start".to_string()),
+        RigidTransform::random(),
+    );
+    let calf_piston_start_constraint = model.add_constraint(
+        None,
+        calf_piston_arrival_rot,
+        Operation::Translation(TranslationConstraint {
+            x: false,
+            y: true,
+            z: true,
+            mag: 0.04,
+        }),
+    );
     model.add_constraint_to_position(calf_piston_start, calf_piston_start_constraint);
-    let calf_piston_xy_constraint = model.add_constraint(None, calf_piston_arrival_rot, Operation::Translation(TranslationConstraint { x: true, y: false, z: false, mag: 0.0 }));
+    let calf_piston_xy_constraint = model.add_constraint(
+        None,
+        calf_piston_arrival_rot,
+        Operation::Translation(TranslationConstraint {
+            x: true,
+            y: false,
+            z: false,
+            mag: 0.0,
+        }),
+    );
     model.add_constraint_to_position(calf_piston_start, calf_piston_xy_constraint);
-    let calf_piston_z_constraint = model.add_constraint(None, calf_piston_arrival_rot, Operation::Rotation(RotationConstraint { x: false, y: false, z: false, mag: 0.0 }));
+    let calf_piston_z_constraint = model.add_constraint(
+        None,
+        calf_piston_arrival_rot,
+        Operation::Rotation(RotationConstraint {
+            x: false,
+            y: false,
+            z: false,
+            mag: 0.0,
+        }),
+    );
     model.add_constraint_to_position(calf_piston_start, calf_piston_z_constraint);
 
     model
@@ -404,20 +541,25 @@ pub fn build_robot_leg() -> Model {
 
 pub fn simple_example() -> Model {
     let mut model = Model::new();
-    
+
     // Index 0: origin
     model.positions.push(Position {
         tag: Some("Origin".to_string()),
         transform: RigidTransform::identity(),
         constraints: vec![],
     });
-    
+
     // Index 1: first_link
     let constraint1_idx = model.constraints.len();
     model.constraints.push(Constraint {
         tag: None,
         reference: 0, // origin
-        position: Operation::Rotation(RotationConstraint { x: true, y: false, z: false, mag: 0.5 }),
+        position: Operation::Rotation(RotationConstraint {
+            x: true,
+            y: false,
+            z: false,
+            mag: 0.5,
+        }),
     });
     // let constraint2_idx = model.constraints.len();
     // model.constraints.push(Constraint {
@@ -448,15 +590,15 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             let dx = p1[0] - p2[0];
             let dy = p1[1] - p2[1];
             let dz = p1[2] - p2[2];
-            
+
             // The booleans indicate which directions are FREE (not constrained)
             // If x=true, we don't constrain x, so we compute distance in y-z plane
             // If y=true, we don't constrain y, so we compute distance in x-z plane
             // If z=true, we don't constrain z, so we compute distance in x-y plane
             // If all false, we constrain full 3D distance
-            
+
             let mut dist_sq = Dual::constant(0.0);
-            
+
             // Only include components that are constrained (where bool is false)
             if !trans.x {
                 dist_sq = dist_sq + dx * dx;
@@ -467,10 +609,10 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             if !trans.z {
                 dist_sq = dist_sq + dz * dz;
             }
-            
+
             // Compute the distance in the constrained subspace
             let dist_sq_val = dist_sq.value();
-            
+
             // Handle near-zero distance to avoid division by zero in sqrt derivative
             // If dist_sq is exactly zero (all constrained components are zero), return zero
             // Otherwise, use epsilon for numerical stability
@@ -480,7 +622,7 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
                 let has_constrained_components = (!trans.x && dx.value().abs() > 1e-12)
                     || (!trans.y && dy.value().abs() > 1e-12)
                     || (!trans.z && dz.value().abs() > 1e-12);
-                
+
                 if !has_constrained_components {
                     // All constrained components are zero, distance is exactly zero
                     Dual::constant(0.0)
@@ -493,7 +635,7 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             } else {
                 dist_sq.sqrt()
             };
-            
+
             // Error is the difference between actual distance and desired magnitude
             distance - Dual::constant(trans.mag)
         }
@@ -504,20 +646,20 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             // let rel_rotation = t2.rotation.multiply(t1.rotation.conjugate());
             let rel_rotation = t1.rotation.conjugate().multiply(t2.rotation);
             let rot_delta = rel_rotation.log();
-            
+
             // Extract rotation components: [rx, ry, rz]
             let rx = rot_delta[0];
             let ry = rot_delta[1];
             let rz = rot_delta[2];
-            
+
             // The booleans indicate which rotation axes are FREE (not constrained)
             // If x=true, we don't constrain rotation around x, so we compute rotation in y-z plane
             // If y=true, we don't constrain rotation around y, so we compute rotation in x-z plane
             // If z=true, we don't constrain rotation around z, so we compute rotation in x-y plane
             // If all false, we constrain full 3D rotation magnitude
-            
+
             let mut rot_sq = Dual::constant(0.0);
-            
+
             // Only include components that are constrained (where bool is false)
             if !rot.x {
                 rot_sq = rot_sq + rx * rx;
@@ -528,10 +670,10 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             if !rot.z {
                 rot_sq = rot_sq + rz * rz;
             }
-            
+
             // Compute the rotation magnitude in the constrained subspace
             let rot_sq_val = rot_sq.value();
-            
+
             // Handle near-zero rotation to avoid division by zero in sqrt derivative
             // If rot_sq is exactly zero (all constrained components are zero), return zero
             // Use a much smaller epsilon to avoid creating an artificial residual floor
@@ -540,7 +682,7 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
                 let has_constrained_components = (!rot.x && rx.value().abs() > 1e-12)
                     || (!rot.y && ry.value().abs() > 1e-12)
                     || (!rot.z && rz.value().abs() > 1e-12);
-                
+
                 if !has_constrained_components {
                     // All constrained components are zero, rotation magnitude is exactly zero
                     Dual::constant(0.0)
@@ -553,29 +695,18 @@ fn error_scalar(t1: &RigidTransform, t2: &RigidTransform, constraint: &Operation
             } else {
                 rot_sq.sqrt()
             };
-            
+
             // Error is the difference between actual rotation magnitude and desired magnitude
             rotation_mag - Dual::constant(rot.mag)
         }
-        Operation::Fixed() => {
-            Dual::constant(0.0)
-        }
+        Operation::Fixed() => Dual::constant(0.0),
     }
 }
 
-
 /// Convert a 6-element slice (translation[3] + rotation[3]) to a RigidTransform
 fn transform_from_slice_dual(x: &[Dual], offset: usize) -> RigidTransform {
-    let translation = DualTranslation::make(
-        x[offset],
-        x[offset + 1],
-        x[offset + 2],
-    );
-    let rotation_tangent = [
-        x[offset + 3],
-        x[offset + 4],
-        x[offset + 5],
-    ];
+    let translation = DualTranslation::make(x[offset], x[offset + 1], x[offset + 2]);
+    let rotation_tangent = [x[offset + 3], x[offset + 4], x[offset + 5]];
     let rotation = Quaternion::exp(&rotation_tangent);
     RigidTransform::new(rotation, translation)
 }
@@ -613,65 +744,76 @@ fn transforms_from_solution(model: &Model, solved_x: &[f64]) -> Vec<RigidTransfo
 /// Returns a function that takes n*6 Dual parameters (for n variable positions) and returns m Dual residuals (one per constraint)
 pub fn make_residual_fn(model: &Model) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
     let num_variable_positions = model.positions.len() - 1; // positions[0] is fixed origin
-    
+
     move |x: &[Dual]| -> Vec<Dual> {
         // Validate input size
         let expected_size = num_variable_positions * 6;
         if x.len() != expected_size {
-            panic!("Expected {} parameters ({} positions * 6 DOF), got {}", 
-                expected_size, num_variable_positions, x.len());
+            panic!(
+                "Expected {} parameters ({} positions * 6 DOF), got {}",
+                expected_size,
+                num_variable_positions,
+                x.len()
+            );
         }
-        
+
         // Build transforms from x
         // positions[0] is origin (fixed at identity), positions[1..] are variable
         let mut transforms: Vec<RigidTransform> = Vec::new();
         transforms.push(RigidTransform::identity()); // origin
-        
+
         for i in 0..num_variable_positions {
             let offset = i * 6;
             transforms.push(transform_from_slice_dual(x, offset));
         }
-        
+
         // Evaluate all constraints and collect residuals
         let mut residuals = Vec::new();
-        
+
         // Iterate through all positions and their constraints
         for (pos_idx, position) in model.positions.iter().enumerate() {
             let current_transform = transforms[pos_idx];
-            
+
             // For each constraint on this position
             for &constraint_id in &position.constraints {
                 let constraint = &model.constraints[constraint_id];
                 let ref_idx = constraint.reference;
-                
+
                 // Validate reference index
                 if ref_idx >= transforms.len() {
-                    panic!("Invalid reference index {} for position {}", ref_idx, pos_idx);
+                    panic!(
+                        "Invalid reference index {} for position {}",
+                        ref_idx, pos_idx
+                    );
                 }
-                
+
                 let ref_transform = transforms[ref_idx];
-                
+
                 // Compute scalar error value (returns Dual)
-                let error_val = error_scalar(&ref_transform, &current_transform, &constraint.position);
+                let error_val =
+                    error_scalar(&ref_transform, &current_transform, &constraint.position);
                 residuals.push(error_val);
             }
         }
-        
+
         // Evaluate pointer target constraint (soft constraint) if present
         // Weight factor: 0.01 means pointer target has 100x less effect than other constraints
         const POINTER_TARGET_WEIGHT: f64 = 0.01;
-        
+
         if let Some(pointer_target) = &model.pointer_target {
             let target_pos_idx = pointer_target.target_position;
-            
+
             // Validate target position index
             if target_pos_idx >= transforms.len() {
-                panic!("Invalid target position index {} for pointer target", target_pos_idx);
+                panic!(
+                    "Invalid target position index {} for pointer target",
+                    target_pos_idx
+                );
             }
-            
+
             let target_transform = transforms[target_pos_idx];
             let weight = Dual::constant(POINTER_TARGET_WEIGHT);
-            
+
             match &pointer_target.pointer_position {
                 PointerPosition::TransPointer(px, py, pz) => {
                     // Get the translation from the target transform
@@ -681,7 +823,7 @@ pub fn make_residual_fn(model: &Model) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
                         Dual::constant(0.0),
                     ];
                     let target_pos = target_transform.apply(&origin);
-                    
+
                     // Compute error as difference between target position and pointer position
                     // Multiply by weight factor to make it 100x weaker than other constraints
                     // Add one residual per component (x, y, z)
@@ -693,7 +835,7 @@ pub fn make_residual_fn(model: &Model) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
                     // Get the rotation from the target transform in log space
                     // rotation.log() returns [Dual; 3] for [rx, ry, rz]
                     let target_rot_log = target_transform.rotation.log();
-                    
+
                     // Compute error as difference between target rotation and pointer rotation
                     // Multiply by weight factor to make it 100x weaker than other constraints
                     // Add one residual per component (rx, ry, rz)
@@ -703,7 +845,7 @@ pub fn make_residual_fn(model: &Model) -> impl Fn(&[Dual]) -> Vec<Dual> + '_ {
                 }
             }
         }
-        
+
         residuals
     }
 }
@@ -715,9 +857,9 @@ pub fn solve_model(
     max_iterations: usize,
     residual_tol: f64,
 ) -> Result<(Vec<f64>, f64), String> {
-    use nalgebra::{DMatrix, DVector};
     use nalgebra::linalg::LU;
-    
+    use nalgebra::{DMatrix, DVector};
+
     let num_vars = initial_x.len();
     let mut x = initial_x.to_vec();
     let mut lambda = 1e-2; // Damping parameter
@@ -726,79 +868,82 @@ pub fn solve_model(
     let max_retries = 6;
     let mut consecutive_failures = 0;
     const MAX_CONSECUTIVE_FAILURES: usize = 20; // Stop after 20 consecutive failures
-    
+
     let residual_fn = make_residual_fn(model);
-    
+
     for iteration in 0..max_iterations {
         // Evaluate residuals - convert f64 to Dual, call function, extract values
         let inputs: Vec<Dual> = x.iter().map(|&v| Dual::constant(v)).collect();
         let residuals_dual = residual_fn(&inputs);
         let residuals: Vec<f64> = residuals_dual.iter().map(|r| r.value()).collect();
         let residual_norm: f64 = residuals.iter().map(|r| r * r).sum::<f64>().sqrt();
-        
+
         // if iteration == 0 {
         //     eprintln!("Initial residual norm: {}", residual_norm);
         // }
-        
+
         if residual_norm < residual_tol {
             // eprintln!("Converged at iteration {} with residual: {}", iteration, residual_norm);
             return Ok((x, residual_norm));
         }
-        
+
         // Compute Jacobian using automatic differentiation
         let jacobian = crate::dual::jacobian(&residual_fn, &inputs);
         let num_residuals = residuals.len();
-        
+
         // Flatten jacobian to a single vector for DMatrix
         let mut jacobian_data = Vec::with_capacity(num_residuals * num_vars);
         for row in &jacobian {
             jacobian_data.extend_from_slice(row);
         }
-        
+
         let j_mat = DMatrix::from_row_slice(num_residuals, num_vars, &jacobian_data);
         let r_vec = DVector::from_iterator(num_residuals, residuals.iter().copied());
         let jt = j_mat.transpose();
         let jtj = &jt * &j_mat;
         let jtr = &jt * &r_vec;
-        
+
         // Levenberg-Marquardt: solve (J^T J + λI) δ = -J^T r
         let mut lambda_try = lambda;
         let mut step_taken = false;
-        
+
         // if iteration == 0 {
         //     eprintln!("J^T r: {:?}", jtr.as_slice());
         //     eprintln!("Residuals: {:?}", residuals);
         // }
-        
+
         for retry in 0..max_retries {
             let mut h = jtj.clone();
             h += DMatrix::identity(num_vars, num_vars) * lambda_try;
-            
+
             if let Some(delta) = LU::new(h).solve(&(-&jtr)) {
                 // Levenberg-Marquardt: x_new = x + delta (not x - delta)
                 // The equation (J^T J + λI) δ = -J^T r already has the correct sign
-                let x_trial: Vec<f64> = x.iter().zip(delta.iter()).map(|(xi, di)| xi + di).collect();
-                
+                let x_trial: Vec<f64> =
+                    x.iter().zip(delta.iter()).map(|(xi, di)| xi + di).collect();
+
                 // if iteration == 0 && retry == 0 {
                 //     eprintln!("Delta (step): {:?}", delta.as_slice());
                 //     eprintln!("x_trial: {:?}", x_trial);
                 // }
-                
+
                 // Check for NaN or infinite values
                 if x_trial.iter().any(|v| !v.is_finite()) {
                     lambda_try *= lambda_up;
                     continue;
                 }
-                
+
                 let inputs_trial: Vec<Dual> = x_trial.iter().map(|&v| Dual::constant(v)).collect();
                 let residuals_trial_dual = residual_fn(&inputs_trial);
-                let residuals_trial: Vec<f64> = residuals_trial_dual.iter().map(|r| r.value()).collect();
-                let residual_norm_trial: f64 = residuals_trial.iter().map(|r| r * r).sum::<f64>().sqrt();
-                
+                let residuals_trial: Vec<f64> =
+                    residuals_trial_dual.iter().map(|r| r.value()).collect();
+                let residual_norm_trial: f64 =
+                    residuals_trial.iter().map(|r| r * r).sum::<f64>().sqrt();
+
                 // if iteration == 0 && retry == 0 {
                 //     eprintln!("Residual norm trial: {}, current: {}", residual_norm_trial, residual_norm);
                 // }
-                
+
                 if residual_norm_trial.is_finite() && residual_norm_trial < residual_norm {
                     x = x_trial;
                     lambda = lambda_try * lambda_down;
@@ -810,14 +955,14 @@ pub fn solve_model(
                 //     eprintln!("Failed to solve linear system");
                 // }
             }
-            
+
             lambda_try *= lambda_up;
         }
-        
+
         if !step_taken {
             consecutive_failures += 1;
-            // eprintln!("No step taken at iteration {}, residual norm = {} (consecutive failures: {})", 
-                // iteration, residual_norm, consecutive_failures);
+            // eprintln!("No step taken at iteration {}, residual norm = {} (consecutive failures: {})",
+            // iteration, residual_norm, consecutive_failures);
             // Increase lambda and continue, but stop if we've had too many consecutive failures
             if consecutive_failures >= MAX_CONSECUTIVE_FAILURES {
                 // eprintln!("Stopping after {} consecutive failures without progress", consecutive_failures);
@@ -834,7 +979,7 @@ pub fn solve_model(
             }
         }
     }
-    
+
     let inputs_final: Vec<Dual> = x.iter().map(|&v| Dual::constant(v)).collect();
     let final_residuals_dual = residual_fn(&inputs_final);
     let final_residuals: Vec<f64> = final_residuals_dual.iter().map(|r| r.value()).collect();
@@ -846,47 +991,43 @@ pub fn solve_model(
 #[test]
 fn test_solve_five_bar_linkage() {
     let model = build_five_bar_linkage();
-    
+
     // Initial guess: place links to match constraints (0.1 distance)
     let mut initial_x = vec![0.0; 24]; // 4 positions * 6 DOF
-    
+
     // first_link: 0.1 unit along X from origin
     initial_x[0] = 0.1; // tx
     initial_x[5] = 0.1; // ty
-    
+
     // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
     initial_x[6] = 0.1; // tx
     initial_x[7] = 0.1; // ty
     initial_x[8] = 0.1; // z rotation is zero
-    
+
     // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
     initial_x[12] = 0.0; // tx
     initial_x[13] = 0.1; // ty
     initial_x[14] = 0.1; // z rotation is zero
-    
+
     // fourth_link: try to close the loop
     initial_x[18] = 0.05; // tx
     initial_x[19] = 0.05; // ty
     initial_x[20] = 0.05; // z rotation is zero
-    
+
     // Solve the system
-    let (solved_x, final_residual) = solve_model(
-        &model,
-        &initial_x,
-        200,
-        1e-6,
-    ).expect("Solver should run");
-    
+    let (solved_x, final_residual) =
+        solve_model(&model, &initial_x, 200, 1e-6).expect("Solver should run");
+
     // Check initial residual
     let residual_fn = make_residual_fn(&model);
     let initial_inputs: Vec<Dual> = initial_x.iter().map(|&v| Dual::constant(v)).collect();
     let initial_residuals_dual = residual_fn(&initial_inputs);
     let initial_residuals: Vec<f64> = initial_residuals_dual.iter().map(|r| r.value()).collect();
     let initial_norm: f64 = initial_residuals.iter().map(|r| r * r).sum::<f64>().sqrt();
-    
+
     println!("Initial residual norm: {}", initial_norm);
     println!("Final residual norm: {}", final_residual);
-    
+
     // Print individual residuals
     let solved_inputs: Vec<Dual> = solved_x.iter().map(|&v| Dual::constant(v)).collect();
     let final_residuals_dual = residual_fn(&solved_inputs);
@@ -896,7 +1037,7 @@ fn test_solve_five_bar_linkage() {
             println!("Residual {}: {}", i, residual);
         }
     }
-    
+
     // Verify all residuals are finite
     for (i, residual) in final_residuals.iter().enumerate() {
         assert!(
@@ -906,14 +1047,17 @@ fn test_solve_five_bar_linkage() {
             residual
         );
     }
-    
+
     // If the solver made progress, that's good
     if final_residual < initial_norm {
-        println!("Solver made progress: {} -> {}", initial_norm, final_residual);
+        println!(
+            "Solver made progress: {} -> {}",
+            initial_norm, final_residual
+        );
     } else {
         println!("Solver did not make progress. This may indicate a gradient issue.");
     }
-    
+
     // The final residual should be reasonably small (not necessarily zero due to numerical precision)
     assert!(
         final_residual < 1.0,
@@ -925,17 +1069,17 @@ fn test_solve_five_bar_linkage() {
 #[test]
 fn test_simple_example_jacobian() {
     use crate::dual;
-    
+
     let model = simple_example();
     let mut initial_x = vec![0.0; 6];
     initial_x[0] = 5.0;
     initial_x[1] = 5.0;
     initial_x[5] = 0.00001;
-    
+
     let residual_fn = make_residual_fn(&model);
     let inputs: Vec<Dual> = initial_x.iter().map(|&v| Dual::constant(v)).collect();
     let jacobian = dual::jacobian(&residual_fn, &inputs);
-    
+
     println!("\nJacobian:");
     for row in &jacobian {
         println!("{:?}", row);
@@ -945,20 +1089,19 @@ fn test_simple_example_jacobian() {
 #[test]
 fn test_five_bar_linkage_jacobian() {
     use crate::dual;
-    
+
     let model = build_five_bar_linkage();
     let mut initial_x = vec![0.0; 24];
     initial_x[0] = 0.1; // tx
     initial_x[5] = 0.99; // ty
     initial_x[5] = 0.3; // ty
-    
+
     // second_link: 0.1 unit along Y from first_link (so at 0.1, 0.1)
     initial_x[6] = 0.1; // tx
     initial_x[7] = 0.1; // ty
     initial_x[8] = 0.1; // z rotation is zero
     initial_x[9] = 0.9; // z rotation is zero
 
-    
     // third_link: 0.1 unit along -X from second_link (so at 0.0, 0.1)
     initial_x[12] = 0.0; // tx
     initial_x[13] = 0.1; // ty
@@ -966,11 +1109,11 @@ fn test_five_bar_linkage_jacobian() {
     // fourth_link: try to close the loop
     initial_x[18] = 0.05; // tx
     initial_x[19] = 0.05; // ty
-    
+
     let residual_fn = make_residual_fn(&model);
     let inputs: Vec<Dual> = initial_x.iter().map(|&v| Dual::constant(v)).collect();
     let jacobian = dual::jacobian(&residual_fn, &inputs);
-    
+
     println!("\nJacobian:");
     for row in &jacobian {
         println!("{:?}", row);
@@ -980,22 +1123,22 @@ fn test_five_bar_linkage_jacobian() {
 #[test]
 fn test_solve_simple_example() {
     let model = simple_example();
-    
+
     // Initial guess: start near origin but not exactly at it
     let mut initial_x = vec![0.0; 6]; // 1 position * 6 DOF
     initial_x[0] = 0.05; // tx - start a bit away from origin
     initial_x[1] = 0.05; // ty
-    
+
     // Check initial residual
     let residual_fn = make_residual_fn(&model);
     let initial_inputs: Vec<Dual> = initial_x.iter().map(|&v| Dual::constant(v)).collect();
     let initial_residuals_dual = residual_fn(&initial_inputs);
     let initial_residuals: Vec<f64> = initial_residuals_dual.iter().map(|r| r.value()).collect();
     let initial_norm: f64 = initial_residuals.iter().map(|r| r * r).sum::<f64>().sqrt();
-    
+
     println!("Initial residual norm: {}", initial_norm);
     println!("Initial residuals: {:?}", initial_residuals);
-    
+
     // Check jacobian at initial point
     use crate::dual;
     let jacobian = dual::jacobian(&residual_fn, &initial_inputs);
@@ -1003,17 +1146,13 @@ fn test_solve_simple_example() {
     for (i, row) in jacobian.iter().enumerate() {
         println!("  Row {}: {:?}", i, row);
     }
-    
+
     // Solve the system
-    let (solved_x, final_residual) = solve_model(
-        &model,
-        &initial_x,
-        200,
-        1e-6,
-    ).expect("Solver should run");
-    
+    let (solved_x, final_residual) =
+        solve_model(&model, &initial_x, 200, 1e-6).expect("Solver should run");
+
     println!("Final residual norm: {}", final_residual);
-    
+
     // Print individual residuals
     let solved_inputs: Vec<Dual> = solved_x.iter().map(|&v| Dual::constant(v)).collect();
     let final_residuals_dual = residual_fn(&solved_inputs);
@@ -1021,7 +1160,7 @@ fn test_solve_simple_example() {
     for (i, residual) in final_residuals.iter().enumerate() {
         println!("Residual {}: {}", i, residual);
     }
-    
+
     // Verify all residuals are finite
     for (i, residual) in final_residuals.iter().enumerate() {
         assert!(
@@ -1031,26 +1170,33 @@ fn test_solve_simple_example() {
             residual
         );
     }
-    
+
     // If the solver made progress, that's good
     if final_residual < initial_norm {
-        println!("Solver made progress: {} -> {}", initial_norm, final_residual);
+        println!(
+            "Solver made progress: {} -> {}",
+            initial_norm, final_residual
+        );
     } else {
         println!("Solver did not make progress. This may indicate a gradient issue.");
         // For now, just verify the solver ran without error
         // The solver may not converge if the jacobian is problematic
     }
-    
+
     // The final residual should be reasonably small (not necessarily zero due to numerical precision)
     assert!(
         final_residual < 1.0,
         "Final residual should be reasonably small, got {}",
         final_residual
     );
-    
+
     // Verify the solved position is approximately at the constraint distance (0.1) from origin
-    let distance = (solved_x[0] * solved_x[0] + solved_x[1] * solved_x[1] + solved_x[2] * solved_x[2]).sqrt();
-    println!("Solved position: [{}, {}, {}]", solved_x[0], solved_x[1], solved_x[2]);
+    let distance =
+        (solved_x[0] * solved_x[0] + solved_x[1] * solved_x[1] + solved_x[2] * solved_x[2]).sqrt();
+    println!(
+        "Solved position: [{}, {}, {}]",
+        solved_x[0], solved_x[1], solved_x[2]
+    );
     println!("Solved position distance from origin: {}", distance);
     // Should be close to 0.1 (the constraint magnitude), but be lenient if solver didn't converge
     if final_residual < initial_norm * 0.9 {
@@ -1142,44 +1288,36 @@ pub fn five_bar_position_tags() -> Vec<Option<String>> {
 pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
     // Build the five-bar linkage model
     let model = simple_example();
-    
+
     // Initial guess: place links to match constraints (0.1 distance)
     let mut initial_x = vec![0.0; 6]; // 1 position * 6 DOF
-    
+
     initial_x[0] = 0.3; // tx
     initial_x[1] = 0.0; // ty
     initial_x[2] = 0.3; // ty
-    
+
     // Solve the system
-    let (solved_x, _final_residual) = solve_model(
-        &model,
-        &initial_x,
-        200,
-        1e-6,
-    ).map_err(|e| format!("Solver failed: {}", e))?;
-    
+    let (solved_x, _final_residual) =
+        solve_model(&model, &initial_x, 200, 1e-6).map_err(|e| format!("Solver failed: {}", e))?;
+
     // Build transforms from solved values
     let mut transforms: Vec<RigidTransform> = Vec::new();
     transforms.push(RigidTransform::identity()); // origin
-    
+
     let num_variable_positions = model.positions.len() - 1;
     for i in 0..num_variable_positions {
         let offset = i * 6;
         transforms.push(transform_from_slice(&solved_x, offset));
     }
-    
+
     // Convert to serializable format
     let mut serialized_positions = Vec::new();
-    
+
     for (idx, transform) in transforms.iter().enumerate() {
         // Get translation from transform
         let trans = transform.translation;
-        let pos = [
-            trans.x.value(),
-            trans.y.value(),
-            trans.z.value(),
-        ];
-        
+        let pos = [trans.x.value(), trans.y.value(), trans.z.value()];
+
         // Get quaternion representation [w, x, y, z]
         let quat = transform.rotation;
         let quat_array = [
@@ -1188,14 +1326,14 @@ pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
             quat.y.value(),
             quat.z.value(),
         ];
-        
+
         // Generate tag: "origin" for index 0, "_pos_0", "_pos_1", etc. for others
         let tag = if idx == 0 {
             "origin".to_string()
         } else {
             format!("_pos_{}", idx - 1)
         };
-        
+
         serialized_positions.push(SerializedPosition {
             tag,
             transform: SerializedTransform {
@@ -1204,6 +1342,6 @@ pub fn solve_and_get_positions() -> Result<Vec<SerializedPosition>, String> {
             },
         });
     }
-    
+
     Ok(serialized_positions)
 }
