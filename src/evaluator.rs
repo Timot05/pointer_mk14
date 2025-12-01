@@ -476,15 +476,14 @@ impl Program {
             // Initialize with zeros - compile_time_indices will remain 0
             let mut values = vec![0.0; num_vars];
             
-            // Fill in values from runtime_val_index_map
+            // Fill in values from runtime_val_index_map (if they have compile-time values)
             for (index, _tag, value_opt) in runtime_val_index_map {
                 if let Some(value) = value_opt {
                     if *index < values.len() {
                         values[*index] = *value;
                     }
-                } else {
-                    return Err(format!("Runtime value at index {} has no compile-time value", index));
                 }
+                // If no compile-time value, leave it as 0.0 (already initialized)
             }
             
             Ok(values)
@@ -500,25 +499,69 @@ impl Program {
                     mask[index] = true;
                 }
             }
-            
             Ok(mask)
         }
 
-        // fn get_runtime_mask() -> Result<Vec<bool>, String> {
-        //     Err("Not yet implemented".to_string())
+        // fn get_runtime_mask(runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize, runtime_val_value_map: &RuntimeValValueMap) -> Result<Vec<bool>, String> {
+        //     let mut mask = vec![false; num_vars];
+            
+        //     for (index, tag_opt, _) in runtime_val_index_map {
+        //         // Set to true if this is a runtime variable (in the map) 
+        //         // AND the tag is not provided in runtime_val_value_map (needs to be solved)
+        //         if *index < mask.len() {
+        //             let should_solve = match tag_opt {
+        //                 Some(tag) => !runtime_val_value_map.contains_key(tag),
+        //                 None => true, // If no tag, always solve
+        //             };
+        //             if should_solve {
+        //                 mask[*index] = true;
+        //             }
+        //         }
+        //     }
+        //     Ok(mask)
         // }
 
-        // fn get_runtime_values() -> Result<RuntimeValValueMap, String> {
-        //     Err("Not yet implemented".to_string())
-        // }
+        fn get_runtime_values(solver_values: &[f64], runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, runtime_val_value_map: &RuntimeValValueMap) -> Result<Vec<(f64,bool)>, String> {
+            let mut result = solver_values.iter().map(|v| (*v, false)).collect::<Vec<(f64,bool)>>();
+            
+            for (index, tag_opt, _) in runtime_val_index_map {
+                if let Some(tag) = tag_opt {
+                    if *index < result.len() {
+                        let runtime_value = runtime_val_value_map.get(tag).copied().unwrap_or(0.0);
+                        result[*index] = (result[*index].0 + runtime_value, result[*index].1);
+                    }
+                } else {
+                    result[*index] = (result[*index].0, true);
+                }
+            }
+            
+            Ok(result)
+        }
 
         let initial_values = get_compile_time_values(&compile_time_indices, &runtime_val_index_map, num_vars)?;
         let solve_mask = get_compile_time_mask(&compile_time_indices, num_vars)?;
-        let solver_result = model.solve(&initial_values, &solve_mask)?;
+        // let solver_result = model.solve(&initial_values, &solve_mask)?;
+        // let solver_fn = model.create_runtime_solver(num_vars)?;
+        let model_owned = model.clone();
+        let solver_fn = model_owned.create_runtime_solver(num_vars)?;
+        let solver_result = solver_fn(&initial_values, &solve_mask)?;
         println!("solver_result: {:#?}", solver_result);
 
-        // Err("Not yet implemented".to_string())
-        Ok(|_map| Err("Not yet implemented".to_string()))
+        // FIXME: fix the num_vars issue here!!!
+        let solver_result_clone = solver_result.clone();
+        let runtime_val_index_map_clone = runtime_val_index_map.clone();
+        let num_vars_captured = num_vars;
+        Ok(move |runtime_values: RuntimeValValueMap| {
+            // Only use the first num_vars elements (variable values), not the node values
+            let variable_values = &solver_result_clone.values[..num_vars_captured];
+            let initial_values =
+                get_runtime_values(variable_values, &runtime_val_index_map_clone, &runtime_values)?;
+            
+            let (initial_values, runtime_mask): (Vec<f64>, Vec<bool>) = initial_values.into_iter().unzip();
+            println!("initial_values length: {}", initial_values.len());
+        
+            solver_fn(&initial_values, &runtime_mask)
+        })
     }
 
     /// Solve partial model
@@ -542,40 +585,41 @@ impl Program {
 
     /// Solve the model by evaluating the program and running the solver
     /// FIXME: should make this consistent with the rest
-    pub fn solve(&self) -> Result<SolverResult, String> {
-        let output = self.evaluate_full(None)?;
-        let model = output.model;
-        let initial_values = vec![0.0; output.num_vars];
-        let solve_mask = vec![true; output.num_vars];
-        let solver_result = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
-        let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_result);
-        Ok(solver_result)    
-    }
+    // pub fn solve(&self) -> Result<SolverResult, String> {
+    //     let output = self.evaluate_full(None)?;
+    //     let model = output.model;
+    //     let initial_values = vec![0.0; output.num_vars];
+    //     let solve_mask = vec![true; output.num_vars];
+    //     let solver_result = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
+    //     let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_result);
+    //     Ok(solver_result)    
+    // }
 
-    pub fn runtime_solve(&self, solver_result: &SolverResult) -> Result<Box<dyn Fn(RuntimeValValueMap) -> Result<SolverResult, String>>, String> {
-        let output = self.evaluate_full(Some(solver_result.clone()))?;
-        let model = output.model;
-        let runtime_val_index_map = output.runtime_val_index_map;
-        let offsets_from_solve = output.offsets_from_solve;
-        let num_vars = output.num_vars;
+    // // FIXME: I don't like boxes
+    // pub fn runtime_solve(&self, solver_result: &SolverResult) -> Result<Box<dyn Fn(RuntimeValValueMap) -> Result<SolverResult, String>>, String> {
+    //     let output = self.evaluate_full(Some(solver_result.clone()))?;
+    //     let model = output.model;
+    //     let runtime_val_index_map = output.runtime_val_index_map;
+    //     let offsets_from_solve = output.offsets_from_solve;
+    //     let num_vars = output.num_vars;
         
-        Ok(Box::new(move |runtime_values: RuntimeValValueMap| -> Result<SolverResult, String> {
-            let mut model = model.clone();
-            let mut initial_values = offsets_from_solve.clone();
+    //     Ok(Box::new(move |runtime_values: RuntimeValValueMap| -> Result<SolverResult, String> {
+    //         let mut model = model.clone();
+    //         let mut initial_values = offsets_from_solve.clone();
             
-            // Apply runtime values to the initial values
-            for (tag, value) in runtime_values {
-                if let Some(&var_idx) = runtime_val_index_map.get(&tag) {
-                    if var_idx < initial_values.len() {
-                        initial_values[var_idx] = value;
-                    }
-                }
-            }
+    //         // Apply runtime values to the initial values
+    //         for (tag, value) in runtime_values {
+    //             if let Some(&var_idx) = runtime_val_index_map.get(&tag) {
+    //                 if var_idx < initial_values.len() {
+    //                     initial_values[var_idx] = value;
+    //                 }
+    //             }
+    //         }
             
-            let solve_mask = vec![true; num_vars];
-            model.solve(&initial_values, &solve_mask)
-        }))
-    }
+    //         let solve_mask = vec![true; num_vars];
+    //         model.solve(&initial_values, &solve_mask)
+    //     }))
+    // }
 
     /// Save the program to a JSON file
     pub fn save(&self, path: &str) -> Result<(), String> {
@@ -599,69 +643,45 @@ impl Program {
 mod tests {
     use super::*;
 
-    // #[test]
-    // fn test_load_model() {
-    //     // Create a simple program with various operations
-    //     let program = Program {
-    //         operations: vec![
-    //             // Runtime value with tag and compile-time value
-    //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
-    //             // Compile-time variable (no value, Set)
-    //             Operation::OneDofTransOp(0.0, 1.0, 0.0, (None, RuntimeStatus::Set)),
-    //             // Runtime value with tag but no compile-time value
-    //             Operation::OneDofTransOp(0.0, 0.0, 1.0, (None, RuntimeStatus::Free(Some("trans2".to_string())))),
-    //             // Tie operation to node 0
-    //             Operation::Tie(None, Some(NodeId::from(0))),
-    //         ],
-    //     };
-
-    //     let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
-    //     println!("compile_time_indices: {:?}", compile_time_indices);
-    //     println!("runtime_val_index_map: {:?}", runtime_val_index_map);
-    //     println!("num_vars: {}", num_vars);
-
-    //     // Verify compile_time_indices: should have entries for operations with no value
-    //     // Operation 1: (None, Set) -> index 1
-    //     // Operation 2: (None, Free) -> index 2
-    //     assert_eq!(compile_time_indices, vec![1, 2], "Should have compile-time variables at indices 1 and 2");
-
-    //     // Verify runtime_val_index_map: should have two entries
-    //     // Index 0: trans1 with value 0.5
-    //     // Index 2: trans2 with no value
-    //     assert_eq!(runtime_val_index_map.len(), 2, "Should have two runtime variables");
-        
-    //     // Check first runtime variable (trans1)
-    //     let (idx0, tag0, val0) = &runtime_val_index_map[0];
-    //     assert_eq!(*idx0, 0, "First runtime variable should be at index 0");
-    //     assert_eq!(tag0.as_ref(), Some(&"trans1".to_string()), "First runtime variable should have tag 'trans1'");
-    //     assert_eq!(*val0, Some(0.5), "First runtime variable should have value 0.5");
-
-    //     // Check second runtime variable (trans2)
-    //     let (idx2, tag2, val2) = &runtime_val_index_map[1];
-    //     assert_eq!(*idx2, 2, "Second runtime variable should be at index 2");
-    //     assert_eq!(tag2.as_ref(), Some(&"trans2".to_string()), "Second runtime variable should have tag 'trans2'");
-    //     assert_eq!(*val2, None, "Second runtime variable should have no compile-time value");
-
-    //     // Verify total number of variables
-    //     assert_eq!(num_vars, 3, "Should have 3 total variables (indices 0, 1, 2)");
-    // }
-
     #[test]
-    fn test_provide_solver() {
-        // Create a simple program
+    fn test_load_model() {
+        // Create a simple program with various operations
         let program = Program {
             operations: vec![
                 // Runtime value with tag and compile-time value
                 Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
                 Operation::Tie(None, None),
                 // Compile-time variable (no value, Set)
-                Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
+                Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
                 Operation::Tie(None, Some(NodeId::from(0))),
                 Operation::Collapse(None, None),
             ],
         };
 
-        println!("Testing provide_solver...");
+        // let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
+        // println!("compile_time_indices: {:?}", compile_time_indices);
+        // println!("runtime_val_index_map: {:?}", runtime_val_index_map);
+        // println!("num_vars: {}", num_vars);
+
+        // // Verify compile_time_indices: should have entries for operations with no value
+        // // Operation 1: (None, Set) -> index 1
+        // assert_eq!(compile_time_indices, vec![1], "Should have compile-time variable at index 1");
+
+        // // Verify runtime_val_index_map: should have one entry
+        // // Index 0: trans1 with value 0.5
+        // assert_eq!(runtime_val_index_map.len(), 1, "Should have one runtime variable");
+        
+        // // Check runtime variable (trans1)
+        // let (idx0, tag0, val0) = &runtime_val_index_map[0];
+        // assert_eq!(*idx0, 0, "Runtime variable should be at index 0");
+        // assert_eq!(tag0.as_ref(), Some(&"trans1".to_string()), "Runtime variable should have tag 'trans1'");
+        // assert_eq!(*val0, Some(0.5), "Runtime variable should have value 0.5");
+
+        // // Verify total number of variables
+        // assert_eq!(num_vars, 2, "Should have 2 total variables (indices 0, 1)");
+
+        // Test provide_solver
+        println!("\nTesting provide_solver...");
         let solver_fn = program.provide_solver().unwrap();
         
         println!("\nCalling solver with runtime values...");
@@ -669,9 +689,39 @@ mod tests {
             ("trans1".to_string(), 1.0),
         ]);
         
+        let start = std::time::Instant::now();
         let result = solver_fn(runtime_values);
+        let duration = start.elapsed();
+        println!("Solver took: {:?}", duration);
         println!("Solver result: {:#?}", result);
     }
+
+    // #[test]
+    // fn test_provide_solver() {
+    //     // Create a simple program
+    //     let program = Program {
+    //         operations: vec![
+    //             // Runtime value with tag and compile-time value
+    //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
+    //             Operation::Tie(None, None),
+    //             // Compile-time variable (no value, Set)
+    //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
+    //             Operation::Tie(None, Some(NodeId::from(0))),
+    //             Operation::Collapse(None, None),
+    //         ],
+    //     };
+
+    //     println!("Testing provide_solver...");
+    //     let solver_fn = program.provide_solver().unwrap();
+        
+    //     println!("\nCalling solver with runtime values...");
+    //     let runtime_values = HashMap::from([
+    //         ("trans1".to_string(), 1.0),
+    //     ]);
+        
+    //     let result = solver_fn(runtime_values);
+    //     println!("Solver result: {:#?}", result);
+    // }
 }
 
 
