@@ -167,11 +167,6 @@ impl Model {
         &self.nodes[node_id.0]
     }
 
-    pub fn get_node_mut(&mut self, node_id: NodeId) -> &mut Node {
-        // This is safe because NodeId is just an index
-        unsafe { &mut *(&mut self.nodes[node_id.0] as *mut Node) }
-    }
-
     // Operation builders
     pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
         let op = Operation {
@@ -541,8 +536,7 @@ fn eval_op(op: &SolveOp, x: &[Dual]) -> RigidTransform {
 }
 
 fn get_node_position(node_id: NodeId, num_vars: usize, x: &[Dual]) -> RigidTransform {
-    let node_idx = node_id.0;
-    let offset = num_vars + node_idx * 6;
+    let offset = num_vars + node_id.0 * 6;
     let translation = DualTranslation::new(x[offset], x[offset + 1], x[offset + 2]);
     let rotation = Quaternion::exp(&[x[offset + 3], x[offset + 4], x[offset + 5]]);
     RigidTransform::new(rotation, translation)
@@ -639,21 +633,16 @@ fn make_residual_fn(
     operation_store: OperationStore,
     num_vars: usize,
 ) -> Result<impl Fn(&[Dual]) -> Vec<Dual> + 'static, String> {
-    let node_store_cloned = node_store;
-    let operation_store_cloned = operation_store;
-    let chain_cache = build_operation_chain_map(&node_store_cloned, &operation_store_cloned)?;
+    let chain_cache = build_operation_chain_map(&node_store, &operation_store)?;
 
     Ok(move |x: &[Dual]| -> Vec<Dual> {
-        node_store_cloned.iter()
+        node_store.iter()
             .flat_map(|node| {
-                // Get the node's own position
-                let node_pos = get_node_position(node.id, num_vars, x);
-                
                 // Compute transforms from all chains converging to this node
-                let mut transforms: Vec<RigidTransform> = node.previous.iter()
+                let transforms: Vec<RigidTransform> = node.previous.iter()
                     .filter_map(|&op_id| {
                         if let Some(chain) = chain_cache.get(&op_id.index()) {
-                            Some(apply_operation_chain(chain, &operation_store_cloned, num_vars, x))
+                            Some(apply_operation_chain(chain, &operation_store, num_vars, x))
                         } else {
                             eprintln!(
                                 "Operation {} referenced by node {} missing from chain cache",
@@ -663,17 +652,15 @@ fn make_residual_fn(
                             None
                         }
                     })
+                    .chain(Some(get_node_position(node.id, num_vars, x)))
                     .collect();
                 
-                // Add the node's own position to the transforms list
-                transforms.push(node_pos);
-                
-                if transforms.is_empty() {
+                if transforms.len() <= 1 {
                     return vec![];
                 }
                 let mean_transform = mean_rigid_transform(&transforms);
                 transforms.into_iter()
-                    .flat_map(|transform| error_between(&transform, &mean_transform))
+                    .flat_map(move |t| error_between(&t, &mean_transform))
                     .collect::<Vec<Dual>>()
             })
             .collect()
