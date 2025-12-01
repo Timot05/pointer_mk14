@@ -1,7 +1,6 @@
 pub mod constraint;
 pub mod dual;
 pub mod loads;
-pub mod macros;
 pub mod quaternion;
 pub mod rigid_transform;
 pub mod translation;

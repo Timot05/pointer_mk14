@@ -6,7 +6,6 @@ use pointer_mk14::translation::Translation;
 mod constraint;
 
 mod dual;
-mod macros;
 mod quaternion;
 mod rigid_transform;
 mod translation;
