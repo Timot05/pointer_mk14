@@ -296,21 +296,20 @@ impl From<f64> for Dual {
 }
 
 /// Compute the Jacobian matrix of a vector-valued function using forward-mode AD.
-#[allow(dead_code)]
-pub fn jacobian<F>(f: F, inputs: &[Dual]) -> Vec<Vec<f64>>
+pub fn jacobian<F>(f: F, inputs: &[Dual]) -> Result<Vec<Vec<f64>>, String>
 where
     F: Fn(&[Dual]) -> Vec<Dual>,
 {
     let n = inputs.len();
     if n == 0 {
-        return Vec::new();
+        return Err("inputs is empty".to_string());
     }
 
     let input_values: Vec<f64> = inputs.iter().map(|d| d.value).collect();
     let dual_inputs: Vec<Dual> = input_values.iter().map(|&v| Dual::new(v, 0.0)).collect();
     let m = f(&dual_inputs).len();
     if m == 0 {
-        return Vec::new();
+        return Err("f returned an empty vector".to_string());
     }
 
     let mut result = vec![vec![0.0; n]; m];
@@ -326,5 +325,129 @@ where
         }
     }
 
-    result
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // --- basic Dual arithmetic -------------------------------------------------
+
+    #[test]
+    fn test_add() {
+        let a = Dual::new(2.0, 1.0);
+        let b = Dual::new(3.0, 5.0);
+        let c = a + b;
+        assert_eq!(c.value, 5.0);
+        assert_eq!(c.derivative, 6.0);
+    }
+
+    #[test]
+    fn test_mul() {
+        let a = Dual::new(2.0, 1.0);
+        let b = Dual::new(5.0, 2.0);
+        let c = a * b;
+        assert_eq!(c.value, 10.0);
+        assert_eq!(c.derivative, 2.0 * 2.0 + 1.0 * 5.0); // 9
+    }
+
+    #[test]
+    fn test_sin() {
+        let x = Dual::new(0.5, 1.0);
+        let y = x.sin();
+        assert!((y.value - 0.5_f64.sin()).abs() < 1e-12);
+        assert!((y.derivative - 0.5_f64.cos()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_exp() {
+        let x = Dual::new(1.0, 1.0);
+        let y = x.exp();
+        assert!((y.value - std::f64::consts::E).abs() < 1e-12);
+        assert!((y.derivative - std::f64::consts::E).abs() < 1e-12);
+    }
+
+    // --- Jacobian tests --------------------------------------------------------
+
+    #[test]
+    fn test_jacobian_scalar_function() {
+        // f(x) = x^2
+        let f = |x: &[Dual]| vec![x[0] * x[0]];
+
+        let inputs = vec![Dual::new(3.0, 0.0)];
+        let jac = jacobian(f, &inputs).unwrap();
+
+        assert_eq!(jac.len(), 1);    // 1 output
+        assert_eq!(jac[0].len(), 1); // 1 input
+        assert!((jac[0][0] - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_jacobian_vector_function() {
+        // f(x, y) = [ x + y,
+        //             x * y ]
+        let f = |x: &[Dual]| vec![
+            x[0] + x[1],
+            x[0] * x[1],
+        ];
+
+        let inputs = vec![
+            Dual::new(2.0, 0.0),
+            Dual::new(3.0, 0.0),
+        ];
+
+        let jac = jacobian(f, &inputs).unwrap();
+
+        // jacobian should be:
+        // [ 1   1  ]   df1/dx = 1, df1/dy = 1
+        // [ 3   2  ]   df2/dx = y = 3, df2/dy = x = 2
+
+        assert_eq!(jac.len(), 2);
+        assert_eq!(jac[0], vec![1.0, 1.0]);
+        assert_eq!(jac[1], vec![3.0, 2.0]);
+    }
+
+    #[test]
+    fn test_jacobian_two_inputs_three_outputs() {
+        // f(x, y) = [ x, y, x*y ]
+        let f = |x: &[Dual]| vec![
+            x[0],
+            x[1],
+            x[0] * x[1],
+        ];
+
+        let inputs = vec![
+            Dual::new(4.0, 0.0),
+            Dual::new(5.0, 0.0),
+        ];
+
+        let jac = jacobian(f, &inputs).unwrap();
+
+        // Should be:
+        // [ 1   0 ]
+        // [ 0   1 ]
+        // [ 5   4 ]
+
+        assert_eq!(jac.len(), 3);
+
+        assert_eq!(jac[0], vec![1.0, 0.0]);
+        assert_eq!(jac[1], vec![0.0, 1.0]);
+        assert_eq!(jac[2], vec![5.0, 4.0]);
+    }
+
+    #[test]
+    fn test_jacobian_empty_input() {
+        let f = |_x: &[Dual]| vec![Dual::constant(1.0)];
+        let result = jacobian(f, &[]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_jacobian_empty_output() {
+        let f = |_x: &[Dual]| vec![];
+        let inputs = vec![Dual::new(1.0, 0.0)];
+        let result = jacobian(f, &inputs);
+        assert!(result.is_err());
+    }
 }

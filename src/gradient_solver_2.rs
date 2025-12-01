@@ -788,7 +788,7 @@ fn inner_gauss_newton_solve(
             break;
         }
 
-        let jacobian = dual::jacobian(&residual_fn, &inputs);
+        let jacobian = dual::jacobian(&residual_fn, &inputs)?;
         let m = residual.len();
         let n = x.len();
 

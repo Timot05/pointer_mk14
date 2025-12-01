@@ -746,7 +746,7 @@ pub fn solve_model(
         }
         
         // Compute Jacobian using automatic differentiation
-        let jacobian = crate::dual::jacobian(&residual_fn, &inputs);
+        let jacobian = crate::dual::jacobian(&residual_fn, &inputs)?;
         let num_residuals = residuals.len();
         
         // Flatten jacobian to a single vector for DMatrix

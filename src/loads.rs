@@ -250,7 +250,8 @@ impl LoadSystem {
             self.build_residuals(vars)
                 .expect("load system contains invalid constraint")
         };
-        Ok(dual::jacobian(residual_fn, q))
+        let jacobian = dual::jacobian(residual_fn, q)?;
+        Ok(jacobian)
     }
 }
 
