@@ -366,28 +366,6 @@ mod tests {
             ],
         };
 
-        // let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
-        // println!("compile_time_indices: {:?}", compile_time_indices);
-        // println!("runtime_val_index_map: {:?}", runtime_val_index_map);
-        // println!("num_vars: {}", num_vars);
-
-        // // Verify compile_time_indices: should have entries for operations with no value
-        // // Operation 1: (None, Set) -> index 1
-        // assert_eq!(compile_time_indices, vec![1], "Should have compile-time variable at index 1");
-
-        // // Verify runtime_val_index_map: should have one entry
-        // // Index 0: trans1 with value 0.5
-        // assert_eq!(runtime_val_index_map.len(), 1, "Should have one runtime variable");
-        
-        // // Check runtime variable (trans1)
-        // let (idx0, tag0, val0) = &runtime_val_index_map[0];
-        // assert_eq!(*idx0, 0, "Runtime variable should be at index 0");
-        // assert_eq!(tag0.as_ref(), Some(&"trans1".to_string()), "Runtime variable should have tag 'trans1'");
-        // assert_eq!(*val0, Some(0.5), "Runtime variable should have value 0.5");
-
-        // // Verify total number of variables
-        // assert_eq!(num_vars, 2, "Should have 2 total variables (indices 0, 1)");
-
         // Test provide_solver
         println!("\nTesting provide_solver...");
         let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
