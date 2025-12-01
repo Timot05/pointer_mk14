@@ -18,6 +18,7 @@ struct SceneState {
     dragging_operation: Option<usize>, // Track which operation is being dragged
     save_filename: String, // Filename for save/load
     runtime_values: std::collections::HashMap<String, f64>, // Runtime variable values by tag
+    use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
 }
 
 fn main() {
@@ -56,6 +57,7 @@ fn main() {
             dragging_operation: None,
             save_filename: "program.json".to_string(),
             runtime_values: std::collections::HashMap::new(),
+            use_runtime_mode: false,
         })
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
         .add_plugins((
@@ -121,18 +123,22 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
         state.needs_solve = false;
         state.error_message = None;
         
-        // Always use runtime solver - clone runtime values before borrowing state
-        let runtime_values_clone = state.runtime_values.clone();
-        
-        // Get runtime solver function (this borrows state.program immutably)
-        let solver_result = state.program.get_runtime_solved_model()
-            .and_then(|solver_fn| solver_fn(runtime_values_clone));
+        let solver_result = if state.use_runtime_mode {
+            // Use runtime solver - clone runtime values before borrowing state
+            let runtime_values_clone = state.runtime_values.clone();
+            state.program.get_runtime_solved_model()
+                .and_then(|solver_fn| solver_fn(runtime_values_clone))
+        } else {
+            // Use compile-time solver
+            state.program.get_compile_time_solved_model()
+                .map(|(solved_model, _)| solved_model)
+        };
         
         // Now we can mutate state
         match solver_result {
             Ok(solved_model) => {
                 state.solved_model = Some(solved_model);
-                println!("  Solver converged!");
+                println!("  Solver converged! (Mode: {})", if state.use_runtime_mode { "Runtime" } else { "Compile-time" });
             }
             Err(e) => {
                 state.error_message = Some(format!("Solver error: {}", e));
@@ -585,6 +591,18 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                             } else {
                                 ui.label("Values: Variable (Free)");
                             }
+                            
+                            ui.separator();
+                            ui.label("Runtime Status:");
+                            
+                            // Runtime status toggle for all values
+                            let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_));
+                            let mut new_is_runtime = is_runtime;
+                            if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+                                *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                changed = true;
+                            }
                         }
                         Operation::ThreeDofRotOp(v1, v2, v3) => {
                             ui.label("3-DOF Rotation");
@@ -625,6 +643,19 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                                 }
                             } else {
                                 ui.label("Values: Variable (Free)");
+                            }
+                            
+                            ui.separator();
+                            ui.label("Runtime Status:");
+                            
+                            // Runtime status toggle for all values
+                            let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_)) || matches!(v3.1, RuntimeStatus::Free(_));
+                            let mut new_is_runtime = is_runtime;
+                            if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+                                *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                *v3 = (v3.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                changed = true;
                             }
                         }
                         Operation::OneDofTransOp(x, y, z, value) => {
@@ -718,6 +749,18 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                             } else {
                                 ui.label("Values: Variable (Free)");
                             }
+                            
+                            ui.separator();
+                            ui.label("Runtime Status:");
+                            
+                            // Runtime status toggle for all values
+                            let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_));
+                            let mut new_is_runtime = is_runtime;
+                            if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+                                *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                changed = true;
+                            }
                         }
                         Operation::ThreeDofTransOp(v1, v2, v3) => {
                             ui.label("3-DOF Translation");
@@ -758,6 +801,19 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                                 }
                             } else {
                                 ui.label("Values: Variable (Free)");
+                            }
+                            
+                            ui.separator();
+                            ui.label("Runtime Status:");
+                            
+                            // Runtime status toggle for all values
+                            let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_)) || matches!(v3.1, RuntimeStatus::Free(_));
+                            let mut new_is_runtime = is_runtime;
+                            if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+                                *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                *v3 = (v3.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+                                changed = true;
                             }
                         }
                         Operation::Collapse(op1_opt, target_opt) => {
@@ -997,6 +1053,16 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             
             // Runtime Variables Section
             ui.separator();
+            ui.heading("3D View Mode");
+            
+            // Toggle between compile-time and runtime mode
+            let mut use_runtime_mode = state.use_runtime_mode;
+            if ui.checkbox(&mut use_runtime_mode, "Runtime Mode (use runtime solver)").changed() {
+                state.use_runtime_mode = use_runtime_mode;
+                state.needs_solve = true;
+            }
+            
+            ui.separator();
             ui.heading("Runtime Variables");
             
             // Collect all runtime variables with tags from the program
@@ -1028,7 +1094,10 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                         ui.label(format!("{}:", tag));
                         if ui.add(egui::Slider::new(&mut value_mut, -10.0..=10.0).text("")).changed() {
                             state.runtime_values.insert(tag.clone(), value_mut);
-                            state.needs_solve = true;
+                            // Only trigger solve if in runtime mode
+                            if state.use_runtime_mode {
+                                state.needs_solve = true;
+                            }
                         }
                         ui.label(format!("{:.3}", value_mut));
                     });
