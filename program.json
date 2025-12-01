@@ -5,8 +5,7 @@
         0.0,
         1.0,
         0.0,
-        0.08,
-        [false, null]
+        [0.08, "Set"]
       ]
     },
     {
@@ -20,8 +19,7 @@
         0.0,
         0.0,
         1.0,
-        -0.04,
-        [false, null]
+        [-0.04, "Set"]
       ]
     },
     {
@@ -31,7 +29,10 @@
       ]
     },
     {
-      "TwoDofTransOp": null
+      "TwoDofTransOp": [
+        [null, "Set"],
+        [null, "Set"]
+      ]
     },
     {
       "Compose": [
@@ -44,8 +45,7 @@
         0.0,
         1.0,
         0.0,
-        0.09,
-        [false, null]
+        [0.09, "Set"]
       ]
     },
     {
@@ -59,8 +59,7 @@
         0.0,
         0.0,
         1.0,
-        null,
-        [false, null]
+        [null, "Set"]
       ]
     },
     {
@@ -80,8 +79,7 @@
         1.0,
         0.0,
         0.0,
-        0.02,
-        [false, null]
+        [0.02, "Set"]
       ]
     },
     {
@@ -95,7 +93,7 @@
         1.0,
         0.0,
         0.0,
-        0.2
+        [0.2, "Set"]
       ]
     },
     {
@@ -109,7 +107,7 @@
         1.0,
         0.0,
         0.0,
-        0.0
+        [0.0, "Set"]
       ]
     },
     {
@@ -123,7 +121,7 @@
         0.0,
         0.0,
         1.0,
-        0.0
+        [0.0, "Set"]
       ]
     },
     {
@@ -137,8 +135,7 @@
         0.0,
         1.0,
         0.0,
-        0.5,
-        [false, null]
+        [0.5, "Set"]
       ]
     },
     {
@@ -152,7 +149,7 @@
         1.0,
         0.0,
         0.0,
-        0.2
+        [0.2, "Set"]
       ]
     },
     {
@@ -166,8 +163,7 @@
         0.0,
         1.0,
         0.0,
-        -0.1,
-        [false, null]
+        [-0.1, "Set"]
       ]
     },
     {
@@ -181,8 +177,7 @@
         1.0,
         0.0,
         0.0,
-        0.02,
-        [false, null]
+        [0.02, "Set"]
       ]
     },
     {
@@ -192,7 +187,11 @@
       ]
     },
     {
-      "ThreeDofRotOp": null
+      "ThreeDofRotOp": [
+        [null, "Set"],
+        [null, "Set"],
+        [null, "Set"]
+      ]
     },
     {
       "Compose": [
@@ -205,8 +204,7 @@
         0.0,
         1.0,
         0.0,
-        null,
-        [false, null]
+        [null, "Set"]
       ]
     },
     {
@@ -216,7 +214,11 @@
       ]
     },
     {
-      "ThreeDofRotOp": null
+      "ThreeDofRotOp": [
+        [null, "Set"],
+        [null, "Set"],
+        [null, "Set"]
+      ]
     },
     {
       "Compose": [
@@ -235,8 +237,7 @@
         1.0,
         0.0,
         0.0,
-        -0.02,
-        [false, null]
+        [-0.02, "Set"]
       ]
     },
     {
@@ -246,7 +247,11 @@
       ]
     },
     {
-      "ThreeDofRotOp": null
+      "ThreeDofRotOp": [
+        [null, "Set"],
+        [null, "Set"],
+        [null, "Set"]
+      ]
     },
     {
       "Compose": [
@@ -259,8 +264,7 @@
         0.0,
         0.0,
         1.0,
-        null,
-        [false, null]
+        [null, "Set"]
       ]
     },
     {
@@ -270,7 +274,11 @@
       ]
     },
     {
-      "ThreeDofRotOp": null
+      "ThreeDofRotOp": [
+        [null, "Set"],
+        [null, "Set"],
+        [null, "Set"]
+      ]
     },
     {
       "Compose": [
@@ -283,8 +291,7 @@
         1.0,
         0.0,
         0.0,
-        -0.02,
-        [false, null]
+        [-0.02, "Set"]
       ]
     },
     {

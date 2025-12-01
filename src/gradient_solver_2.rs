@@ -292,43 +292,74 @@ impl Model {
 
     // Solver functions
 
+    // pub fn create_runtime_solver(
+    //     &self,
+    //     num_vars: usize
+    // ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String> + 'static, String> {
+    //     let num_nodes_vars = self.nodes.len() * 6;
+    
+    //     // Values captured by the closure must be cloneable inside it
+    //     let initial_node_values = vec![0.0; num_nodes_vars];
+    
+    //     let mut node_solve_mask = vec![true; num_nodes_vars];
+    //     for i in 0..6 {
+    //         node_solve_mask[i] = false; // Fix origin node
+    //     }
+    
+    //     let config = SolverConfig::default();
+    //     let solver = build_gauss_newton_solver(&self.nodes, &self.operations, num_vars, config)?;
+    
+    //     Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
+    //         // Clone to avoid moving capture
+    //         let full_initial = [
+    //             initial_values.to_vec(),
+    //             initial_node_values.clone()
+    //         ].concat();
+    
+    //         let full_mask = [
+    //             solve_mask.to_vec(),
+    //             node_solve_mask.clone()
+    //         ].concat();
+    
+    //         solver(&full_initial, &full_mask)
+    //     })
+    // }
     pub fn create_runtime_solver(
-        &self,
+        self,
         num_vars: usize
-    ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
-        let num_nodes_vars = self.nodes.len() * 6;
+    ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String> + 'static, String> {
+        let nodes = self.nodes.clone();
+        let ops   = self.operations.clone();
     
-        // Values captured by the closure must be cloneable inside it
+        let num_nodes_vars = nodes.len() * 6;
+    
         let initial_node_values = vec![0.0; num_nodes_vars];
-    
         let mut node_solve_mask = vec![true; num_nodes_vars];
-        for i in 0..6 {
-            node_solve_mask[i] = false; // Fix origin node
-        }
+        for i in 0..6 { node_solve_mask[i] = false; }
     
         let config = SolverConfig::default();
-        let solver = build_gauss_newton_solver(&self.nodes, &self.operations, num_vars, config)?;
+        let solver = build_gauss_newton_solver(nodes, ops, num_vars, config)?;
     
         Ok(move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
-            // Clone to avoid moving capture
             let full_initial = [
                 initial_values.to_vec(),
-                initial_node_values.clone()
+                initial_node_values.clone(),
             ].concat();
     
             let full_mask = [
                 solve_mask.to_vec(),
-                node_solve_mask.clone()
+                node_solve_mask.clone(),
             ].concat();
     
             solver(&full_initial, &full_mask)
         })
     }
+    
 
-    #[deprecated]
-    pub fn solve(&self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
-        self.create_runtime_solver(initial_values.len())?(initial_values, solve_mask)
-    }
+    // #[deprecated]
+    // pub fn solve(&self, initial_values: &[f64], solve_mask: &[bool]) -> Result<SolverResult, String> {
+    //     self.create_runtime_solver(initial_values.len())?(initial_values, solve_mask)
+    // }
 
     pub fn num_nodes(&self) -> usize {
         self.nodes.len()
@@ -641,12 +672,12 @@ fn apply_operation_chain(
 }
 
 fn make_residual_fn(
-    node_store: &NodeStore,
-    operation_store: &OperationStore,
+    node_store: NodeStore,
+    operation_store: OperationStore,
     num_vars: usize,
 ) -> Result<impl Fn(&[Dual]) -> Vec<Dual> + 'static, String> {
-    let node_store_cloned = node_store.clone();
-    let operation_store_cloned = operation_store.clone();
+    let node_store_cloned = node_store;
+    let operation_store_cloned = operation_store;
     let chain_cache = build_operation_chain_map(&node_store_cloned, &operation_store_cloned)?;
 
     Ok(move |x: &[Dual]| -> Vec<Dual> {
@@ -750,16 +781,16 @@ pub fn gauss_newton_solve(
     solve_mask: &[bool],
     config: &SolverConfig,
 ) -> Result<SolverResult, String> {
-    let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
+    let residual_fn = make_residual_fn(node_store.clone(), operation_store.clone(), num_vars)?;
     inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, config)
 }
 
 pub fn build_gauss_newton_solver(
-    node_store: &NodeStore,
-    operation_store: &OperationStore,
+    node_store: NodeStore,
+    operation_store: OperationStore,
     num_vars: usize,
     config: SolverConfig,
-) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String>, String> {
+) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String> + 'static, String> {
     // we precompute the residual function to avoid recomputing it for each solve
     let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
     let config_clone = config.clone();
