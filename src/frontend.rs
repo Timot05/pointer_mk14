@@ -486,15 +486,15 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             if let Some(selected_idx) = state.selected_operation {
                 if selected_idx < state.program.operations.len() {
                     // Get available IDs by loading the model
-                    let (_, _, _, model) = match state.program.load_model() {
+                    let program_status = match state.program.load_program_into_model(None) {
                         Ok(result) => result,
                         Err(_) => {
                             // If loading fails, skip property editing
                             return;
                         }
                     };
-                    let available_ops = model.get_operation_ids();
-                    let available_nodes = model.get_node_ids();
+                    let available_ops = program_status.model.get_operation_ids();
+                    let available_nodes = program_status.model.get_node_ids();
                     
                     let op = &mut state.program.operations[selected_idx];
                     let mut changed = false;
@@ -1067,7 +1067,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             
             // Collect all runtime variables with tags from the program
             let runtime_vars = {
-                let (_, runtime_val_index_map, _, _) = match state.program.load_model() {
+                let program_status = match state.program.load_program_into_model(None) {
                     Ok(result) => result,
                     Err(_) => {
                         ui.label("Failed to load model");
@@ -1076,7 +1076,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 };
                 
                 // Extract tags from runtime_val_index_map
-                runtime_val_index_map
+                program_status.runtime_val_index_map
                     .iter()
                     .filter_map(|(_, tag_opt, _)| {
                         tag_opt.as_ref().map(|tag| tag.clone())

@@ -723,17 +723,17 @@ fn solve_linear_system(matrix: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVec
     LU::new(matrix.clone()).solve(rhs)
 }
 
-pub fn gauss_newton_solve(
-    node_store: &NodeStore,
-    operation_store: &OperationStore,
-    num_vars: usize,
-    initial_values: &[f64],
-    solve_mask: &[bool],
-    config: &SolverConfig,
-) -> Result<SolverResult, String> {
-    let residual_fn = make_residual_fn(node_store.clone(), operation_store.clone(), num_vars)?;
-    inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, config)
-}
+// pub fn gauss_newton_solve(
+//     node_store: NodeStore,
+//     operation_store: OperationStore,
+//     num_vars: usize,
+//     initial_values: &[f64],
+//     solve_mask: &[bool],
+//     config: &SolverConfig,
+// ) -> Result<SolverResult, String> {
+//     let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
+//     inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, config)
+// }
 
 pub fn build_gauss_newton_solver(
     node_store: NodeStore,

@@ -39,19 +39,19 @@ pub struct Program {
     pub operations: Vec<Operation>,
 }
 
-pub struct ProgramOutput {
+pub struct ProgramStatus {
     pub model: Model,
     pub stack: Vec<StackItem>,
     pub num_vars: usize,
-    pub runtime_val_index_map: HashMap<String, usize>,
-    pub offsets_from_solve: Vec<f64>, // offset to apply from the solved values
+    pub compile_time_indices: Vec<usize>,
+    pub runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)>, // index, tag, value if given at runtime
 }
 
 type RuntimeValValueMap = HashMap<String, f64>;
 
 impl Program {
 
-    pub fn load_model(&self) -> Result<(Vec<usize>, Vec<(usize, Option<String>, Option<f64>)>, usize, Model), String> {
+    pub fn load_program_into_model(&self, up_to_index: Option<usize>) -> Result<ProgramStatus, String> {
         let mut compile_time_indices: Vec<usize> = Vec::new();
         let mut runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)> = Vec::new(); // index, tag, value if given at compile time
         let mut current_index: usize = 0;
@@ -119,7 +119,8 @@ impl Program {
             value_entry
         };
 
-        for (idx, op) in self.operations.iter().enumerate() {
+        // load up to the given index or read the whole program if no index is given
+        for (idx, op) in self.operations.iter().take(up_to_index.unwrap_or(self.operations.len())).enumerate() {
             match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
                     let value_entry = handle_value(value.clone());
@@ -206,17 +207,23 @@ impl Program {
             }
         }
         
-        Ok((compile_time_indices, runtime_val_index_map, current_index, model))
+        Ok(ProgramStatus {
+            model,
+            stack,
+            num_vars: current_index,
+            compile_time_indices,
+            runtime_val_index_map,
+        })
     }
 
-    fn compile_solve(compile_time_indices: &Vec<usize>, runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize, model: &Model) -> Result<SolverResult, String> {
+    fn compile_solve(program_status: &ProgramStatus) -> Result<SolverResult, String> {
         // FIXME: should probably test this function. I think it fails if value is none in runtime. Can also use a nicer masking technique.
-        fn get_compile_time_values(_compile_time_indices: &Vec<usize>, runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize) -> Result<Vec<f64>, String> {
+        fn get_compile_time_values(program_status: &ProgramStatus) -> Result<Vec<f64>, String> {
             // Initialize with zeros - compile_time_indices will remain 0
-            let mut values = vec![0.0; num_vars];
+            let mut values = vec![0.0; program_status.num_vars];
             
             // Fill in values from runtime_val_index_map (if they have compile-time values)
-            for (index, _tag, value_opt) in runtime_val_index_map {
+            for (index, _tag, value_opt) in &program_status.runtime_val_index_map {
                 if let Some(value) = value_opt {
                     if *index < values.len() {
                         values[*index] = *value;
@@ -228,22 +235,22 @@ impl Program {
             Ok(values)
         }
 
-        fn get_compile_time_mask(compile_time_indices: &Vec<usize>, num_vars: usize) -> Result<Vec<bool>, String> {
+        fn get_compile_time_mask(program_status: &ProgramStatus) -> Result<Vec<bool>, String> {
             // Initialize with false
-            let mut mask = vec![false; num_vars];
+            let mut mask = vec![false; program_status.num_vars];
             
             // Set true for all compile-time indices
-            for &index in compile_time_indices {
+            for &index in &program_status.compile_time_indices {
                 if index < mask.len() {
                     mask[index] = true;
                 }
             }
             Ok(mask)
         }
-        let solver_fn = model.clone().create_runtime_solver(num_vars)?;
+        let solver_fn = program_status.model.clone().create_runtime_solver(program_status.num_vars)?;
 
-        let initial_values = get_compile_time_values(&compile_time_indices, &runtime_val_index_map, num_vars)?;
-        let solve_mask = get_compile_time_mask(&compile_time_indices, num_vars)?;
+        let initial_values = get_compile_time_values(program_status)?;
+        let solve_mask = get_compile_time_mask(program_status)?;
         let solver_result = solver_fn(&initial_values, &solve_mask)?;
 
         Ok(solver_result)
@@ -273,7 +280,14 @@ impl Program {
         let model_clone = model.clone();
         let solver_fn = model_clone.create_runtime_solver(num_vars)?;
 
-        let solver_result = Self::compile_solve(&compile_time_indices, &runtime_val_index_map, num_vars, &model)?;
+        let program_status = ProgramStatus {
+            model: model.clone(),
+            stack: vec![],
+            num_vars,
+            compile_time_indices: compile_time_indices.clone(),
+            runtime_val_index_map: runtime_val_index_map.clone(),
+        };
+        let solver_result = Self::compile_solve(&program_status)?;
 
         // FIXME: fix the num_vars issue here!!!
         let solver_result_clone = solver_result.clone();
@@ -292,10 +306,11 @@ impl Program {
     }
 
     pub fn get_runtime_solved_model(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolvedModel, String>, String> {
-        let (compile_time_indices, runtime_val_index_map, num_vars, model) = self.load_model()?;
-        let model_clone_for_solver = model.clone();
-        let runtime_solver_fn = self.provide_runtime_solver(compile_time_indices, runtime_val_index_map, num_vars, model_clone_for_solver)?;
-        let model_clone = model.clone();
+        let program_status = self.load_program_into_model(None)?;
+        let model_clone_for_solver = program_status.model.clone();
+        let runtime_solver_fn = self.provide_runtime_solver(program_status.compile_time_indices, program_status.runtime_val_index_map, program_status.num_vars, model_clone_for_solver)?;
+        let model_clone = program_status.model.clone();
+        let num_vars = program_status.num_vars;
         Ok(move |runtime_values: RuntimeValValueMap| {
             let solver_result = runtime_solver_fn(runtime_values)?;
             let solved_model = SolvedModel::build_from_model(&model_clone, num_vars, &solver_result);
@@ -304,10 +319,10 @@ impl Program {
     }
 
     pub fn get_compile_time_solved_model(&self) -> Result<(SolvedModel, Vec<StackItem>), String> {
-        let (compile_time_indices, runtime_val_index_map, num_vars, model) = self.load_model()?;
-        let solver_result = Self::compile_solve(&compile_time_indices, &runtime_val_index_map, num_vars, &model)?;
-        let solved_model = SolvedModel::build_from_model(&model, num_vars, &solver_result);
-        Ok((solved_model, vec![]))
+        let program_status = self.load_program_into_model(None)?;
+        let solver_result = Self::compile_solve(&program_status)?;
+        let solved_model = SolvedModel::build_from_model(&program_status.model, program_status.num_vars, &solver_result);
+        Ok((solved_model, program_status.stack))
     }   
 
     /// Solve partial model
@@ -323,7 +338,7 @@ impl Program {
     }
 
     /// Evaluate the full program
-    pub fn evaluate_full(&self, solver_state_o: Option<SolverResult>) -> Result<ProgramOutput, String> {
+    pub fn evaluate_full(&self, solver_state_o: Option<SolverResult>) -> Result<ProgramStatus, String> {
         // let output = self.evaluate(self.operations.len(), solver_state_o)?;
         // Ok(output)
         Err("Not yet implemented".to_string())
@@ -368,8 +383,8 @@ mod tests {
 
         // Test provide_solver
         println!("\nTesting provide_solver...");
-        let (compile_time_indices, runtime_val_index_map, num_vars, model) = program.load_model().unwrap();
-        let solver_fn = program.provide_runtime_solver(compile_time_indices, runtime_val_index_map, num_vars, model).unwrap();
+        let program_status = program.load_program_into_model(None).unwrap();
+        let solver_fn = program.provide_runtime_solver(program_status.compile_time_indices, program_status.runtime_val_index_map, program_status.num_vars, program_status.model).unwrap();
         
         println!("\nCalling solver with runtime values...");
         let runtime_values = HashMap::from([
