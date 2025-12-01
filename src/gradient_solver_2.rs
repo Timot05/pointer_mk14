@@ -764,11 +764,7 @@ fn inner_gauss_newton_solve(
     }
 
     if initial_values.is_empty() {
-        return Ok(SolverResult {
-            values: Vec::new(),
-            converged_indices: Vec::new(),
-            final_loss: 0.0,
-        });
+        return Err("initial values are empty".to_string());
     }
 
     let mut x = initial_values.to_vec();
