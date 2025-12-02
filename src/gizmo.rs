@@ -12,8 +12,12 @@ use crate::SceneState;
 
 pub const AXIS_TOTAL_LENGTH: f32 = 0.8;
 pub const AXIS_THICKNESS: f32 = 0.08;
-pub const AXIS_SCALE: f32 = 0.4;
+pub const DEFAULT_AXIS_SCALE: f32 = 0.4;
 pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
+
+const AXIS_SCALE_MIN: f32 = 0.02;
+const AXIS_SCALE_MAX: f32 = 2.5;
+const AXIS_SCALE_SCENE_FACTOR: f32 = 0.12;
 
 #[derive(Resource, Default)]
 pub struct NodeOverrides {
@@ -202,6 +206,7 @@ pub(crate) fn update_axis_gizmos(
     mut material_cache: ResMut<AxisMaterialCache>,
     mut overrides: ResMut<NodeOverrides>,
     display_model: Res<DisplaySolvedModel>,
+    camera_query: Query<&GlobalTransform, With<Camera3d>>,
     mut transforms: Query<&mut Transform, With<AxisGizmoRoot>>,
 ) {
     let Some(ref solved_model) = display_model.model else {
@@ -212,6 +217,9 @@ pub(crate) fn update_axis_gizmos(
 
     let node_count = solved_model.nodes.len();
     overrides.ensure_len(node_count);
+
+    let gizmo_scale = compute_dynamic_gizmo_scale(solved_model);
+    let camera_position = camera_query.iter().next().map(|gt| gt.translation());
 
     while cache.entries.len() > node_count {
         if let Some(entry) = cache.entries.pop() {
@@ -245,7 +253,9 @@ pub(crate) fn update_axis_gizmos(
             if let Ok(mut tf) = transforms.get_mut(entry.root) {
                 tf.translation = translation;
                 tf.rotation = rotation;
-                tf.scale = Vec3::splat(AXIS_SCALE);
+                let camera_adjusted_scale =
+                    adjust_scale_for_camera(gizmo_scale, camera_position, tf.translation);
+                tf.scale = Vec3::splat(camera_adjusted_scale);
             }
         }
     }
@@ -1009,5 +1019,62 @@ fn solved_node_world_rotation(solved_node: &pointer_mk14::gradient_solver_2::Sol
         rot.z.value() as f32,
         rot.w.value() as f32,
     )
+}
+
+fn compute_dynamic_gizmo_scale(solved_model: &SolvedModel) -> f32 {
+    if solved_model.nodes.is_empty() {
+        return DEFAULT_AXIS_SCALE;
+    }
+
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    let mut any_valid = false;
+
+    for node in &solved_model.nodes {
+        let pos = Vec3::new(
+            node.position.translation.x.value() as f32,
+            node.position.translation.y.value() as f32,
+            node.position.translation.z.value() as f32,
+        );
+        if !pos.is_finite() {
+            continue;
+        }
+        min = min.min(pos);
+        max = max.max(pos);
+        any_valid = true;
+    }
+
+    if !any_valid {
+        return DEFAULT_AXIS_SCALE;
+    }
+
+    let extent = max - min;
+    let longest_axis = extent.max_element().abs();
+    let diagonal = extent.length();
+    let scene_span = diagonal.max(longest_axis);
+    if !scene_span.is_finite() || scene_span <= f32::EPSILON {
+        return DEFAULT_AXIS_SCALE;
+    }
+
+    let target_scale = scene_span * AXIS_SCALE_SCENE_FACTOR;
+    target_scale
+        .clamp(AXIS_SCALE_MIN, AXIS_SCALE_MAX)
+        .max(DEFAULT_AXIS_SCALE * 0.25)
+}
+
+fn adjust_scale_for_camera(
+    base_scale: f32,
+    camera_position: Option<Vec3>,
+    node_position: Vec3,
+) -> f32 {
+    if let Some(camera_pos) = camera_position {
+        let distance = camera_pos.distance(node_position).max(0.001);
+        let distance_factor = (distance * 0.2).clamp(0.15, 3.5);
+        (base_scale * distance_factor)
+            .clamp(AXIS_SCALE_MIN, AXIS_SCALE_MAX)
+            .max(DEFAULT_AXIS_SCALE * 0.1)
+    } else {
+        base_scale
+    }
 }
 
