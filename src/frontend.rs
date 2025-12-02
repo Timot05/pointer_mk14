@@ -120,6 +120,10 @@ struct OrbitCamera {
 fn setup_scene(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            near: 0.01,
+            ..default()
+        }),
         Transform::from_translation(Vec3::new(0.0, 0.0, 5.0)).looking_at(Vec3::ZERO, Vec3::Y),
         OrbitCamera {
             focus: Vec3::ZERO,
@@ -205,6 +209,7 @@ fn orbit_camera_controls(
     mut motion_events: MessageReader<MouseMotion>,
     mut scroll_events: MessageReader<MouseWheel>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
+    mut contexts: EguiContexts,
     mut query: Query<(&mut OrbitCamera, &mut Transform)>,
 ) {
     let mut mouse_delta = Vec2::ZERO;
@@ -215,6 +220,16 @@ fn orbit_camera_controls(
     let mut scroll_delta = 0.0;
     for event in scroll_events.read() {
         scroll_delta += event.y;
+    }
+
+    let mut egui_capturing_input = false;
+    if let Ok(ctx) = contexts.ctx_mut() {
+        egui_capturing_input = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
+    }
+
+    if egui_capturing_input {
+        mouse_delta = Vec2::ZERO;
+        scroll_delta = 0.0;
     }
 
     for (mut orbit, mut transform) in &mut query {
@@ -291,7 +306,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
     // Left panel: Operations list
     egui::SidePanel::left("operations_list")
         .resizable(true)
-        .default_width(250.0)
+        .default_width(285.0)
         .show(ctx, |ui| {
             ui.heading("Operations");
 
@@ -303,8 +318,10 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             ui.separator();
 
             // Save/Load section
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut state.save_filename);
+            ui.horizontal_wrapped(|ui| {
+                let filename_edit = egui::TextEdit::singleline(&mut state.save_filename)
+                    .desired_width(140.0);
+                ui.add(filename_edit);
                 if ui.button("💾 Save").clicked() {
                     match state.program.save(&state.save_filename) {
                         Ok(_) => {
@@ -352,118 +369,163 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             ui.separator();
 
             let operations_snapshot = state.program.operations.clone();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut selected_idx = None;
-                let mut delete_idx = None;
-                let mut drop_target = None;
-                let pointer_pos = ui.ctx().pointer_latest_pos();
+            let list_width = ui.available_width();
+            let focus_id = ui.make_persistent_id("operations_list_focus");
+            let _list_scope = ui.scope(|ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                    ui.set_width(list_width);
+                    let mut selected_idx = None;
+                    let mut delete_idx = None;
+                    let mut drop_target = None;
+                    let pointer_pos = ui.ctx().pointer_latest_pos();
 
-                for (idx, op) in operations_snapshot.iter().enumerate() {
-                    let is_selected = state.selected_operation == Some(idx);
-                    let label = format!("{}: {}", idx, format_operation_title(op));
+                    for (idx, op) in operations_snapshot.iter().enumerate() {
+                        let is_selected = state.selected_operation == Some(idx);
+                        let label = format!("{}: {}", idx, format_operation_title(op));
 
-                    let row_response = ui
-                        .horizontal(|ui| {
-                            let drag_handle =
-                                ui.add(egui::Label::new("☰").sense(egui::Sense::drag()));
-                            if drag_handle.drag_started() {
-                                state.dragging_operation = Some(idx);
-                            }
-
-                            let label_response = ui.selectable_label(is_selected, label);
-                            if label_response.clicked() {
-                                selected_idx = Some(idx);
-                            }
-
-                            if ui.small_button("✖").clicked() {
-                                delete_idx = Some(idx);
-                            }
-
-                            label_response
-                        })
-                        .response;
-
-                    if let Some(dragging_idx) = state.dragging_operation {
-                        if dragging_idx != idx {
-                            if let Some(pos) = pointer_pos {
-                                if row_response.rect.contains(pos) {
-                                    drop_target = Some(idx);
+                        let row_response = ui
+                            .horizontal(|ui| {
+                                let drag_handle =
+                                    ui.add(egui::Label::new("☰").sense(egui::Sense::drag()));
+                                if drag_handle.drag_started() {
+                                    state.dragging_operation = Some(idx);
                                 }
-                            }
-                        }
-                    }
 
-                    if state.dragging_operation == Some(idx) {
-                        ui.painter().rect_filled(
-                            row_response.rect.expand(2.0),
-                            2.0,
-                            egui::Color32::from_rgba_unmultiplied(255, 200, 100, 150),
-                        );
-                    } else if drop_target == Some(idx) {
-                        ui.painter().rect_filled(
-                            row_response.rect.expand(2.0),
-                            2.0,
-                            egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
-                        );
-                    }
-                }
+                                let label_response = ui.selectable_label(is_selected, label);
+                                if label_response.clicked() {
+                                    selected_idx = Some(idx);
+                                    ui.ctx()
+                                        .memory_mut(|mem| mem.request_focus(focus_id));
+                                }
 
-                // Handle reordering on drag end
-                if let Some(dragging_idx) = state.dragging_operation {
-                    if ui.ctx().input(|i| i.pointer.primary_released()) {
-                        if let Some(target_idx) = drop_target {
-                            if dragging_idx != target_idx {
-                                let op = state.program.operations.remove(dragging_idx);
-                                let insert_pos = if target_idx > dragging_idx {
-                                    target_idx.saturating_sub(1)
-                                } else {
-                                    target_idx
-                                };
-                                state.program.operations.insert(insert_pos, op);
+                                if ui.small_button("✖").clicked() {
+                                    delete_idx = Some(idx);
+                                }
 
-                                // Update selection
-                                if state.selected_operation == Some(dragging_idx) {
-                                    state.selected_operation = Some(insert_pos);
-                                } else if let Some(sel) = state.selected_operation {
-                                    if sel > dragging_idx && sel <= target_idx {
-                                        state.selected_operation = Some(sel - 1);
-                                    } else if sel >= target_idx && sel < dragging_idx {
-                                        state.selected_operation = Some(sel + 1);
+                                label_response
+                            })
+                            .response;
+
+                        if let Some(dragging_idx) = state.dragging_operation {
+                            if dragging_idx != idx {
+                                if let Some(pos) = pointer_pos {
+                                    if row_response.rect.contains(pos) {
+                                        drop_target = Some(idx);
                                     }
                                 }
-                                state.needs_solve = true;
                             }
                         }
-                        state.dragging_operation = None;
-                    }
-                }
 
-                if let Some(idx) = selected_idx {
-                    if state.selected_operation != Some(idx) {
-                        state.selected_operation = Some(idx);
+                        if state.dragging_operation == Some(idx) {
+                            ui.painter().rect_filled(
+                                row_response.rect.expand(2.0),
+                                2.0,
+                                egui::Color32::from_rgba_unmultiplied(255, 200, 100, 150),
+                            );
+                        } else if drop_target == Some(idx) {
+                            ui.painter().rect_filled(
+                                row_response.rect.expand(2.0),
+                                2.0,
+                                egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
+                            );
+                        }
+                    }
+
+                    // Handle reordering on drag end
+                    if let Some(dragging_idx) = state.dragging_operation {
+                        if ui.ctx().input(|i| i.pointer.primary_released()) {
+                            if let Some(target_idx) = drop_target {
+                                if dragging_idx != target_idx {
+                                    let op = state.program.operations.remove(dragging_idx);
+                                    let insert_pos = if target_idx > dragging_idx {
+                                        target_idx.saturating_sub(1)
+                                    } else {
+                                        target_idx
+                                    };
+                                    state.program.operations.insert(insert_pos, op);
+
+                                    // Update selection
+                                    if state.selected_operation == Some(dragging_idx) {
+                                        state.selected_operation = Some(insert_pos);
+                                    } else if let Some(sel) = state.selected_operation {
+                                        if sel > dragging_idx && sel <= target_idx {
+                                            state.selected_operation = Some(sel - 1);
+                                        } else if sel >= target_idx && sel < dragging_idx {
+                                            state.selected_operation = Some(sel + 1);
+                                        }
+                                    }
+                                    state.needs_solve = true;
+                                }
+                            }
+                            state.dragging_operation = None;
+                        }
+                    }
+
+                    if let Some(idx) = selected_idx {
+                        if state.selected_operation != Some(idx) {
+                            state.selected_operation = Some(idx);
+                            state.needs_solve = true;
+                        }
+                    }
+
+                    if let Some(idx) = delete_idx {
+                        state.program.operations.remove(idx);
+                        if state.selected_operation == Some(idx) {
+                            state.selected_operation = None;
+                        } else if let Some(sel) = state.selected_operation {
+                            if sel > idx {
+                                state.selected_operation = Some(sel - 1);
+                            }
+                        }
+                        if state.dragging_operation == Some(idx) {
+                            state.dragging_operation = None;
+                        } else if let Some(drag) = state.dragging_operation {
+                            if drag > idx {
+                                state.dragging_operation = Some(drag - 1);
+                            }
+                        }
                         state.needs_solve = true;
                     }
+                });
+            });
+
+            if ui.ctx().input(|i| i.pointer.any_click()) {
+                ui.ctx()
+                    .memory_mut(|mem| mem.request_focus(focus_id));
+            }
+
+            if !state.program.operations.is_empty() {
+                let len = state.program.operations.len();
+                let arrow_down = ui
+                    .ctx()
+                    .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+                let arrow_up = ui
+                    .ctx()
+                    .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+
+                let mut new_selection = state.selected_operation;
+
+                if arrow_down {
+                    new_selection = match new_selection {
+                        Some(idx) if idx + 1 < len => Some(idx + 1),
+                        None => Some(0),
+                        other => other,
+                    };
+                } else if arrow_up {
+                    new_selection = match new_selection {
+                        Some(idx) if idx > 0 => Some(idx - 1),
+                        None => Some(len - 1),
+                        other => other,
+                    };
                 }
 
-                if let Some(idx) = delete_idx {
-                    state.program.operations.remove(idx);
-                    if state.selected_operation == Some(idx) {
-                        state.selected_operation = None;
-                    } else if let Some(sel) = state.selected_operation {
-                        if sel > idx {
-                            state.selected_operation = Some(sel - 1);
-                        }
-                    }
-                    if state.dragging_operation == Some(idx) {
-                        state.dragging_operation = None;
-                    } else if let Some(drag) = state.dragging_operation {
-                        if drag > idx {
-                            state.dragging_operation = Some(drag - 1);
-                        }
-                    }
+                if new_selection != state.selected_operation {
+                    state.selected_operation = new_selection;
                     state.needs_solve = true;
                 }
-            });
+            }
         });
 
     // Right panel: Properties

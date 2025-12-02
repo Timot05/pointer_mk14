@@ -16,12 +16,12 @@ use crate::arcball::{
 
 pub const AXIS_TOTAL_LENGTH: f32 = 0.8;
 pub const AXIS_THICKNESS: f32 = 0.08;
-pub const DEFAULT_AXIS_SCALE: f32 = 0.4;
+pub const DEFAULT_AXIS_SCALE: f32 = 0.15;
 pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
 
-const AXIS_SCALE_MIN: f32 = 0.02;
-const AXIS_SCALE_MAX: f32 = 2.5;
-const AXIS_SCALE_SCENE_FACTOR: f32 = 0.12;
+const AXIS_SCALE_MIN: f32 = 0.005;
+const AXIS_SCALE_MAX: f32 = 1.5;
+const AXIS_SCALE_SCENE_FACTOR: f32 = 0.06;
 
 #[derive(Resource, Default)]
 pub struct NodeOverrides {
@@ -465,8 +465,8 @@ pub(crate) fn render_solved_model(
             transform.translation.z.value() as f32,
         );
         translation += offsets.offset(idx);
-
-        gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
+        let scale = adjust_scale_for_camera(DEFAULT_AXIS_SCALE * 0.06, None, translation);
+        gizmos.sphere(translation, scale.clamp(0.009, 0.04), Color::srgb_u8(128, 204, 255));
     }
 
     for solved_op in &solved_model.operations {
@@ -483,7 +483,11 @@ pub(crate) fn render_solved_model(
         );
 
         gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0));
-        gizmos.sphere(start_pos, 0.03, Color::srgb_u8(255, 200, 0));
+        gizmos.sphere(
+            start_pos,
+            adjust_scale_for_camera(DEFAULT_AXIS_SCALE * 0.05, None, start_pos).clamp(0.007, 0.03),
+            Color::srgb_u8(255, 200, 0),
+        );
     }
 }
 
@@ -1156,7 +1160,7 @@ fn adjust_scale_for_camera(
 ) -> f32 {
     if let Some(camera_pos) = camera_position {
         let distance = camera_pos.distance(node_position).max(0.001);
-        let distance_factor = (distance * 0.2).clamp(0.15, 3.5);
+        let distance_factor = (distance * 0.3).clamp(0.2, 4.0);
         (base_scale * distance_factor)
             .clamp(AXIS_SCALE_MIN, AXIS_SCALE_MAX)
             .max(DEFAULT_AXIS_SCALE * 0.1)
@@ -1169,6 +1173,9 @@ fn determine_node_mode(
     solved_node: &pointer_mk14::gradient_solver_2::SolvedNode,
     solved_model: &SolvedModel,
 ) -> NodeGizmoMode {
+    if solved_node.previous.is_empty() {
+        return NodeGizmoMode::Translation;
+    }
     let mut has_rotation = false;
     let mut has_translation = false;
     for op_id in &solved_node.previous {

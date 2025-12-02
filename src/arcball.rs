@@ -239,16 +239,17 @@ fn screen_distance_to_arc(
     let u_world = tf.rotation * Vec3::X;
     let v_world = tf.rotation * Vec3::Y;
 
-    let mut best: Option<f32> = None;
     for i in 0..=ARC_HOVER_SAMPLES {
         let t = -0.5 * ARC_HALF_ARC + ARC_HALF_ARC * (i as f32 / ARC_HOVER_SAMPLES as f32);
         let point = center + (u_world * t.cos() + v_world * t.sin()) * radius;
         if let Ok(screen_pos) = camera.world_to_viewport(cam_transform, point) {
             let dist = cursor.distance(screen_pos);
-            best = Some(best.map_or(dist, |current| current.min(dist)));
+            if dist <= ARC_HOVER_ENTER {
+                return Some(dist);
+            }
         }
     }
-    best
+    None
 }
 
 fn create_arcball_segment_mesh() -> Mesh {
