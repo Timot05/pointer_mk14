@@ -6,9 +6,13 @@ use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 use bevy::prelude::{Cuboid, Mesh3d, StandardMaterial};
 use pointer_mk14::evaluator::{CollapseTarget, Operation, Program, RuntimeStatus};
-use pointer_mk14::gradient_solver_2::{NodeId, OperationId, SolvedModel};
+use pointer_mk14::gradient_solver_2::{NodeId, OperationId, SolvedModel, SolveOp};
 
 use crate::SceneState;
+use crate::arcball::{
+    ArcballMaterialCache, ArcballMeshCache, ArcballRingSegment, compute_arcball_hover,
+    spawn_arcball_segments,
+};
 
 pub const AXIS_TOTAL_LENGTH: f32 = 0.8;
 pub const AXIS_THICKNESS: f32 = 0.08;
@@ -49,6 +53,13 @@ impl NodeOverrides {
 
 #[derive(Component)]
 pub struct AxisGizmoRoot;
+
+#[derive(Component, Copy, Clone, Eq, PartialEq, Debug)]
+pub enum NodeGizmoMode {
+    None,
+    Translation,
+    Rotation,
+}
 
 #[derive(Component)]
 pub struct AxisGizmoArm {
@@ -143,13 +154,17 @@ impl AxisMaterialCache {
 
 struct AxisGizmoEntry {
     root: Entity,
-    children: Vec<Entity>,
+    translation_children: Vec<Entity>,
+    arcball_children: Vec<Entity>,
 }
 
 impl AxisGizmoEntry {
     fn despawn(self, commands: &mut Commands) {
         commands.entity(self.root).despawn();
-        for child in self.children {
+        for child in self.translation_children {
+            commands.entity(child).despawn();
+        }
+        for child in self.arcball_children {
             commands.entity(child).despawn();
         }
     }
@@ -169,7 +184,7 @@ impl AxisGizmoCache {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-enum GizmoAxis {
+pub enum GizmoAxis {
     X,
     Y,
     Z,
@@ -177,7 +192,8 @@ enum GizmoAxis {
 
 #[derive(Resource, Default)]
 pub struct AxisGizmoHoverState {
-    hovered: Option<(usize, GizmoAxis)>,
+    pub hovered: Option<(usize, GizmoAxis)>,
+    pub rotation_hover: Option<(usize, GizmoAxis)>,
 }
 
 #[derive(Resource, Default)]
@@ -204,10 +220,13 @@ pub(crate) fn update_axis_gizmos(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut cache: ResMut<AxisGizmoCache>,
     mut material_cache: ResMut<AxisMaterialCache>,
+    mut arcball_mesh_cache: ResMut<ArcballMeshCache>,
+    mut arcball_material_cache: ResMut<ArcballMaterialCache>,
     mut overrides: ResMut<NodeOverrides>,
     display_model: Res<DisplaySolvedModel>,
     camera_query: Query<&GlobalTransform, With<Camera3d>>,
-    mut transforms: Query<&mut Transform, With<AxisGizmoRoot>>,
+    mut root_nodes: Query<(&mut Transform, &mut NodeGizmoMode), With<AxisGizmoRoot>>,
+    mut visibilities: Query<&mut Visibility>,
 ) {
     let Some(ref solved_model) = display_model.model else {
         cache.clear(&mut commands);
@@ -230,7 +249,17 @@ pub(crate) fn update_axis_gizmos(
     let materials_set = material_cache.get_or_create(&mut *materials);
     while cache.entries.len() < node_count {
         let idx = cache.entries.len();
-        let entry = spawn_axis_gizmo(idx, &mut commands, &mut meshes, &materials_set);
+        let mut entry = spawn_axis_gizmo(idx, &mut commands, &mut meshes, &materials_set);
+        let arc_children = spawn_arcball_segments(
+            idx,
+            entry.root,
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut arcball_mesh_cache,
+            &mut arcball_material_cache,
+        );
+        entry.arcball_children = arc_children;
         cache.entries.push(entry);
     }
 
@@ -249,14 +278,29 @@ pub(crate) fn update_axis_gizmos(
             rot.w.value() as f32,
         );
 
+        let desired_mode = determine_node_mode(solved_node, solved_model);
+
         if let Some(entry) = cache.entries.get(idx) {
-            if let Ok(mut tf) = transforms.get_mut(entry.root) {
+            if let Ok((mut tf, mut current_mode)) = root_nodes.get_mut(entry.root) {
                 tf.translation = translation;
                 tf.rotation = rotation;
                 let camera_adjusted_scale =
                     adjust_scale_for_camera(gizmo_scale, camera_position, tf.translation);
                 tf.scale = Vec3::splat(camera_adjusted_scale);
+                if *current_mode != desired_mode {
+                    *current_mode = desired_mode;
+                }
             }
+            set_children_visibility(
+                &entry.translation_children,
+                matches!(desired_mode, NodeGizmoMode::Translation),
+                &mut visibilities,
+            );
+            set_children_visibility(
+                &entry.arcball_children,
+                matches!(desired_mode, NodeGizmoMode::Rotation),
+                &mut visibilities,
+            );
         }
     }
 }
@@ -272,6 +316,8 @@ pub(crate) fn axis_gizmo_input(
     mut state: ResMut<SceneState>,
     display_model: Res<DisplaySolvedModel>,
     gizmo_transforms: Query<&GlobalTransform, With<AxisGizmoRoot>>,
+    gizmo_modes: Query<&NodeGizmoMode, With<AxisGizmoRoot>>,
+    arcball_segments: Query<(&ArcballRingSegment, &GlobalTransform)>,
 ) {
     let Some(ref solved_model) = display_model.model else {
         hover.hovered = None;
@@ -298,6 +344,7 @@ pub(crate) fn axis_gizmo_input(
             }
             if drag.dragging.is_none() {
                 hover.hovered = None;
+                hover.rotation_hover = None;
             }
             return;
         }
@@ -309,8 +356,22 @@ pub(crate) fn axis_gizmo_input(
     };
 
     if drag.dragging.is_none() {
-        hover.hovered =
-            compute_axis_hover(&cache, &gizmo_transforms, camera, cam_transform, cursor);
+        hover.hovered = compute_axis_hover(
+            &cache,
+            &gizmo_transforms,
+            &gizmo_modes,
+            camera,
+            cam_transform,
+            cursor,
+        );
+        hover.rotation_hover = compute_arcball_hover(
+            &arcball_segments,
+            &gizmo_modes,
+            camera,
+            cam_transform,
+            cursor,
+            hover.rotation_hover,
+        );
     }
 
     if buttons.just_pressed(MouseButton::Left) && drag.dragging.is_none() {
@@ -321,6 +382,7 @@ pub(crate) fn axis_gizmo_input(
                 solved_model,
                 &cache,
                 &gizmo_transforms,
+                &gizmo_modes,
                 &ray,
                 &mut drag,
                 &overrides,
@@ -352,6 +414,7 @@ pub(crate) fn axis_gizmo_input(
                 solved_model,
                 &cache,
                 &gizmo_transforms,
+                &gizmo_modes,
                 &ray,
                 &mut overrides,
                 drag.grab_offset_s,
@@ -427,6 +490,7 @@ pub(crate) fn render_solved_model(
 fn compute_axis_hover(
     cache: &AxisGizmoCache,
     gizmo_transforms: &Query<&GlobalTransform, With<AxisGizmoRoot>>,
+    gizmo_modes: &Query<&NodeGizmoMode, With<AxisGizmoRoot>>,
     camera: &Camera,
     cam_transform: &GlobalTransform,
     cursor: Vec2,
@@ -434,6 +498,12 @@ fn compute_axis_hover(
     let axes = [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z];
     let mut best: Option<(usize, GizmoAxis, f32)> = None;
     for (idx, entry) in cache.entries.iter().enumerate() {
+        let Ok(mode) = gizmo_modes.get(entry.root) else {
+            continue;
+        };
+        if *mode != NodeGizmoMode::Translation {
+            continue;
+        }
         let Ok(gtf) = gizmo_transforms.get(entry.root) else {
             continue;
         };
@@ -470,6 +540,7 @@ fn begin_axis_drag(
     solved_model: &SolvedModel,
     cache: &AxisGizmoCache,
     gizmo_transforms: &Query<&GlobalTransform, With<AxisGizmoRoot>>,
+    gizmo_modes: &Query<&NodeGizmoMode, With<AxisGizmoRoot>>,
     ray: &Ray3d,
     drag: &mut AxisGizmoDragState,
     overrides: &NodeOverrides,
@@ -477,6 +548,11 @@ fn begin_axis_drag(
     let Some(entry) = cache.entries.get(node_idx) else {
         return false;
     };
+    if let Ok(mode) = gizmo_modes.get(entry.root) {
+        if *mode != NodeGizmoMode::Translation {
+            return false;
+        }
+    }
     let Ok(gtf) = gizmo_transforms.get(entry.root) else {
         return false;
     };
@@ -504,6 +580,7 @@ fn update_axis_drag(
     solved_model: &SolvedModel,
     cache: &AxisGizmoCache,
     gizmo_transforms: &Query<&GlobalTransform, With<AxisGizmoRoot>>,
+    gizmo_modes: &Query<&NodeGizmoMode, With<AxisGizmoRoot>>,
     ray: &Ray3d,
     overrides: &mut NodeOverrides,
     grab_offset_s: f32,
@@ -511,6 +588,11 @@ fn update_axis_drag(
     let Some(entry) = cache.entries.get(node_idx) else {
         return;
     };
+    if let Ok(mode) = gizmo_modes.get(entry.root) {
+        if *mode != NodeGizmoMode::Translation {
+            return;
+        }
+    }
     let Ok(gtf) = gizmo_transforms.get(entry.root) else {
         return;
     };
@@ -540,6 +622,7 @@ fn spawn_axis_gizmo(
     let root = commands
         .spawn((
             AxisGizmoRoot,
+            NodeGizmoMode::None,
             Transform::IDENTITY,
             GlobalTransform::IDENTITY,
             Visibility::Visible,
@@ -551,7 +634,7 @@ fn spawn_axis_gizmo(
     let axis_length = AXIS_TOTAL_LENGTH - center_size;
     let center_mesh = meshes.add(Cuboid::new(center_size, center_size, center_size));
 
-    let mut children = Vec::new();
+    let mut translation_children = Vec::new();
     let center_entity = commands
         .spawn((
             Mesh3d(center_mesh),
@@ -562,7 +645,7 @@ fn spawn_axis_gizmo(
             ChildOf(root),
         ))
         .id();
-    children.push(center_entity);
+    translation_children.push(center_entity);
 
     for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
         let (dims, pos, base, highlight) = match axis {
@@ -601,10 +684,14 @@ fn spawn_axis_gizmo(
                 },
             ))
             .id();
-        children.push(arm_entity);
+        translation_children.push(arm_entity);
     }
 
-    AxisGizmoEntry { root, children }
+    AxisGizmoEntry {
+        root,
+        translation_children,
+        arcball_children: Vec::new(),
+    }
 }
 
 fn axis_direction(axis: GizmoAxis) -> Vec3 {
@@ -1075,6 +1162,60 @@ fn adjust_scale_for_camera(
             .max(DEFAULT_AXIS_SCALE * 0.1)
     } else {
         base_scale
+    }
+}
+
+fn determine_node_mode(
+    solved_node: &pointer_mk14::gradient_solver_2::SolvedNode,
+    solved_model: &SolvedModel,
+) -> NodeGizmoMode {
+    let mut has_rotation = false;
+    let mut has_translation = false;
+    for op_id in &solved_node.previous {
+        if let Some(solved_op) = solved_model.operations.get(op_id.index()) {
+            match solved_op.op {
+                SolveOp::OneDofRotOp(_)
+                | SolveOp::TwoDofRotOp(_)
+                | SolveOp::ThreeDofRotOp(_) => {
+                    has_rotation = true;
+                }
+                SolveOp::OneDofTransOp(_)
+                | SolveOp::TwoDofTransOp(_)
+                | SolveOp::ThreeDofTransOp(_) => {
+                    has_translation = true;
+                }
+            }
+        }
+        if has_rotation {
+            break;
+        }
+    }
+
+    if has_rotation {
+        NodeGizmoMode::Rotation
+    } else if has_translation {
+        NodeGizmoMode::Translation
+    } else {
+        NodeGizmoMode::None
+    }
+}
+
+fn set_children_visibility(
+    children: &[Entity],
+    should_show: bool,
+    visibilities: &mut Query<&mut Visibility>,
+) {
+    for &entity in children {
+        if let Ok(mut visibility) = visibilities.get_mut(entity) {
+            let desired = if should_show {
+                Visibility::Visible
+            } else {
+                Visibility::Hidden
+            };
+            if *visibility != desired {
+                *visibility = desired;
+            }
+        }
     }
 }
 

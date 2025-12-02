@@ -7,8 +7,12 @@ use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus}
 use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel};
 use std::collections::HashMap;
 
+mod arcball;
 pub mod gizmo;
 
+use arcball::{
+    arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
+};
 use gizmo::{
     axis_gizmo_input, axis_highlight_system, refresh_display_model, render_solved_model,
     update_axis_gizmos, AxisGizmoCache, AxisGizmoDragState, AxisGizmoHoverState, AxisMaterialCache,
@@ -28,7 +32,6 @@ pub(crate) struct SceneState {
     use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
     stack_items: Option<Vec<pointer_mk14::gradient_solver_2::StackItem>>,
 }
-
 
 fn main() {
     println!("Building program using operations:");
@@ -72,6 +75,8 @@ fn main() {
         .insert_resource(AxisGizmoHoverState::default())
         .insert_resource(AxisGizmoDragState::default())
         .insert_resource(DisplaySolvedModel::default())
+        .insert_resource(ArcballMeshCache::default())
+        .insert_resource(ArcballMaterialCache::default())
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -94,8 +99,10 @@ fn main() {
                 update_axis_gizmos,
                 axis_gizmo_input,
                 axis_highlight_system,
+                arcball_highlight_system,
                 render_solved_model,
                 orbit_camera_controls,
+                update_arcball_segments,
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_ui)
