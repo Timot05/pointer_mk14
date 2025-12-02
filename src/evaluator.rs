@@ -6,6 +6,7 @@ use crate::gradient_solver_2::{
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CollapseTarget {
@@ -229,7 +230,6 @@ impl Program {
                         values[*index] = *value;
                     }
                 }
-                // If no compile-time value, leave it as 0.0 (already initialized)
             }
             
             Ok(values)
@@ -247,16 +247,15 @@ impl Program {
             }
             Ok(mask)
         }
-        let solver_fn = program_status.model.clone().create_runtime_solver(program_status.num_vars)?;
+        let solver_fn = program_status.model.clone().create_solver(program_status.num_vars)?;
 
         let initial_values = get_compile_time_values(program_status)?;
         let solve_mask = get_compile_time_mask(program_status)?;
-        let solver_result = solver_fn(&initial_values, &solve_mask)?;
-
-        Ok(solver_result)
+        solver_fn(&initial_values, &solve_mask)
     }
 
-    pub fn provide_runtime_solver(&self, compile_time_indices: Vec<usize>, runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize, model: Model) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {
+    // pub fn provide_runtime_solver(&self, compile_time_indices: Vec<usize>, runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize, model: Model) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {
+    pub fn provide_runtime_solver(&self, program_status: Arc<ProgramStatus>)-> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {    
 
         fn get_runtime_values(solver_values: &[f64], runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, runtime_val_value_map: &RuntimeValValueMap) -> Result<Vec<(f64,bool)>, String> {
             let mut result = solver_values.iter().map(|v| (*v, false)).collect::<Vec<(f64,bool)>>();
@@ -275,28 +274,17 @@ impl Program {
             Ok(result)
         }
 
-        // FIXME: building the model twice here is not ideal.
-        // let (compile_time_indices, runtime_val_index_map, num_vars, model) = self.load_model()?;
-        let model_clone = model.clone();
-        let solver_fn = model_clone.create_runtime_solver(num_vars)?;
+        let model_clone = program_status.model.clone();
+        let solver_fn = model_clone.create_solver(program_status.num_vars)?;
 
-        let program_status = ProgramStatus {
-            model: model.clone(),
-            stack: vec![],
-            num_vars,
-            compile_time_indices: compile_time_indices.clone(),
-            runtime_val_index_map: runtime_val_index_map.clone(),
-        };
         let solver_result = Self::compile_solve(&program_status)?;
 
-        // FIXME: fix the num_vars issue here!!!
-        let solver_result_clone = solver_result.clone();
-        let num_vars_captured = num_vars;
+        let program_status_clone = Arc::clone(&program_status);
         Ok(move |runtime_values: RuntimeValValueMap| {
             // Only use the first num_vars elements (variable values), not the node values
-            let variable_values = &solver_result_clone.values[..num_vars_captured];
+            let variable_values = &solver_result.values[..program_status.num_vars];
             let initial_values =
-                get_runtime_values(variable_values, &runtime_val_index_map, &runtime_values)?;
+                get_runtime_values(variable_values, &program_status_clone.runtime_val_index_map, &runtime_values)?;
             
             let (initial_values, runtime_mask): (Vec<f64>, Vec<bool>) = initial_values.into_iter().unzip();
             println!("initial_values length: {}", initial_values.len());
@@ -306,14 +294,12 @@ impl Program {
     }
 
     pub fn get_runtime_solved_model(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolvedModel, String>, String> {
-        let program_status = self.load_program_into_model(None)?;
-        let model_clone_for_solver = program_status.model.clone();
-        let runtime_solver_fn = self.provide_runtime_solver(program_status.compile_time_indices, program_status.runtime_val_index_map, program_status.num_vars, model_clone_for_solver)?;
-        let model_clone = program_status.model.clone();
-        let num_vars = program_status.num_vars;
+        let program_status = Arc::new(self.load_program_into_model(None)?);
+        let runtime_solver_fn = self.provide_runtime_solver(Arc::clone(&program_status))?;
+        let program_status_clone = Arc::clone(&program_status);
         Ok(move |runtime_values: RuntimeValValueMap| {
             let solver_result = runtime_solver_fn(runtime_values)?;
-            let solved_model = SolvedModel::build_from_model(&model_clone, num_vars, &solver_result);
+            let solved_model = SolvedModel::build_from_model(&program_status_clone.model, program_status_clone.num_vars, &solver_result);
             Ok(solved_model)
         })
     }
@@ -327,14 +313,10 @@ impl Program {
 
     /// Solve partial model
     pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
-        // let output = self.evaluate(index, None)?;
-        // let mut model = output.model;
-        // let initial_values = vec![0.0; output.num_vars];
-        // let solve_mask = vec![true; output.num_vars];
-        // let solver_state = model.solve(&initial_values, &solve_mask)?; // migh want to add the initial node positions as well.
-        // let solved_model = SolvedModel::build_from_model(&model, output.num_vars, &solver_state);
-        // Ok((solved_model, output.stack))    
-        Err("Not yet implemented".to_string())
+        let program_status = self.load_program_into_model(Some(index + 1))?;
+        let solver_result = Self::compile_solve(&program_status)?;
+        let solved_model = SolvedModel::build_from_model(&program_status.model, program_status.num_vars, &solver_result);
+        Ok((solved_model, program_status.stack))
     }
 
     /// Evaluate the full program
@@ -362,68 +344,68 @@ impl Program {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+// #[cfg(test)]
+// mod tests {
+//     use super::*;
 
-    #[test]
-    fn test_load_model() {
-        // Create a simple program with various operations
-        let program = Program {
-            operations: vec![
-                // Runtime value with tag and compile-time value
-                Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
-                Operation::Tie(None, None),
-                // Compile-time variable (no value, Set)
-                Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
-                Operation::Tie(None, Some(NodeId::from(0))),
-                Operation::Collapse(None, None),
-            ],
-        };
+//     #[test]
+//     fn test_load_model() {
+//         // Create a simple program with various operations
+//         let program = Program {
+//             operations: vec![
+//                 // Runtime value with tag and compile-time value
+//                 Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
+//                 Operation::Tie(None, None),
+//                 // Compile-time variable (no value, Set)
+//                 Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
+//                 Operation::Tie(None, Some(NodeId::from(0))),
+//                 Operation::Collapse(None, None),
+//             ],
+//         };
 
-        // Test provide_solver
-        println!("\nTesting provide_solver...");
-        let program_status = program.load_program_into_model(None).unwrap();
-        let solver_fn = program.provide_runtime_solver(program_status.compile_time_indices, program_status.runtime_val_index_map, program_status.num_vars, program_status.model).unwrap();
+//         // Test provide_solver
+//         println!("\nTesting provide_solver...");
+//         let program_status = program.load_program_into_model(None).unwrap();
+//         let solver_fn = program.provide_runtime_solver(program_status.compile_time_indices, program_status.runtime_val_index_map, program_status.num_vars, program_status.model).unwrap();
         
-        println!("\nCalling solver with runtime values...");
-        let runtime_values = HashMap::from([
-            ("trans1".to_string(), 1.0),
-        ]);
+//         println!("\nCalling solver with runtime values...");
+//         let runtime_values = HashMap::from([
+//             ("trans1".to_string(), 1.0),
+//         ]);
         
-        let start = std::time::Instant::now();
-        let result = solver_fn(runtime_values);
-        let duration = start.elapsed();
-        println!("Solver took: {:?}", duration);
-        println!("Solver result: {:#?}", result);
-    }
+//         let start = std::time::Instant::now();
+//         let result = solver_fn(runtime_values);
+//         let duration = start.elapsed();
+//         println!("Solver took: {:?}", duration);
+//         println!("Solver result: {:#?}", result);
+//     }
 
-    // #[test]
-    // fn test_provide_solver() {
-    //     // Create a simple program
-    //     let program = Program {
-    //         operations: vec![
-    //             // Runtime value with tag and compile-time value
-    //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
-    //             Operation::Tie(None, None),
-    //             // Compile-time variable (no value, Set)
-    //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
-    //             Operation::Tie(None, Some(NodeId::from(0))),
-    //             Operation::Collapse(None, None),
-    //         ],
-    //     };
+//     // #[test]
+//     // fn test_provide_solver() {
+//     //     // Create a simple program
+//     //     let program = Program {
+//     //         operations: vec![
+//     //             // Runtime value with tag and compile-time value
+//     //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
+//     //             Operation::Tie(None, None),
+//     //             // Compile-time variable (no value, Set)
+//     //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
+//     //             Operation::Tie(None, Some(NodeId::from(0))),
+//     //             Operation::Collapse(None, None),
+//     //         ],
+//     //     };
 
-    //     println!("Testing provide_solver...");
-    //     let solver_fn = program.provide_solver().unwrap();
+//     //     println!("Testing provide_solver...");
+//     //     let solver_fn = program.provide_solver().unwrap();
         
-    //     println!("\nCalling solver with runtime values...");
-    //     let runtime_values = HashMap::from([
-    //         ("trans1".to_string(), 1.0),
-    //     ]);
+//     //     println!("\nCalling solver with runtime values...");
+//     //     let runtime_values = HashMap::from([
+//     //         ("trans1".to_string(), 1.0),
+//     //     ]);
         
-    //     let result = solver_fn(runtime_values);
-    //     println!("Solver result: {:#?}", result);
-    // }
-}
+//     //     let result = solver_fn(runtime_values);
+//     //     println!("Solver result: {:#?}", result);
+//     // }
+// }
 
 

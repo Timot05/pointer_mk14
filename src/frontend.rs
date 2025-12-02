@@ -1,6 +1,6 @@
 use bevy::input::mouse::{MouseMotion, MouseWheel};
-use bevy::prelude::*;
 use bevy::prelude::MessageReader;
+use bevy::prelude::*;
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus};
@@ -26,26 +26,24 @@ pub(crate) struct SceneState {
     save_filename: String, // Filename for save/load
     runtime_values: HashMap<String, f64>, // Runtime variable values by tag
     use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
+    stack_items: Option<Vec<pointer_mk14::gradient_solver_2::StackItem>>,
 }
 
 
 fn main() {
     println!("Building program using operations:");
-    
+
     // Get the origin node ID for explicit references
     let origin_node_id = NodeId::from(0);
-    
+
     // Build the program using operations
     let program = Program {
         operations: vec![
             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
             Operation::Tie(None, Some(origin_node_id)),
-            
             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
             Operation::Tie(None, Some(origin_node_id)),
-            
             Operation::Collapse(None, None),
-
             Operation::OneDofTransOp(0.0, 1.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
             Operation::Tie(None, None),
             Operation::TwoDofTransOp((None, RuntimeStatus::Set), (None, RuntimeStatus::Set)),
@@ -53,7 +51,7 @@ fn main() {
             Operation::Collapse(None, None),
         ],
     };
-    
+
     // Start Bevy app
     App::new()
         .insert_resource(SceneState {
@@ -66,6 +64,7 @@ fn main() {
             save_filename: "program.json".to_string(),
             runtime_values: HashMap::new(),
             use_runtime_mode: false,
+            stack_items: None,
         })
         .insert_resource(NodeOverrides::default())
         .insert_resource(AxisGizmoCache::default())
@@ -143,33 +142,56 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
     if state.needs_solve {
         state.needs_solve = false;
         state.error_message = None;
-        
+
         let solver_result = if state.use_runtime_mode {
             // Use runtime solver - clone runtime values before borrowing state
             let runtime_values_clone = state.runtime_values.clone();
-            state.program.get_runtime_solved_model()
+            state
+                .program
+                .get_runtime_solved_model()
                 .and_then(|solver_fn| solver_fn(runtime_values_clone))
+                .map(|solved_model| (solved_model, None))
         } else {
             // Use compile-time solver
-            state.program.get_compile_time_solved_model()
-                .map(|(solved_model, _)| solved_model)
+            // If there's a selected operation, solve up to that index
+            if let Some(selected_idx) = state.selected_operation {
+                // Solve partial model up to selected index
+                state
+                    .program
+                    .solve_partial(selected_idx)
+                    .map(|(solved_model, stack)| (solved_model, Some(stack)))
+            } else {
+                // No selection, solve full model
+                state
+                    .program
+                    .get_compile_time_solved_model()
+                    .map(|(solved_model, stack)| (solved_model, Some(stack)))
+            }
         };
-        
+
         // Now we can mutate state
         match solver_result {
-            Ok(solved_model) => {
+            Ok((solved_model, stack_items)) => {
                 state.solved_model = Some(solved_model);
-                println!("  Solver converged! (Mode: {})", if state.use_runtime_mode { "Runtime" } else { "Compile-time" });
+                state.stack_items = stack_items;
+                println!(
+                    "  Solver converged! (Mode: {})",
+                    if state.use_runtime_mode {
+                        "Runtime"
+                    } else {
+                        "Compile-time"
+                    }
+                );
             }
             Err(e) => {
                 state.error_message = Some(format!("Solver error: {}", e));
                 state.solved_model = None;
+                state.stack_items = None;
                 println!("  Solver failed: {}", e);
             }
         }
     }
 }
-
 
 
 fn orbit_camera_controls(
@@ -215,7 +237,7 @@ fn add_operation(state: &mut SceneState, op: Operation) {
         // Insert at the end
         state.program.operations.len()
     };
-    
+
     state.program.operations.insert(insert_pos, op);
     // Select the newly added operation
     state.selected_operation = Some(insert_pos);
@@ -226,7 +248,9 @@ fn add_operation(state: &mut SceneState, op: Operation) {
 fn format_stack_item(item: &pointer_mk14::gradient_solver_2::StackItem) -> String {
     match item {
         pointer_mk14::gradient_solver_2::StackItem::SolveOp(idx) => format!("SolveOp({})", idx),
-        pointer_mk14::gradient_solver_2::StackItem::OperationChain(idx) => format!("Chain({})", idx),
+        pointer_mk14::gradient_solver_2::StackItem::OperationChain(idx) => {
+            format!("Chain({})", idx)
+        }
         pointer_mk14::gradient_solver_2::StackItem::Node(idx) => format!("Node({})", idx),
     }
 }
@@ -249,28 +273,28 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    
+
     // Calculate FPS
     let fps = if time.delta_secs() > 0.0 {
         1.0 / time.delta_secs()
     } else {
         0.0
     };
-    
+
     // Left panel: Operations list
     egui::SidePanel::left("operations_list")
         .resizable(true)
         .default_width(250.0)
         .show(ctx, |ui| {
             ui.heading("Operations");
-            
+
             // FPS display
             ui.horizontal(|ui| {
                 ui.label("FPS:");
                 ui.label(format!("{:.1}", fps));
             });
             ui.separator();
-            
+
             // Save/Load section
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut state.save_filename);
@@ -300,44 +324,58 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                     }
                 }
             });
-            
+
             ui.separator();
-            
-            // Stack preview at the top - TODO: Stack not available with new API
+
+            // Stack preview at the top
             ui.collapsing("Stack Preview", |ui| {
-                ui.label("Stack preview not available (empty stack in new API)");
+                if let Some(ref stack_items) = state.stack_items {
+                    if stack_items.is_empty() {
+                        ui.label("Stack is empty");
+                    } else {
+                        ui.label(format!("Stack ({} items):", stack_items.len()));
+                        for (idx, item) in stack_items.iter().enumerate() {
+                            ui.label(format!("  [{}] {}", idx, format_stack_item(item)));
+                        }
+                    }
+                } else {
+                    ui.label("Stack not available (solve to see stack)");
+                }
             });
             ui.separator();
-            
+
             let operations_snapshot = state.program.operations.clone();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let mut selected_idx = None;
                 let mut delete_idx = None;
                 let mut drop_target = None;
                 let pointer_pos = ui.ctx().pointer_latest_pos();
-                
+
                 for (idx, op) in operations_snapshot.iter().enumerate() {
                     let is_selected = state.selected_operation == Some(idx);
                     let label = format!("{}: {}", idx, format_operation_title(op));
-                    
-                    let row_response = ui.horizontal(|ui| {
-                        let drag_handle = ui.add(egui::Label::new("☰").sense(egui::Sense::drag()));
-                        if drag_handle.drag_started() {
-                            state.dragging_operation = Some(idx);
-                        }
-                        
-                        let label_response = ui.selectable_label(is_selected, label);
-                        if label_response.clicked() {
-                            selected_idx = Some(idx);
-                        }
-                        
-                        if ui.small_button("✖").clicked() {
-                            delete_idx = Some(idx);
-                        }
-                        
-                        label_response
-                    }).response;
-                    
+
+                    let row_response = ui
+                        .horizontal(|ui| {
+                            let drag_handle =
+                                ui.add(egui::Label::new("☰").sense(egui::Sense::drag()));
+                            if drag_handle.drag_started() {
+                                state.dragging_operation = Some(idx);
+                            }
+
+                            let label_response = ui.selectable_label(is_selected, label);
+                            if label_response.clicked() {
+                                selected_idx = Some(idx);
+                            }
+
+                            if ui.small_button("✖").clicked() {
+                                delete_idx = Some(idx);
+                            }
+
+                            label_response
+                        })
+                        .response;
+
                     if let Some(dragging_idx) = state.dragging_operation {
                         if dragging_idx != idx {
                             if let Some(pos) = pointer_pos {
@@ -347,7 +385,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                             }
                         }
                     }
-                    
+
                     if state.dragging_operation == Some(idx) {
                         ui.painter().rect_filled(
                             row_response.rect.expand(2.0),
@@ -362,7 +400,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                         );
                     }
                 }
-                
+
                 // Handle reordering on drag end
                 if let Some(dragging_idx) = state.dragging_operation {
                     if ui.ctx().input(|i| i.pointer.primary_released()) {
@@ -375,7 +413,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                                     target_idx
                                 };
                                 state.program.operations.insert(insert_pos, op);
-                                
+
                                 // Update selection
                                 if state.selected_operation == Some(dragging_idx) {
                                     state.selected_operation = Some(insert_pos);
@@ -392,11 +430,14 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                         state.dragging_operation = None;
                     }
                 }
-                
+
                 if let Some(idx) = selected_idx {
-                    state.selected_operation = Some(idx);
+                    if state.selected_operation != Some(idx) {
+                        state.selected_operation = Some(idx);
+                        state.needs_solve = true;
+                    }
                 }
-                
+
                 if let Some(idx) = delete_idx {
                     state.program.operations.remove(idx);
                     if state.selected_operation == Some(idx) {
@@ -417,7 +458,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 }
             });
         });
-    
+
     // Right panel: Properties
     egui::SidePanel::right("properties")
         .resizable(true)
@@ -1055,7 +1096,7 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 }
             }
         });
-    
+
     // Bottom panel: Operation buttons
     egui::TopBottomPanel::bottom("operation_buttons")
         .resizable(true)
@@ -1066,29 +1107,66 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
                 ui.group(|ui| {
                     ui.label("Rotations:");
                     if ui.button("1-DOF Rot").clicked() {
-                        add_operation(&mut state, Operation::OneDofRotOp(1.0, 0.0, 0.0, (Some(0.0), RuntimeStatus::Set)));
+                        add_operation(
+                            &mut state,
+                            Operation::OneDofRotOp(1.0, 0.0, 0.0, (Some(0.0), RuntimeStatus::Set)),
+                        );
                     }
                     if ui.button("2-DOF Rot").clicked() {
-                        add_operation(&mut state, Operation::TwoDofRotOp((Some(0.0), RuntimeStatus::Set), (Some(0.0), RuntimeStatus::Set)));
+                        add_operation(
+                            &mut state,
+                            Operation::TwoDofRotOp(
+                                (Some(0.0), RuntimeStatus::Set),
+                                (Some(0.0), RuntimeStatus::Set),
+                            ),
+                        );
                     }
                     if ui.button("3-DOF Rot").clicked() {
-                        add_operation(&mut state, Operation::ThreeDofRotOp((Some(0.0), RuntimeStatus::Set), (Some(0.0), RuntimeStatus::Set), (Some(0.0), RuntimeStatus::Set)));
+                        add_operation(
+                            &mut state,
+                            Operation::ThreeDofRotOp(
+                                (Some(0.0), RuntimeStatus::Set),
+                                (Some(0.0), RuntimeStatus::Set),
+                                (Some(0.0), RuntimeStatus::Set),
+                            ),
+                        );
                     }
                 });
-                
+
                 ui.group(|ui| {
                     ui.label("Translations:");
                     if ui.button("1-DOF Trans").clicked() {
-                        add_operation(&mut state, Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.0), RuntimeStatus::Set)));
+                        add_operation(
+                            &mut state,
+                            Operation::OneDofTransOp(
+                                1.0,
+                                0.0,
+                                0.0,
+                                (Some(0.0), RuntimeStatus::Set),
+                            ),
+                        );
                     }
                     if ui.button("2-DOF Trans").clicked() {
-                        add_operation(&mut state, Operation::TwoDofTransOp((Some(0.0), RuntimeStatus::Set), (Some(0.0), RuntimeStatus::Set)));
+                        add_operation(
+                            &mut state,
+                            Operation::TwoDofTransOp(
+                                (Some(0.0), RuntimeStatus::Set),
+                                (Some(0.0), RuntimeStatus::Set),
+                            ),
+                        );
                     }
                     if ui.button("3-DOF Trans").clicked() {
-                        add_operation(&mut state, Operation::ThreeDofTransOp((Some(0.0), RuntimeStatus::Set), (Some(0.0), RuntimeStatus::Set), (Some(0.0), RuntimeStatus::Set)));
+                        add_operation(
+                            &mut state,
+                            Operation::ThreeDofTransOp(
+                                (Some(0.0), RuntimeStatus::Set),
+                                (Some(0.0), RuntimeStatus::Set),
+                                (Some(0.0), RuntimeStatus::Set),
+                            ),
+                        );
                     }
                 });
-                
+
                 ui.group(|ui| {
                     ui.label("Control:");
                     if ui.button("Tie").clicked() {

@@ -378,7 +378,7 @@ mod tests {
         let inputs = vec![Dual::new(3.0, 0.0)];
         let jac = jacobian(f, &inputs).unwrap();
 
-        assert_eq!(jac.len(), 1);    // 1 output
+        assert_eq!(jac.len(), 1); // 1 output
         assert_eq!(jac[0].len(), 1); // 1 input
         assert!((jac[0][0] - 6.0).abs() < 1e-12);
     }
@@ -387,15 +387,9 @@ mod tests {
     fn test_jacobian_vector_function() {
         // f(x, y) = [ x + y,
         //             x * y ]
-        let f = |x: &[Dual]| vec![
-            x[0] + x[1],
-            x[0] * x[1],
-        ];
+        let f = |x: &[Dual]| vec![x[0] + x[1], x[0] * x[1]];
 
-        let inputs = vec![
-            Dual::new(2.0, 0.0),
-            Dual::new(3.0, 0.0),
-        ];
+        let inputs = vec![Dual::new(2.0, 0.0), Dual::new(3.0, 0.0)];
 
         let jac = jacobian(f, &inputs).unwrap();
 
@@ -411,16 +405,9 @@ mod tests {
     #[test]
     fn test_jacobian_two_inputs_three_outputs() {
         // f(x, y) = [ x, y, x*y ]
-        let f = |x: &[Dual]| vec![
-            x[0],
-            x[1],
-            x[0] * x[1],
-        ];
+        let f = |x: &[Dual]| vec![x[0], x[1], x[0] * x[1]];
 
-        let inputs = vec![
-            Dual::new(4.0, 0.0),
-            Dual::new(5.0, 0.0),
-        ];
+        let inputs = vec![Dual::new(4.0, 0.0), Dual::new(5.0, 0.0)];
 
         let jac = jacobian(f, &inputs).unwrap();
 
