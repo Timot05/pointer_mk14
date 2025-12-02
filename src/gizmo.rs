@@ -21,7 +21,7 @@ pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
 
 const AXIS_SCALE_MIN: f32 = 0.005;
 const AXIS_SCALE_MAX: f32 = 1.5;
-const AXIS_SCALE_SCENE_FACTOR: f32 = 0.06;
+const AXIS_SCALE_SCENE_FACTOR: f32 = 0.05;
 
 #[derive(Resource, Default)]
 pub struct NodeOverrides {
@@ -1160,7 +1160,12 @@ fn adjust_scale_for_camera(
 ) -> f32 {
     if let Some(camera_pos) = camera_position {
         let distance = camera_pos.distance(node_position).max(0.001);
-        let distance_factor = (distance * 0.3).clamp(0.2, 4.0);
+        let distance_factor = if distance < 1.5 {
+            0.12 + distance * 0.08
+        } else {
+            0.25 + (distance - 1.5) * 0.45
+        }
+        .clamp(0.12, 6.0);
         (base_scale * distance_factor)
             .clamp(AXIS_SCALE_MIN, AXIS_SCALE_MAX)
             .max(DEFAULT_AXIS_SCALE * 0.1)

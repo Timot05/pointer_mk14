@@ -1,7 +1,7 @@
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::MessageReader;
 use bevy::prelude::*;
-use bevy::window::{WindowPlugin, WindowResolution};
+use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus};
 use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel};
@@ -18,6 +18,32 @@ use gizmo::{
     update_axis_gizmos, AxisGizmoCache, AxisGizmoDragState, AxisGizmoHoverState, AxisMaterialCache,
     DisplaySolvedModel, NodeOverrides,
 };
+
+const CAMERA_MIN_RADIUS: f32 = 0.05;
+const CAMERA_MAX_RADIUS: f32 = 100.0;
+const ORTHO_MIN_WORLD_HEIGHT: f32 = 1e-4;
+const ORTHO_MAX_WORLD_HEIGHT: f32 = 4000.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
+const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProjectionMode {
+    Perspective,
+    Orthographic,
+}
+
+#[derive(Resource, Clone, Copy, PartialEq, Eq)]
+struct ProjectionState {
+    mode: ProjectionMode,
+}
+
+impl Default for ProjectionState {
+    fn default() -> Self {
+        Self {
+            mode: ProjectionMode::Perspective,
+        }
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct SceneState {
@@ -69,6 +95,7 @@ fn main() {
             use_runtime_mode: false,
             stack_items: None,
         })
+        .insert_resource(ProjectionState::default())
         .insert_resource(NodeOverrides::default())
         .insert_resource(AxisGizmoCache::default())
         .insert_resource(AxisMaterialCache::default())
@@ -103,6 +130,7 @@ fn main() {
                 render_solved_model,
                 orbit_camera_controls,
                 update_arcball_segments,
+                sync_projection_state,
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_ui)
@@ -122,6 +150,7 @@ fn setup_scene(mut commands: Commands) {
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
             near: 0.01,
+            fov: CAMERA_FOV,
             ..default()
         }),
         Transform::from_translation(Vec3::new(0.0, 0.0, 5.0)).looking_at(Vec3::ZERO, Vec3::Y),
@@ -204,13 +233,36 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
     }
 }
 
+fn sync_projection_state(
+    projection_state: Res<ProjectionState>,
+    window_query: Query<&Window, With<PrimaryWindow>>,
+    mut camera_query: Query<(&OrbitCamera, &mut Projection)>,
+) {
+    if !projection_state.is_changed() {
+        return;
+    }
+
+    let window_height = primary_window_height(&window_query);
+
+    for (orbit, mut projection) in &mut camera_query {
+        let radius = orbit.radius.max(CAMERA_MIN_RADIUS);
+        apply_projection_mode(
+            projection_state.mode,
+            radius,
+            projection.as_mut(),
+            window_height,
+        );
+    }
+}
+
 
 fn orbit_camera_controls(
     mut motion_events: MessageReader<MouseMotion>,
     mut scroll_events: MessageReader<MouseWheel>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut contexts: EguiContexts,
-    mut query: Query<(&mut OrbitCamera, &mut Transform)>,
+    window_query: Query<&Window, With<PrimaryWindow>>,
+    mut query: Query<(&mut OrbitCamera, &mut Transform, &mut Projection)>,
 ) {
     let mut mouse_delta = Vec2::ZERO;
     for event in motion_events.read() {
@@ -232,7 +284,9 @@ fn orbit_camera_controls(
         scroll_delta = 0.0;
     }
 
-    for (mut orbit, mut transform) in &mut query {
+    let window_height = primary_window_height(&window_query);
+
+    for (mut orbit, mut transform, mut projection) in &mut query {
         if mouse_buttons.pressed(MouseButton::Right) && mouse_delta.length_squared() > 0.0 {
             orbit.yaw -= mouse_delta.x * 0.01;
             orbit.pitch -= mouse_delta.y * 0.01;
@@ -240,7 +294,14 @@ fn orbit_camera_controls(
         }
 
         if scroll_delta.abs() > f32::EPSILON {
-            orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.1).clamp(0.05, 100.0);
+            orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.1)
+                .clamp(CAMERA_MIN_RADIUS, CAMERA_MAX_RADIUS);
+
+            if let Projection::Orthographic(ortho) = projection.as_mut() {
+                let target_height = perspective_view_height(orbit.radius)
+                    .clamp(ORTHO_MIN_WORLD_HEIGHT, ORTHO_MAX_WORLD_HEIGHT);
+                ortho.scale = target_height / window_height.max(1.0);
+            }
         }
 
         let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
@@ -248,6 +309,46 @@ fn orbit_camera_controls(
         transform.translation = orbit.focus + offset;
         transform.look_at(orbit.focus, Vec3::Y);
     }
+}
+
+fn apply_projection_mode(
+    mode: ProjectionMode,
+    radius: f32,
+    projection: &mut Projection,
+    window_height: f32,
+) {
+    match mode {
+        ProjectionMode::Perspective => {
+            let mut perspective = PerspectiveProjection::default();
+            perspective.near = 0.01;
+            perspective.far = 5000.0;
+            perspective.fov = CAMERA_FOV;
+            *projection = Projection::Perspective(perspective);
+        }
+        ProjectionMode::Orthographic => {
+            let mut ortho = OrthographicProjection::default_3d();
+            ortho.near = -5000.0;
+            ortho.far = 5000.0;
+            let target_height = perspective_view_height(radius)
+                .clamp(ORTHO_MIN_WORLD_HEIGHT, ORTHO_MAX_WORLD_HEIGHT);
+            let window_height = window_height.max(1.0);
+            ortho.scale = target_height / window_height;
+            *projection = Projection::Orthographic(ortho);
+        }
+    }
+}
+
+fn perspective_view_height(radius: f32) -> f32 {
+    let height = 2.0 * radius * (CAMERA_FOV * 0.5).tan();
+    height.max(ORTHO_MIN_WORLD_HEIGHT)
+}
+
+fn primary_window_height(window_query: &Query<&Window, With<PrimaryWindow>>) -> f32 {
+    window_query
+        .iter()
+        .next()
+        .map(|window| window.physical_height() as f32)
+        .unwrap_or(DEFAULT_WINDOW_HEIGHT)
 }
 
 // Helper function to add an operation and handle selection/insertion
@@ -291,7 +392,12 @@ fn format_operation_title(op: &Operation) -> String {
     }
 }
 
-fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<Time>) {
+fn draw_ui(
+    mut contexts: EguiContexts,
+    mut state: ResMut<SceneState>,
+    time: Res<Time>,
+    mut projection_state: ResMut<ProjectionState>,
+) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -1115,6 +1221,24 @@ fn draw_ui(mut contexts: EguiContexts, mut state: ResMut<SceneState>, time: Res<
             // Runtime Variables Section
             ui.separator();
             ui.heading("3D View Mode");
+
+            let mut projection_mode = projection_state.mode;
+            ui.horizontal(|ui| {
+                ui.label("Projection:");
+                ui.selectable_value(
+                    &mut projection_mode,
+                    ProjectionMode::Perspective,
+                    "Perspective",
+                );
+                ui.selectable_value(
+                    &mut projection_mode,
+                    ProjectionMode::Orthographic,
+                    "Orthographic",
+                );
+            });
+            if projection_mode != projection_state.mode {
+                projection_state.mode = projection_mode;
+            }
             
             // Toggle between compile-time and runtime mode
             let mut use_runtime_mode = state.use_runtime_mode;
