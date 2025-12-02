@@ -25,6 +25,9 @@ const ORTHO_MIN_WORLD_HEIGHT: f32 = 1e-4;
 const ORTHO_MAX_WORLD_HEIGHT: f32 = 4000.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
 const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
+const ROTATION_SPEED: f32 = 0.01;
+const PAN_SENSITIVITY: f32 = 0.0025;
+const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProjectionMode {
@@ -260,6 +263,7 @@ fn orbit_camera_controls(
     mut motion_events: MessageReader<MouseMotion>,
     mut scroll_events: MessageReader<MouseWheel>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut contexts: EguiContexts,
     window_query: Query<&Window, With<PrimaryWindow>>,
     mut query: Query<(&mut OrbitCamera, &mut Transform, &mut Projection)>,
@@ -285,13 +289,32 @@ fn orbit_camera_controls(
     }
 
     let window_height = primary_window_height(&window_query);
+    let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
 
     for (mut orbit, mut transform, mut projection) in &mut query {
+        let mut pan_input = Vec2::ZERO;
+
         if mouse_buttons.pressed(MouseButton::Right) && mouse_delta.length_squared() > 0.0 {
-            orbit.yaw -= mouse_delta.x * 0.01;
-            orbit.pitch -= mouse_delta.y * 0.01;
-            orbit.pitch = orbit.pitch.clamp(-1.4, 1.4);
+            if shift_held {
+                pan_input = mouse_delta;
+            } else {
+                orbit.yaw -= mouse_delta.x * ROTATION_SPEED;
+                orbit.pitch -= mouse_delta.y * ROTATION_SPEED;
+            }
+            orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+        } else if mouse_buttons.pressed(MouseButton::Middle) {
+            pan_input = mouse_delta;
         }
+
+        if pan_input.length_squared() > 0.0 {
+            let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
+            let pan_speed = orbit.radius.max(CAMERA_MIN_RADIUS) * PAN_SENSITIVITY;
+            let right = rotation * Vec3::X;
+            let up = rotation * Vec3::Y;
+            let world_delta = (-pan_input.x * right - pan_input.y * up) * pan_speed;
+            orbit.focus += world_delta;
+        }
+        orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
 
         if scroll_delta.abs() > f32::EPSILON {
             orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.1)
