@@ -4,12 +4,19 @@ use bevy::prelude::MessageReader;
 use bevy::window::{WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus};
-use pointer_mk14::gradient_solver_2::{
-    OperationId, NodeId, SolvedModel,
+use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel};
+use std::collections::HashMap;
+
+pub mod gizmo;
+
+use gizmo::{
+    axis_gizmo_input, axis_highlight_system, refresh_display_model, render_solved_model,
+    update_axis_gizmos, AxisGizmoCache, AxisGizmoDragState, AxisGizmoHoverState, AxisMaterialCache,
+    DisplaySolvedModel, NodeOverrides,
 };
 
 #[derive(Resource)]
-struct SceneState {
+pub(crate) struct SceneState {
     program: Program,
     solved_model: Option<SolvedModel>,
     selected_operation: Option<usize>,
@@ -17,9 +24,10 @@ struct SceneState {
     error_message: Option<String>,
     dragging_operation: Option<usize>, // Track which operation is being dragged
     save_filename: String, // Filename for save/load
-    runtime_values: std::collections::HashMap<String, f64>, // Runtime variable values by tag
+    runtime_values: HashMap<String, f64>, // Runtime variable values by tag
     use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
 }
+
 
 fn main() {
     println!("Building program using operations:");
@@ -56,9 +64,15 @@ fn main() {
             error_message: None,
             dragging_operation: None,
             save_filename: "program.json".to_string(),
-            runtime_values: std::collections::HashMap::new(),
+            runtime_values: HashMap::new(),
             use_runtime_mode: false,
         })
+        .insert_resource(NodeOverrides::default())
+        .insert_resource(AxisGizmoCache::default())
+        .insert_resource(AxisMaterialCache::default())
+        .insert_resource(AxisGizmoHoverState::default())
+        .insert_resource(AxisGizmoDragState::default())
+        .insert_resource(DisplaySolvedModel::default())
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -73,11 +87,18 @@ fn main() {
             EguiPlugin::default(),
         ))
         .add_systems(Startup, setup_scene)
-        .add_systems(Update, (
-            orbit_camera_controls,
-            draw_node_axes,
+        .add_systems(
+            Update,
+            (
             solve_if_needed,
-        ))
+                refresh_display_model,
+                update_axis_gizmos,
+                axis_gizmo_input,
+                axis_highlight_system,
+                render_solved_model,
+                orbit_camera_controls,
+            ),
+        )
         .add_systems(EguiPrimaryContextPass, draw_ui)
         .run();
 }
@@ -149,77 +170,7 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
     }
 }
 
-fn draw_node_axes(mut gizmos: Gizmos, state: Res<SceneState>, mut last_selection: Local<Option<usize>>) {
-    const AXIS_LENGTH: f32 = 0.3;
-    
-    // Check if selection changed
-    let selection_changed = *last_selection != state.selected_operation;
-    if selection_changed {
-        *last_selection = state.selected_operation;
-    }
-    
-    // Determine which solved model to use based on selection
-    // TODO: Partial evaluation not yet supported, always use full solved model
-    let (nodes_to_show, operations_to_show): (Vec<_>, Vec<_>) = if let Some(ref solved_model) = state.solved_model {
-        // Show full solved model
-        (solved_model.nodes.clone(), solved_model.operations.clone())
-    } else {
-        return; // No solved model at all
-    };
-    
-    // Draw nodes with axis systems
-    for solved_node in nodes_to_show {
-        let transform = &solved_node.position;
-        
-        // Extract translation and rotation from RigidTransform
-        let translation = Vec3::new(
-            transform.translation.x.value() as f32,
-            transform.translation.y.value() as f32,
-            transform.translation.z.value() as f32,
-        );
-        
-        let q = &transform.rotation;
-        let rotation = Quat::from_xyzw(
-            q.x.value() as f32,
-            q.y.value() as f32,
-            q.z.value() as f32,
-            q.w.value() as f32,
-        );
-        
-        // Draw coordinate axes at node
-        let x_axis = rotation * Vec3::X * AXIS_LENGTH;
-        let y_axis = rotation * Vec3::Y * AXIS_LENGTH;
-        let z_axis = rotation * Vec3::Z * AXIS_LENGTH;
-        
-        gizmos.line(translation, translation + x_axis, Color::srgb_u8(255, 0, 0)); // Red X
-        gizmos.line(translation, translation + y_axis, Color::srgb_u8(0, 255, 0)); // Green Y
-        gizmos.line(translation, translation + z_axis, Color::srgb_u8(0, 0, 255)); // Blue Z
-        
-        // Draw a small sphere at the node position
-        gizmos.sphere(translation, 0.05, Color::srgb_u8(128, 204, 255));
-    }
-    
-    // Draw operation lines
-    for solved_op in operations_to_show {
-        let start_pos = Vec3::new(
-            solved_op.start_position.translation.x.value() as f32,
-            solved_op.start_position.translation.y.value() as f32,
-            solved_op.start_position.translation.z.value() as f32,
-        );
-        
-        let end_pos = Vec3::new(
-            solved_op.end_position.translation.x.value() as f32,
-            solved_op.end_position.translation.y.value() as f32,
-            solved_op.end_position.translation.z.value() as f32,
-        );
-        
-        // Draw line from start to end position
-        gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0)); // Yellow line
-        
-        // Draw small sphere at start position
-        gizmos.sphere(start_pos, 0.03, Color::srgb_u8(255, 200, 0));
-    }
-}
+
 
 fn orbit_camera_controls(
     mut motion_events: MessageReader<MouseMotion>,
