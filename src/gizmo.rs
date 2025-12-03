@@ -169,6 +169,7 @@ struct AxisGizmoEntry {
     root: Entity,
     translation_children: Vec<Entity>,
     arcball_children: Vec<Entity>,
+    initialized: bool,
 }
 
 impl AxisGizmoEntry {
@@ -263,6 +264,8 @@ pub(crate) fn update_axis_gizmos(
     while cache.entries.len() < node_count {
         let idx = cache.entries.len();
         let mut entry = spawn_axis_gizmo(idx, &mut commands, &mut meshes, &materials_set);
+        set_children_visibility(&entry.translation_children, false, &mut visibilities);
+        set_children_visibility(&entry.arcball_children, false, &mut visibilities);
         let arc_children = spawn_arcball_segments(
             idx,
             entry.root,
@@ -308,16 +311,24 @@ pub(crate) fn update_axis_gizmos(
                     *current_mode = desired_mode;
                 }
             }
+            let initialized = entry.initialized;
+            let show_translation =
+                matches!(desired_mode, NodeGizmoMode::Translation) && initialized;
+            let show_arcball =
+                SHOW_ARCBALL_GIZMOS && matches!(desired_mode, NodeGizmoMode::Rotation) && initialized;
             set_children_visibility(
                 &entry.translation_children,
-                matches!(desired_mode, NodeGizmoMode::Translation),
+                show_translation,
                 &mut visibilities,
             );
             set_children_visibility(
                 &entry.arcball_children,
-                SHOW_ARCBALL_GIZMOS && matches!(desired_mode, NodeGizmoMode::Rotation),
+                show_arcball,
                 &mut visibilities,
             );
+            if let Some(entry_mut) = cache.entries.get_mut(idx) {
+                entry_mut.initialized = true;
+            }
         }
     }
 }
@@ -785,7 +796,7 @@ fn spawn_axis_gizmo(
             Mesh3d(center_mesh),
             MeshMaterial3d(materials.center.clone()),
             Transform::IDENTITY,
-            Visibility::Visible,
+            Visibility::Hidden,
             InheritedVisibility::VISIBLE,
             ChildOf(root),
         ))
@@ -819,7 +830,7 @@ fn spawn_axis_gizmo(
                 Mesh3d(mesh),
                 MeshMaterial3d(base.clone()),
                 Transform::from_translation(pos),
-                Visibility::Visible,
+                Visibility::Hidden,
                 InheritedVisibility::VISIBLE,
                 ChildOf(root),
                 AxisGizmoArm { node_index, axis },
@@ -836,6 +847,7 @@ fn spawn_axis_gizmo(
         root,
         translation_children,
         arcball_children: Vec::new(),
+        initialized: false,
     }
 }
 
