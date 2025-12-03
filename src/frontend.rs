@@ -15,9 +15,9 @@ use arcball::{
     arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
 };
 use gizmo::{
-    axis_gizmo_input, axis_highlight_system, circle_isometry, refresh_display_model,
-    render_solved_model, rotation_ring_normals, update_axis_gizmos, AxisGizmoCache,
-    AxisGizmoDragState, AxisGizmoHoverState, AxisMaterialCache, DisplaySolvedModel, NodeOverrides,
+    axis_gizmo_input, axis_highlight_system, refresh_display_model, render_solved_model,
+    rotation_ring_normals, update_axis_gizmos, AxisGizmoCache, AxisGizmoDragState,
+    AxisGizmoHoverState, AxisMaterialCache, DisplaySolvedModel, NodeOverrides,
     ROTATION_RING_WORLD_RADIUS,
 };
 
@@ -68,14 +68,14 @@ pub(crate) struct SceneState {
 }
 
 #[derive(Clone, Copy)]
-struct HoveredOperation {
+pub(crate) struct HoveredOperation {
     program_index: usize,
     solve_index: usize,
     screen_distance: f32,
 }
 
 #[derive(Resource, Default)]
-struct OperationHoverState {
+pub(crate) struct OperationHoverState {
     hovered: Option<HoveredOperation>,
 }
 
@@ -151,7 +151,6 @@ fn main() {
                 axis_highlight_system,
                 arcball_highlight_system,
                 render_solved_model,
-                render_hovered_operation_highlight,
                 orbit_camera_controls,
                 update_arcball_segments,
                 sync_projection_state,
@@ -641,62 +640,6 @@ fn apply_operation_click_selection(
         state.selected_operation = Some(hovered.program_index);
         state.needs_solve = true;
     }
-}
-
-fn render_hovered_operation_highlight(
-    hover_state: Res<OperationHoverState>,
-    display_model: Res<DisplaySolvedModel>,
-    state: Res<SceneState>,
-    mut gizmos: Gizmos,
-) {
-    let Some(hovered) = hover_state.hovered else {
-        return;
-    };
-    let Some(solved_model) = display_model.model.as_ref() else {
-        return;
-    };
-    let Some(solved_op) = solved_model.operations.get(hovered.solve_index) else {
-        return;
-    };
-
-    match solved_op.op {
-        SolveOp::OneDofTransOp(_)
-        | SolveOp::TwoDofTransOp(_)
-        | SolveOp::ThreeDofTransOp(_) => {
-            let start_pos = transform_translation_to_vec3(&solved_op.start_position);
-            let end_pos = transform_translation_to_vec3(&solved_op.end_position);
-            if !start_pos.is_finite() || !end_pos.is_finite() {
-                return;
-            }
-            gizmos.line(start_pos, end_pos, translation_hover_color());
-        }
-        SolveOp::OneDofRotOp(_)
-        | SolveOp::TwoDofRotOp(_)
-        | SolveOp::ThreeDofRotOp(_) => {
-            let center = transform_translation_to_vec3(&solved_op.start_position);
-            if !center.is_finite() {
-                return;
-            }
-            let program_op = state.program.operations.get(hovered.program_index);
-            for normal in rotation_ring_normals(solved_op, program_op) {
-                if let Some(transform) = circle_isometry(center, normal) {
-                    gizmos.circle(
-                        transform,
-                        ROTATION_RING_WORLD_RADIUS,
-                        rotation_hover_color(),
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn translation_hover_color() -> Color {
-    Color::srgb(0.98, 0.95, 0.4)
-}
-
-fn rotation_hover_color() -> Color {
-    Color::srgb(0.55, 0.95, 1.0)
 }
 
 fn draw_ui(

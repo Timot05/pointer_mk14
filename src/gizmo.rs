@@ -10,7 +10,7 @@ use pointer_mk14::gradient_solver_2::{NodeId, OperationId, SolvedModel, SolveOp,
 use pointer_mk14::rigid_transform::RigidTransform;
 use std::f32::consts::PI;
 
-use crate::SceneState;
+use crate::{OperationHoverState, SceneState};
 use crate::arcball::{
     ArcballMaterialCache, ArcballMeshCache, ArcballRingSegment, compute_arcball_hover,
     spawn_arcball_segments,
@@ -21,6 +21,14 @@ pub const AXIS_THICKNESS: f32 = 0.08;
 pub const DEFAULT_AXIS_SCALE: f32 = 0.15;
 pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
 pub const ROTATION_RING_WORLD_RADIUS: f32 = DEFAULT_AXIS_SCALE * 0.06;
+
+fn translation_hover_color() -> Color {
+    Color::srgb(1.0, 0.93, 0.5)
+}
+
+fn rotation_hover_color() -> Color {
+    Color::srgb(0.65, 1.0, 1.0)
+}
 
 const AXIS_SCALE_MIN: f32 = 0.005;
 const AXIS_SCALE_MAX: f32 = 1.5;
@@ -455,12 +463,16 @@ pub(crate) fn render_solved_model(
     mut gizmos: Gizmos,
     display_model: Res<DisplaySolvedModel>,
     state: Res<SceneState>,
+    hover_state: Res<OperationHoverState>,
 ) {
     let Some(ref solved_model) = display_model.model else {
         return;
     };
 
-    for solved_op in &solved_model.operations {
+    let hovered_index = hover_state.hovered.map(|h| h.solve_index);
+
+    for (solve_idx, solved_op) in solved_model.operations.iter().enumerate() {
+        let is_hovered = hovered_index == Some(solve_idx);
         let start_pos = Vec3::new(
             solved_op.start_position.translation.x.value() as f32,
             solved_op.start_position.translation.y.value() as f32,
@@ -473,7 +485,12 @@ pub(crate) fn render_solved_model(
             solved_op.end_position.translation.z.value() as f32,
         );
 
-        gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0));
+        let translation_color = if is_hovered {
+            translation_hover_color()
+        } else {
+            Color::srgb_u8(255, 255, 0)
+        };
+        gizmos.line(start_pos, end_pos, translation_color);
 
         match solved_op.op {
             SolveOp::OneDofRotOp(_)
@@ -481,6 +498,11 @@ pub(crate) fn render_solved_model(
             | SolveOp::ThreeDofRotOp(_) => {
                 let center = start_pos;
                 let program_op = state.program.operations.get(solved_op.program_index);
+                let ring_color = if is_hovered {
+                    rotation_hover_color()
+                } else {
+                    Color::srgb(0.25, 0.8, 1.0)
+                };
                 for normal in rotation_ring_normals(solved_op, program_op) {
                     if normal.length_squared() <= f32::EPSILON {
                         continue;
@@ -490,7 +512,7 @@ pub(crate) fn render_solved_model(
                         center,
                         normal.normalize_or_zero(),
                         ROTATION_RING_WORLD_RADIUS,
-                        Color::srgb(0.25, 0.8, 1.0),
+                        ring_color,
                     );
                 }
             }

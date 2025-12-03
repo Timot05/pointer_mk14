@@ -84,6 +84,7 @@ pub struct Operation {
     prev_node_id: Option<NodeId>,
     prev_operation_id: Option<OperationId>,
     current_op: SolveOp,
+    program_index: usize,
 }
 
 #[derive(Clone)]
@@ -168,67 +169,73 @@ impl Model {
     }
 
     // Operation builders
-    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
+    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueEntry, program_index: usize) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
             current_op: SolveOp::OneDofRotOp(OneDofRotOp { x, y, z, value }),
+            program_index,
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn two_dof_rot(&mut self, value: (ValueEntry, ValueEntry)) -> usize {
+    pub fn two_dof_rot(&mut self, value: (ValueEntry, ValueEntry), program_index: usize) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
             current_op: SolveOp::TwoDofRotOp(TwoDofRotOp { value }),
+            program_index,
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn three_dof_rot(&mut self, value: (ValueEntry, ValueEntry, ValueEntry)) -> usize {
+    pub fn three_dof_rot(&mut self, value: (ValueEntry, ValueEntry, ValueEntry), program_index: usize) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
             current_op: SolveOp::ThreeDofRotOp(ThreeDofRotOp { value }),
+            program_index,
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
+    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueEntry, program_index: usize) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
             current_op: SolveOp::OneDofTransOp(OneDofTransOp { x, y, z, value }),
+            program_index,
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn two_dof_trans(&mut self, value: (ValueEntry, ValueEntry)) -> usize {
+    pub fn two_dof_trans(&mut self, value: (ValueEntry, ValueEntry), program_index: usize) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
             current_op: SolveOp::TwoDofTransOp(TwoDofTransOp { value }),
+            program_index,
         };
         self.operations.push(op);
         self.operations.len() - 1
     }
 
-    pub fn three_dof_trans(&mut self, value: (ValueEntry, ValueEntry, ValueEntry)) -> usize {
+    pub fn three_dof_trans(&mut self, value: (ValueEntry, ValueEntry, ValueEntry), program_index: usize) -> usize {
         let op = Operation {
             id: self.next_operation_id(),
             prev_node_id: None,
             prev_operation_id: None,
             current_op: SolveOp::ThreeDofTransOp(ThreeDofTransOp { value }),
+            program_index,
         };
         self.operations.push(op);
         self.operations.len() - 1
@@ -478,7 +485,7 @@ impl SolvedModel {
                             current_pos = start_position.compose(&op_transform);
 
                             operations.push(SolvedOperation {
-                                program_index: chain_op_id.index(),
+                                program_index: op.program_index,
                                 op: op.current_op.clone(),
                                 start_position,
                                 end_position: current_pos,

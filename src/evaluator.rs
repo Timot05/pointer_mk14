@@ -125,38 +125,38 @@ impl Program {
             match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
                     let value_entry = handle_value(value.clone());
-                    let op_idx = model.one_dof_rot(*x, *y, *z, value_entry);
+                    let op_idx = model.one_dof_rot(*x, *y, *z, value_entry, idx);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::TwoDofRotOp(value1, value2) => {
                     let ve1 = handle_value(value1.clone());
                     let ve2 = handle_value(value2.clone());
-                    let op_idx = model.two_dof_rot((ve1, ve2));
+                    let op_idx = model.two_dof_rot((ve1, ve2), idx);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::ThreeDofRotOp(value1, value2, value3) => {
                     let ve1 = handle_value(value1.clone());
                     let ve2 = handle_value(value2.clone());
                     let ve3 = handle_value(value3.clone());
-                    let op_idx = model.three_dof_rot((ve1, ve2, ve3));
+                    let op_idx = model.three_dof_rot((ve1, ve2, ve3), idx);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::OneDofTransOp(x, y, z, value) => {
                     let value_entry = handle_value(value.clone());
-                    let op_idx = model.one_dof_trans(*x, *y, *z, value_entry);
+                    let op_idx = model.one_dof_trans(*x, *y, *z, value_entry, idx);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::TwoDofTransOp(value1, value2) => {
                     let ve1 = handle_value(value1.clone());
                     let ve2 = handle_value(value2.clone());
-                    let op_idx = model.two_dof_trans((ve1, ve2));
+                    let op_idx = model.two_dof_trans((ve1, ve2), idx);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::ThreeDofTransOp(value1, value2, value3) => {
                     let ve1 = handle_value(value1.clone());
                     let ve2 = handle_value(value2.clone());
                     let ve3 = handle_value(value3.clone());
-                    let op_idx = model.three_dof_trans((ve1, ve2, ve3));
+                    let op_idx = model.three_dof_trans((ve1, ve2, ve3), idx);
                     stack.push(StackItem::SolveOp(op_idx));
                 }
                 Operation::Tie(op_id_opt, node_id_opt) => {
