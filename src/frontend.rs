@@ -4,7 +4,8 @@ use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus};
-use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel};
+use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel, SolveOp};
+use pointer_mk14::rigid_transform::RigidTransform;
 use std::collections::HashMap;
 
 mod arcball;
@@ -14,9 +15,10 @@ use arcball::{
     arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
 };
 use gizmo::{
-    axis_gizmo_input, axis_highlight_system, refresh_display_model, render_solved_model,
-    update_axis_gizmos, AxisGizmoCache, AxisGizmoDragState, AxisGizmoHoverState, AxisMaterialCache,
-    DisplaySolvedModel, NodeOverrides,
+    axis_gizmo_input, axis_highlight_system, circle_isometry, refresh_display_model,
+    render_solved_model, rotation_ring_normals, update_axis_gizmos, AxisGizmoCache,
+    AxisGizmoDragState, AxisGizmoHoverState, AxisMaterialCache, DisplaySolvedModel, NodeOverrides,
+    ROTATION_RING_WORLD_RADIUS,
 };
 
 const CAMERA_MIN_RADIUS: f32 = 0.05;
@@ -28,6 +30,9 @@ const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
 const ROTATION_SPEED: f32 = 0.01;
 const PAN_SENSITIVITY: f32 = 0.0025;
 const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
+const OPERATION_HOVER_THRESHOLD: f32 = 14.0;
+const ALWAYS_SHOW_FINAL_MODEL: bool = true;
+const ROTATION_RING_HOVER_THRESHOLD: f32 = 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProjectionMode {
@@ -60,6 +65,18 @@ pub(crate) struct SceneState {
     runtime_values: HashMap<String, f64>, // Runtime variable values by tag
     use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
     stack_items: Option<Vec<pointer_mk14::gradient_solver_2::StackItem>>,
+}
+
+#[derive(Clone, Copy)]
+struct HoveredOperation {
+    program_index: usize,
+    solve_index: usize,
+    screen_distance: f32,
+}
+
+#[derive(Resource, Default)]
+struct OperationHoverState {
+    hovered: Option<HoveredOperation>,
 }
 
 fn main() {
@@ -105,6 +122,7 @@ fn main() {
         .insert_resource(AxisGizmoHoverState::default())
         .insert_resource(AxisGizmoDragState::default())
         .insert_resource(DisplaySolvedModel::default())
+        .insert_resource(OperationHoverState::default())
         .insert_resource(ArcballMeshCache::default())
         .insert_resource(ArcballMaterialCache::default())
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
@@ -127,10 +145,13 @@ fn main() {
             solve_if_needed,
                 refresh_display_model,
                 update_axis_gizmos,
+                update_operation_hover_state,
+                apply_operation_click_selection,
                 axis_gizmo_input,
                 axis_highlight_system,
                 arcball_highlight_system,
                 render_solved_model,
+                render_hovered_operation_highlight,
                 orbit_camera_controls,
                 update_arcball_segments,
                 sync_projection_state,
@@ -194,17 +215,30 @@ fn solve_if_needed(mut state: ResMut<SceneState>) {
                 .get_runtime_solved_model()
                 .and_then(|solver_fn| solver_fn(runtime_values_clone))
                 .map(|solved_model| (solved_model, None))
+        } else if ALWAYS_SHOW_FINAL_MODEL {
+            // Always render the full solved model but optionally compute stack for the selection
+            state.program.get_compile_time_solved_model().map(|(full_model, full_stack)| {
+                let stack_items = if let Some(selected_idx) = state.selected_operation {
+                    match state.program.solve_partial(selected_idx) {
+                        Ok((_, stack)) => Some(stack),
+                        Err(e) => {
+                            eprintln!("Partial solve failed (falling back to full stack): {}", e);
+                            Some(full_stack)
+                        }
+                    }
+                } else {
+                    Some(full_stack)
+                };
+                (full_model, stack_items)
+            })
         } else {
-            // Use compile-time solver
-            // If there's a selected operation, solve up to that index
+            // Previous behavior: solve up to selection when requested
             if let Some(selected_idx) = state.selected_operation {
-                // Solve partial model up to selected index
                 state
                     .program
                     .solve_partial(selected_idx)
                     .map(|(solved_model, stack)| (solved_model, Some(stack)))
             } else {
-                // No selection, solve full model
                 state
                     .program
                     .get_compile_time_solved_model()
@@ -311,7 +345,7 @@ fn orbit_camera_controls(
             let pan_speed = orbit.radius.max(CAMERA_MIN_RADIUS) * PAN_SENSITIVITY;
             let right = rotation * Vec3::X;
             let up = rotation * Vec3::Y;
-            let world_delta = (-pan_input.x * right - pan_input.y * up) * pan_speed;
+            let world_delta = (-pan_input.x * right + pan_input.y * up) * pan_speed;
             orbit.focus += world_delta;
         }
         orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
@@ -413,6 +447,256 @@ fn format_operation_title(op: &Operation) -> String {
         Operation::Tie(_, _) => "Tie".to_string(),
         Operation::Compose(_, _) => "Compose".to_string(),
     }
+}
+
+fn transform_translation_to_vec3(transform: &RigidTransform) -> Vec3 {
+    Vec3::new(
+        transform.translation.x.value() as f32,
+        transform.translation.y.value() as f32,
+        transform.translation.z.value() as f32,
+    )
+}
+
+fn viewport_segment_distance(
+    camera: &Camera,
+    cam_transform: &GlobalTransform,
+    start: Vec3,
+    end: Vec3,
+    cursor: Vec2,
+) -> Option<f32> {
+    let start_screen = camera.world_to_viewport(cam_transform, start).ok()?;
+    let end_screen = camera.world_to_viewport(cam_transform, end).ok()?;
+    Some(cursor_distance_to_segment(cursor, start_screen, end_screen))
+}
+
+fn cursor_distance_to_segment(cursor: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let ab_len_sq = ab.length_squared().max(1e-6);
+    let t = (cursor - a).dot(ab) / ab_len_sq;
+    let t_clamped = t.clamp(0.0, 1.0);
+    (cursor - (a + ab * t_clamped)).length()
+}
+
+fn screen_distance_to_circle(
+    cursor: Vec2,
+    camera: &Camera,
+    cam_transform: &GlobalTransform,
+    center: Vec3,
+    normal: Vec3,
+    radius: f32,
+) -> Option<f32> {
+    if !center.is_finite() || !normal.is_finite() || radius <= f32::EPSILON {
+        return None;
+    }
+    let normal = normal.normalize_or_zero();
+    if normal.length_squared() <= f32::EPSILON {
+        return None;
+    }
+    let ray = camera.viewport_to_world(cam_transform, cursor).ok()?;
+    let ray_origin = Vec3::from(ray.origin);
+    let ray_dir = Vec3::from(ray.direction);
+    let denom = ray_dir.dot(normal);
+    if denom.abs() <= 1e-6 {
+        return None;
+    }
+    let t = (center - ray_origin).dot(normal) / denom;
+    if t < 0.0 {
+        return None;
+    }
+    let hit = ray_origin + ray_dir * t;
+    let offset = hit - center;
+    if offset.length_squared() <= f32::EPSILON {
+        return None;
+    }
+    let closest = center + offset.normalize_or_zero() * radius;
+    let closest_screen = camera.world_to_viewport(cam_transform, closest).ok()?;
+    Some(cursor.distance(closest_screen))
+}
+
+fn update_operation_hover_state(
+    mut hover_state: ResMut<OperationHoverState>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    camera_query: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    display_model: Res<DisplaySolvedModel>,
+    state: Res<SceneState>,
+    mut contexts: EguiContexts,
+) {
+    hover_state.hovered = None;
+
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    if ctx.is_pointer_over_area() || ctx.wants_pointer_input() {
+        return;
+    }
+
+    let Some(window) = windows.iter().next() else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    let Some((camera, cam_transform)) = camera_query.iter().next() else {
+        return;
+    };
+    let Some(solved_model) = display_model.model.as_ref() else {
+        return;
+    };
+
+    let mut best_translation: Option<HoveredOperation> = None;
+    let mut best_rotation: Option<HoveredOperation> = None;
+    for (solve_idx, solved_op) in solved_model.operations.iter().enumerate() {
+        let program_idx = solved_op.program_index;
+
+        match &solved_op.op {
+            SolveOp::OneDofTransOp(_)
+            | SolveOp::TwoDofTransOp(_)
+            | SolveOp::ThreeDofTransOp(_) => {
+                let start_pos = transform_translation_to_vec3(&solved_op.start_position);
+                let end_pos = transform_translation_to_vec3(&solved_op.end_position);
+                if !start_pos.is_finite() || !end_pos.is_finite() {
+                    continue;
+                }
+
+                if let Some(dist) =
+                    viewport_segment_distance(camera, cam_transform, start_pos, end_pos, cursor)
+                {
+                    if dist <= OPERATION_HOVER_THRESHOLD {
+                        match best_translation {
+                            Some(current) if current.screen_distance <= dist => {}
+                            _ => {
+                                best_translation = Some(HoveredOperation {
+                                    program_index: program_idx,
+                                    solve_index: solve_idx,
+                                    screen_distance: dist,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            SolveOp::OneDofRotOp(_)
+            | SolveOp::TwoDofRotOp(_)
+            | SolveOp::ThreeDofRotOp(_) => {
+                let center = transform_translation_to_vec3(&solved_op.start_position);
+                if !center.is_finite() {
+                    continue;
+                }
+                let program_op = state.program.operations.get(program_idx);
+                for normal in rotation_ring_normals(solved_op, program_op) {
+                    if let Some(dist) = screen_distance_to_circle(
+                        cursor,
+                        camera,
+                        cam_transform,
+                        center,
+                        normal,
+                        ROTATION_RING_WORLD_RADIUS,
+                    ) {
+                        if dist <= ROTATION_RING_HOVER_THRESHOLD {
+                            match best_rotation {
+                                Some(current) if current.screen_distance <= dist => {}
+                                _ => {
+                                    best_rotation = Some(HoveredOperation {
+                                        program_index: program_idx,
+                                        solve_index: solve_idx,
+                                        screen_distance: dist,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    hover_state.hovered = best_rotation.or(best_translation);
+}
+
+fn apply_operation_click_selection(
+    buttons: Res<ButtonInput<MouseButton>>,
+    hover_state: Res<OperationHoverState>,
+    mut state: ResMut<SceneState>,
+    mut contexts: EguiContexts,
+) {
+    if !buttons.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Some(hovered) = hover_state.hovered else {
+        return;
+    };
+
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    if ctx.is_pointer_over_area() || ctx.wants_pointer_input() {
+        return;
+    }
+
+    if hovered.program_index >= state.program.operations.len() {
+        return;
+    }
+
+    if state.selected_operation != Some(hovered.program_index) {
+        state.selected_operation = Some(hovered.program_index);
+        state.needs_solve = true;
+    }
+}
+
+fn render_hovered_operation_highlight(
+    hover_state: Res<OperationHoverState>,
+    display_model: Res<DisplaySolvedModel>,
+    state: Res<SceneState>,
+    mut gizmos: Gizmos,
+) {
+    let Some(hovered) = hover_state.hovered else {
+        return;
+    };
+    let Some(solved_model) = display_model.model.as_ref() else {
+        return;
+    };
+    let Some(solved_op) = solved_model.operations.get(hovered.solve_index) else {
+        return;
+    };
+
+    match solved_op.op {
+        SolveOp::OneDofTransOp(_)
+        | SolveOp::TwoDofTransOp(_)
+        | SolveOp::ThreeDofTransOp(_) => {
+            let start_pos = transform_translation_to_vec3(&solved_op.start_position);
+            let end_pos = transform_translation_to_vec3(&solved_op.end_position);
+            if !start_pos.is_finite() || !end_pos.is_finite() {
+                return;
+            }
+            gizmos.line(start_pos, end_pos, translation_hover_color());
+        }
+        SolveOp::OneDofRotOp(_)
+        | SolveOp::TwoDofRotOp(_)
+        | SolveOp::ThreeDofRotOp(_) => {
+            let center = transform_translation_to_vec3(&solved_op.start_position);
+            if !center.is_finite() {
+                return;
+            }
+            let program_op = state.program.operations.get(hovered.program_index);
+            for normal in rotation_ring_normals(solved_op, program_op) {
+                if let Some(transform) = circle_isometry(center, normal) {
+                    gizmos.circle(
+                        transform,
+                        ROTATION_RING_WORLD_RADIUS,
+                        rotation_hover_color(),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn translation_hover_color() -> Color {
+    Color::srgb(0.98, 0.95, 0.4)
+}
+
+fn rotation_hover_color() -> Color {
+    Color::srgb(0.55, 0.95, 1.0)
 }
 
 fn draw_ui(
@@ -1300,7 +1584,7 @@ fn draw_ui(
                     let mut value_mut = value;
                     ui.horizontal(|ui| {
                         ui.label(format!("{}:", tag));
-                        if ui.add(egui::Slider::new(&mut value_mut, -10.0..=10.0).text("")).changed() {
+                        if ui.add(egui::Slider::new(&mut value_mut, -3.0..=3.0).text("")).changed() {
                             state.runtime_values.insert(tag.clone(), value_mut);
                             // Only trigger solve if in runtime mode
                             if state.use_runtime_mode {
@@ -1398,3 +1682,4 @@ fn draw_ui(
             });
         });
 }
+

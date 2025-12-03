@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 
 use bevy::input::mouse::MouseButton;
-use bevy::math::Ray3d;
+use bevy::math::{Isometry3d, Ray3d};
 use bevy::pbr::MeshMaterial3d;
 use bevy::prelude::*;
 use bevy::prelude::{Cuboid, Mesh3d, StandardMaterial};
 use pointer_mk14::evaluator::{CollapseTarget, Operation, Program, RuntimeStatus};
-use pointer_mk14::gradient_solver_2::{NodeId, OperationId, SolvedModel, SolveOp};
+use pointer_mk14::gradient_solver_2::{NodeId, OperationId, SolvedModel, SolveOp, SolvedOperation};
+use pointer_mk14::rigid_transform::RigidTransform;
+use std::f32::consts::PI;
 
 use crate::SceneState;
 use crate::arcball::{
@@ -18,6 +20,7 @@ pub const AXIS_TOTAL_LENGTH: f32 = 0.8;
 pub const AXIS_THICKNESS: f32 = 0.08;
 pub const DEFAULT_AXIS_SCALE: f32 = 0.15;
 pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
+pub const ROTATION_RING_WORLD_RADIUS: f32 = DEFAULT_AXIS_SCALE * 0.06;
 
 const AXIS_SCALE_MIN: f32 = 0.005;
 const AXIS_SCALE_MAX: f32 = 1.5;
@@ -451,23 +454,11 @@ pub(crate) fn axis_highlight_system(
 pub(crate) fn render_solved_model(
     mut gizmos: Gizmos,
     display_model: Res<DisplaySolvedModel>,
-    offsets: Res<NodeOverrides>,
+    state: Res<SceneState>,
 ) {
     let Some(ref solved_model) = display_model.model else {
         return;
     };
-
-    for (idx, solved_node) in solved_model.nodes.iter().enumerate() {
-        let transform = &solved_node.position;
-        let mut translation = Vec3::new(
-            transform.translation.x.value() as f32,
-            transform.translation.y.value() as f32,
-            transform.translation.z.value() as f32,
-        );
-        translation += offsets.offset(idx);
-        let scale = adjust_scale_for_camera(DEFAULT_AXIS_SCALE * 0.06, None, translation);
-        gizmos.sphere(translation, scale.clamp(0.009, 0.04), Color::srgb_u8(128, 204, 255));
-    }
 
     for solved_op in &solved_model.operations {
         let start_pos = Vec3::new(
@@ -483,11 +474,28 @@ pub(crate) fn render_solved_model(
         );
 
         gizmos.line(start_pos, end_pos, Color::srgb_u8(255, 255, 0));
-        gizmos.sphere(
-            start_pos,
-            adjust_scale_for_camera(DEFAULT_AXIS_SCALE * 0.05, None, start_pos).clamp(0.007, 0.03),
-            Color::srgb_u8(255, 200, 0),
-        );
+
+        match solved_op.op {
+            SolveOp::OneDofRotOp(_)
+            | SolveOp::TwoDofRotOp(_)
+            | SolveOp::ThreeDofRotOp(_) => {
+                let center = start_pos;
+                let program_op = state.program.operations.get(solved_op.program_index);
+                for normal in rotation_ring_normals(solved_op, program_op) {
+                    if normal.length_squared() <= f32::EPSILON {
+                        continue;
+                    }
+                    draw_rotation_ring(
+                        &mut gizmos,
+                        center,
+                        normal.normalize_or_zero(),
+                        ROTATION_RING_WORLD_RADIUS,
+                        Color::srgb(0.25, 0.8, 1.0),
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -536,6 +544,102 @@ fn compute_axis_hover(
     } else {
         None
     }
+}
+
+fn draw_rotation_ring(
+    gizmos: &mut Gizmos,
+    center: Vec3,
+    normal: Vec3,
+    radius: f32,
+    color: Color,
+) {
+    if radius <= f32::EPSILON {
+        return;
+    }
+    if let Some(transform) = circle_isometry(center, normal) {
+        gizmos.circle(transform, radius, color);
+    }
+}
+
+pub(crate) fn circle_isometry(center: Vec3, normal: Vec3) -> Option<Isometry3d> {
+    if !center.is_finite() || !normal.is_finite() {
+        return None;
+    }
+    let n = normal.normalize_or_zero();
+    if n.length_squared() <= f32::EPSILON {
+        return None;
+    }
+    let rotation = if (n - Vec3::Z).length_squared() <= 1e-6 {
+        Quat::IDENTITY
+    } else if (n + Vec3::Z).length_squared() <= 1e-6 {
+        Quat::from_rotation_x(PI)
+    } else {
+        Quat::from_rotation_arc(Vec3::Z, n)
+    };
+    if !rotation.is_finite() {
+        return None;
+    }
+    Some(Isometry3d::new(center, rotation))
+}
+
+pub(crate) fn rotation_ring_normals(
+    solved_op: &SolvedOperation,
+    program_op: Option<&Operation>,
+) -> Vec<Vec3> {
+    let mut normals = Vec::new();
+    let start_rotation = transform_rotation(&solved_op.start_position);
+
+    match &solved_op.op {
+        SolveOp::OneDofRotOp(_) => {
+            let axis = match program_op {
+                Some(Operation::OneDofRotOp(x, y, z, _)) => {
+                    Vec3::new(*x as f32, *y as f32, *z as f32).normalize_or_zero()
+                }
+                _ => Vec3::X,
+            };
+            let axis = if axis.length_squared() <= f32::EPSILON {
+                Vec3::X
+            } else {
+                axis
+            };
+            let world_axis = (start_rotation * axis).normalize_or_zero();
+            if world_axis.length_squared() > f32::EPSILON {
+                normals.push(world_axis);
+            }
+        }
+        SolveOp::TwoDofRotOp(_) => {
+            normals.extend(transform_axes(start_rotation, &[Vec3::X, Vec3::Y]));
+        }
+        SolveOp::ThreeDofRotOp(_) => {
+            normals.extend(transform_axes(start_rotation, &[Vec3::X, Vec3::Y, Vec3::Z]));
+        }
+        _ => {}
+    }
+
+    normals
+}
+
+fn transform_axes(rotation: Quat, axes: &[Vec3]) -> Vec<Vec3> {
+    axes.iter()
+        .filter_map(|axis| {
+            let normalized = axis.normalize_or_zero();
+            if normalized.length_squared() <= f32::EPSILON {
+                None
+            } else {
+                Some((rotation * normalized).normalize_or_zero())
+            }
+        })
+        .collect()
+}
+
+fn transform_rotation(transform: &RigidTransform) -> Quat {
+    let rot = &transform.rotation;
+    Quat::from_xyzw(
+        rot.x.value() as f32,
+        rot.y.value() as f32,
+        rot.z.value() as f32,
+        rot.w.value() as f32,
+    )
 }
 
 fn begin_axis_drag(

@@ -354,6 +354,7 @@ pub enum SolvedStatus {
 
 #[derive(Clone)]
 pub struct SolvedOperation {
+    pub program_index: usize,
     pub op: SolveOp,
     pub start_position: RigidTransform,
     pub end_position: RigidTransform,
@@ -477,6 +478,7 @@ impl SolvedModel {
                             current_pos = start_position.compose(&op_transform);
 
                             operations.push(SolvedOperation {
+                                program_index: chain_op_id.index(),
                                 op: op.current_op.clone(),
                                 start_position,
                                 end_position: current_pos,
