@@ -21,6 +21,8 @@ pub const AXIS_THICKNESS: f32 = 0.08;
 pub const DEFAULT_AXIS_SCALE: f32 = 0.15;
 pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
 pub const ROTATION_RING_WORLD_RADIUS: f32 = DEFAULT_AXIS_SCALE * 0.06;
+const ENABLE_GIZMO_DRAG: bool = false;
+const SHOW_ARCBALL_GIZMOS: bool = false;
 
 fn translation_hover_color() -> Color {
     Color::WHITE
@@ -289,7 +291,11 @@ pub(crate) fn update_axis_gizmos(
             rot.w.value() as f32,
         );
 
-        let desired_mode = determine_node_mode(solved_node, solved_model);
+        let desired_mode = if SHOW_ARCBALL_GIZMOS {
+            determine_node_mode(solved_node, solved_model)
+        } else {
+            NodeGizmoMode::Translation
+        };
 
         if let Some(entry) = cache.entries.get(idx) {
             if let Ok((mut tf, mut current_mode)) = root_nodes.get_mut(entry.root) {
@@ -309,7 +315,7 @@ pub(crate) fn update_axis_gizmos(
             );
             set_children_visibility(
                 &entry.arcball_children,
-                matches!(desired_mode, NodeGizmoMode::Rotation),
+                SHOW_ARCBALL_GIZMOS && matches!(desired_mode, NodeGizmoMode::Rotation),
                 &mut visibilities,
             );
         }
@@ -375,14 +381,23 @@ pub(crate) fn axis_gizmo_input(
             cam_transform,
             cursor,
         );
-        hover.rotation_hover = compute_arcball_hover(
-            &arcball_segments,
-            &gizmo_modes,
-            camera,
-            cam_transform,
-            cursor,
-            hover.rotation_hover,
-        );
+        hover.rotation_hover = if SHOW_ARCBALL_GIZMOS {
+            compute_arcball_hover(
+                &arcball_segments,
+                &gizmo_modes,
+                camera,
+                cam_transform,
+                cursor,
+                hover.rotation_hover,
+            )
+        } else {
+            None
+        };
+    }
+
+    if !ENABLE_GIZMO_DRAG {
+        drag.dragging = None;
+        return;
     }
 
     if buttons.just_pressed(MouseButton::Left) && drag.dragging.is_none() {
