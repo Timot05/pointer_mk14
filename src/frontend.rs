@@ -609,7 +609,18 @@ fn update_operation_hover_state(
         }
     }
 
-    hover_state.hovered = best_rotation.or(best_translation);
+    hover_state.hovered = match (best_rotation, best_translation) {
+        (Some(rot), Some(trans)) => {
+            if rot.screen_distance <= trans.screen_distance {
+                Some(rot)
+            } else {
+                Some(trans)
+            }
+        }
+        (Some(rot), None) => Some(rot),
+        (None, Some(trans)) => Some(trans),
+        (None, None) => None,
+    };
 }
 
 fn apply_operation_click_selection(

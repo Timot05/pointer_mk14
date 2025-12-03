@@ -23,11 +23,11 @@ pub const AXIS_HOVER_THRESHOLD: f32 = 16.0;
 pub const ROTATION_RING_WORLD_RADIUS: f32 = DEFAULT_AXIS_SCALE * 0.06;
 
 fn translation_hover_color() -> Color {
-    Color::srgb(1.0, 0.93, 0.5)
+    Color::WHITE
 }
 
 fn rotation_hover_color() -> Color {
-    Color::srgb(0.65, 1.0, 1.0)
+    Color::srgb(0.2, 1.0, 1.0)
 }
 
 const AXIS_SCALE_MIN: f32 = 0.005;
