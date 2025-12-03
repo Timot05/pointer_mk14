@@ -350,7 +350,7 @@ fn orbit_camera_controls(
         orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
 
         if scroll_delta.abs() > f32::EPSILON {
-            orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.1)
+            orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.05)
                 .clamp(CAMERA_MIN_RADIUS, CAMERA_MAX_RADIUS);
 
             if let Projection::Orthographic(ortho) = projection.as_mut() {
