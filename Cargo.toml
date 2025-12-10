@@ -27,6 +27,7 @@ reqwest = { version = "0.12", features = ["json", "blocking"]}
 crossbeam-channel = { version = "0.5"}
 tap = "1.0"
 rand = "0.9.2"
+logos = "0.14"
 
 [[bin]]
 name = "pointer_mk14"
@@ -35,3 +36,15 @@ path = "src/main.rs"
 [[bin]]
 name = "gradient_viewer_2"
 path = "src/frontend.rs"
+
+[[bin]]
+name = "direction_selector"
+path = "src/direction_selector.rs"
+
+[[bin]]
+name = "test_app"
+path = "src/test_app.rs"
+
+[[bin]]
+name = "dsl_frontend"
+path = "src/dsl_frontend.rs"

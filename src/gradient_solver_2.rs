@@ -800,7 +800,11 @@ pub fn build_gauss_newton_solver(
     // might have some issues due to the fact that many variables will be masked out at runtime.
     Ok(
         move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
-            inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, &config_clone)
+            let start = std::time::Instant::now();
+            let result = inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, &config_clone)?;
+            let duration = start.elapsed();
+            println!("Gauss-Newton solve took: {:?}", duration);
+            Ok(result)
         },
     )
 }
@@ -811,6 +815,8 @@ fn inner_gauss_newton_solve(
     solve_mask: &[bool],
     config: &SolverConfig,
 ) -> Result<SolverResult, String> {
+    let start = std::time::Instant::now();
+    
     if initial_values.len() != solve_mask.len() {
         return Err("solve mask length does not match variable count".to_string());
     }
@@ -827,19 +833,42 @@ fn inner_gauss_newton_solve(
     let mut best_loss = f64::MAX;
     let mut solver_converged = false;
 
+    // Timing accumulators
+    let mut total_residual_time = std::time::Duration::ZERO;
+    let mut total_jacobian_time = std::time::Duration::ZERO;
+    let mut total_matrix_time = std::time::Duration::ZERO;
+    let mut total_linear_solve_time = std::time::Duration::ZERO;
+    let mut total_trial_time = std::time::Duration::ZERO;
+
+    // Matrix dimensions (captured on first iteration)
+    let mut matrix_m = 0usize;
+    let mut matrix_n = 0usize;
+
     while steps < config.max_steps {
         let inputs = dualize(&x);
+        let residual_start = std::time::Instant::now();
         let residual = residual_fn(&inputs);
+        total_residual_time += residual_start.elapsed();
 
         if residual.is_empty() {
             solver_converged = true;
             break;
         }
 
+        let jacobian_start = std::time::Instant::now();
         let jacobian = dual::jacobian(&residual_fn, &inputs)?;
+        total_jacobian_time += jacobian_start.elapsed();
+        
         let m = residual.len();
         let n = x.len();
+        
+        // Capture matrix dimensions on first iteration
+        if steps == 0 {
+            matrix_m = m;
+            matrix_n = n;
+        }
 
+        let matrix_start = std::time::Instant::now();
         let mut masked_data = Vec::with_capacity(m * n);
         for row in jacobian {
             for (col_idx, value) in row.into_iter().enumerate() {
@@ -857,6 +886,7 @@ fn inner_gauss_newton_solve(
         let jtj = &jt * &j_mat;
         let jtr = &jt * &r_vec;
         let grad_norm = jtr.norm();
+        total_matrix_time += matrix_start.elapsed();
 
         if grad_norm < config.grad_tol {
             solver_converged = true;
@@ -871,7 +901,11 @@ fn inner_gauss_newton_solve(
             let mut h = jtj.clone();
             h += DMatrix::identity(n, n) * lam_try;
 
-            if let Some(delta) = solve_linear_system(&h, &jtr) {
+            let linear_solve_start = std::time::Instant::now();
+            let delta_opt = solve_linear_system(&h, &jtr);
+            total_linear_solve_time += linear_solve_start.elapsed();
+
+            if let Some(delta) = delta_opt {
                 let mut x_trial = x.clone();
                 for i in 0..n {
                     if solve_mask[i] {
@@ -879,11 +913,13 @@ fn inner_gauss_newton_solve(
                     }
                 }
 
+                let trial_start = std::time::Instant::now();
                 let residual_trial = {
                     let inputs_trial = dualize(&x_trial);
                     residual_fn(&inputs_trial)
                 };
                 let loss_trial = loss_from_residual(&residual_trial);
+                total_trial_time += trial_start.elapsed();
 
                 if loss_trial.is_finite() && loss_trial < best_loss {
                     x = x_trial;
@@ -936,6 +972,31 @@ fn inner_gauss_newton_solve(
         let residual = residual_fn(&inputs);
         loss_from_residual(&residual)
     };
+
+    let duration = start.elapsed();
+    let other_time = duration
+        .saturating_sub(total_residual_time)
+        .saturating_sub(total_jacobian_time)
+        .saturating_sub(total_matrix_time)
+        .saturating_sub(total_linear_solve_time)
+        .saturating_sub(total_trial_time);
+    
+    println!("\n=== Gauss-Newton Solve Breakdown ===");
+    println!("Matrix size: {}x{} ({} residuals, {} variables)", matrix_m, matrix_n, matrix_m, matrix_n);
+    println!("Total time: {:?} ({} steps, converged: {}, final_loss: {:.6e})", duration, steps, solver_converged, final_loss);
+    println!("  Residual computation: {:?} ({:.1}%)", total_residual_time, 
+        if duration.as_nanos() > 0 { total_residual_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Jacobian computation: {:?} ({:.1}%)", total_jacobian_time,
+        if duration.as_nanos() > 0 { total_jacobian_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Matrix operations: {:?} ({:.1}%)", total_matrix_time,
+        if duration.as_nanos() > 0 { total_matrix_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Linear system solving: {:?} ({:.1}%)", total_linear_solve_time,
+        if duration.as_nanos() > 0 { total_linear_solve_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Trial evaluation: {:?} ({:.1}%)", total_trial_time,
+        if duration.as_nanos() > 0 { total_trial_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Other: {:?} ({:.1}%)", other_time,
+        if duration.as_nanos() > 0 { other_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("=====================================\n");
 
     Ok(SolverResult {
         values: x,

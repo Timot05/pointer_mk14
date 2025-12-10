@@ -98,7 +98,7 @@
         0.0,
         0.0,
         [
-          0.02,
+          0.03,
           "Set"
         ]
       ]
@@ -216,12 +216,31 @@
       ]
     },
     {
+      "OneDofRotOp": [
+        0.0,
+        0.0,
+        1.0,
+        [
+          0.0,
+          {
+            "Free": null
+          }
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
       "OneDofTransOp": [
         1.0,
         0.0,
         0.0,
         [
-          0.02,
+          0.03,
           "Set"
         ]
       ]
@@ -267,9 +286,7 @@
         0.0,
         [
           null,
-          {
-            "Free": null
-          }
+          "Set"
         ]
       ]
     },
@@ -315,11 +332,11 @@
     },
     {
       "OneDofTransOp": [
+        0.0,
         1.0,
         0.0,
-        0.0,
         [
-          -0.02,
+          -0.04,
           "Set"
         ]
       ]
@@ -331,6 +348,42 @@
       ]
     },
     {
+      "OneDofRotOp": [
+        0.0,
+        0.0,
+        1.0,
+        [
+          0.0,
+          {
+            "Free": null
+          }
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          -0.03,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
       "ThreeDofRotOp": [
         [
           null,
@@ -365,9 +418,7 @@
         1.0,
         [
           null,
-          {
-            "Free": null
-          }
+          "Set"
         ]
       ]
     },
@@ -411,7 +462,7 @@
         0.0,
         0.0,
         [
-          -0.02,
+          -0.03,
           "Set"
         ]
       ]
@@ -420,6 +471,190 @@
       "Tie": [
         null,
         1
+      ]
+    },
+    {
+      "Collapse": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          -0.698,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        10
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        [
+          -0.08,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          0.0,
+          {
+            "Free": "knee"
+          }
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        10
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          -0.2,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        [
+          0.05,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          null,
+          {
+            "Free": null
+          }
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        0.0,
+        1.0,
+        [
+          0.1,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          null,
+          {
+            "Free": null
+          }
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofTransOp": [
+        0.0,
+        1.0,
+        0.0,
+        [
+          -0.12,
+          "Set"
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
+      ]
+    },
+    {
+      "OneDofRotOp": [
+        1.0,
+        0.0,
+        0.0,
+        [
+          null,
+          {
+            "Free": null
+          }
+        ]
+      ]
+    },
+    {
+      "Compose": [
+        null,
+        null
       ]
     },
     {
