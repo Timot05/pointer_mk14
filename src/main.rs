@@ -362,5 +362,20 @@ async fn main() -> anyhow::Result<()> {
         println!("  Node {}: {} -> previous: {:?}", node.id, op_str, node.previous);
     }
 
+    println!("\n=== Clustering Nodes ===");
+    let clustering_result = pointer_mk14::to_loads::cluster_nodes(&store);
+    
+    println!("\nRigid Clusters ({}):", clustering_result.rigid_clusters.len());
+    for cluster in &clustering_result.rigid_clusters {
+        println!("  Cluster {}: origin={}, operations={:?}", 
+            cluster.id, cluster.origin_id, cluster.operations);
+    }
+    
+    println!("\nFlexible Clusters ({}):", clustering_result.flexible_clusters.len());
+    for cluster in &clustering_result.flexible_clusters {
+        println!("  Cluster {}: operations={:?}", 
+            cluster.id, cluster.operations);
+    }
+
     Ok(())
 }

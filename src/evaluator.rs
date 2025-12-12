@@ -436,7 +436,7 @@ pub enum ProgramOperation {
     ThreeDofTransOp(ValueType, ValueType, ValueType), // value
 }
 
-type ProgramNodeId = usize;
+pub type ProgramNodeId = usize;
 
 pub struct NodeFromProgram {
     pub id: ProgramNodeId,
@@ -625,17 +625,31 @@ pub fn create_default_program() -> Program {
     use crate::gradient_solver_2::OperationId;
     use crate::gradient_solver_2::NodeId;
     
+    // Program {
+    //     operations: vec![
+    //         Operation::OriginOp,
+    //         Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+    //         Operation::Tie(None, Some(0)),
+    //         Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
+    //         Operation::Tie(None, Some(0)),
+    //         Operation::Collapse(None, None),
+    //         Operation::OneDofTransOp(0.0, 1.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+    //         Operation::Tie(None, None),
+    //         Operation::TwoDofTransOp((None, RuntimeStatus::Set), (None, RuntimeStatus::Free(None))),
+    //         Operation::Tie(None, Some(0)),
+    //         Operation::Collapse(None, None),
+    //     ],
+    // }
     Program {
         operations: vec![
             Operation::OriginOp,
             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
             Operation::Tie(None, Some(0)),
-            Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
-            Operation::Tie(None, Some(0)),
-            Operation::Collapse(None, None),
-            Operation::OneDofTransOp(0.0, 1.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
-            Operation::Tie(None, None),
-            Operation::TwoDofTransOp((None, RuntimeStatus::Set), (None, RuntimeStatus::Set)),
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
+            Operation::Compose(None, None),
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+            Operation::Compose(None, None),
+            Operation::OneDofTransOp(0.0, 1.0, 0.0, (None, RuntimeStatus::Free(None))),
             Operation::Tie(None, Some(0)),
             Operation::Collapse(None, None),
         ],
