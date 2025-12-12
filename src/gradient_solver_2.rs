@@ -81,7 +81,7 @@ impl OperationId {
 #[derive(Clone)]
 pub struct Operation {
     id: OperationId,
-    prev_node_id: Option<NodeId>,
+    prev_node_id: Option<NodeId>, // TODO: should replace this with an either monad
     prev_operation_id: Option<OperationId>,
     current_op: SolveOp,
     program_index: usize,

@@ -1,8 +1,3 @@
-use pointer_mk14::dual::Dual;
-use pointer_mk14::loads;
-use pointer_mk14::loads::LoadSystemBuilder;
-use pointer_mk14::rigid_transform::RigidTransform;
-use pointer_mk14::translation::Translation;
 mod constraint;
 
 mod dual;
@@ -320,23 +315,52 @@ async fn main() -> anyhow::Result<()> {
     //     );
     // }
 
-    // println!("\nConstraint details:");
-    // for record in &constraint_rows {
-    //     let residual_slice: Vec<f64> = residuals[record.row_range.clone()]
-    //         .iter()
-    //         .map(|d| d.value())
-    //         .collect();
-    //     let lambda_slice: Vec<f64> = reaction_loads[record.row_range.clone()].to_vec();
-    //     println!(
-    //         "  {:>12} -> {:<12} (trans locked: {}, rot locked: {})",
-    //         record.from,
-    //         record.to,
-    //         record.translation.describe(),
-    //         record.rotation.describe()
-    //     );
-    //     println!("    residuals: {:?}", residual_slice);
-    //     println!("    reactions: {:?}", lambda_slice);
-    // }
+    // Load and test the program store
+    println!("Creating program from evaluator...");
+    let program = pointer_mk14::evaluator::create_default_program();
+    
+    println!("Loading program into store...");
+    let store = program.load_program_into_store()
+        .map_err(|e| anyhow::anyhow!("Failed to load program into store: {}", e))?;
+    
+    println!("\n=== Program Store ===");
+    println!("Value Store ({} values):", store.value_store.len());
+    let mut value_ids: Vec<_> = store.value_store.keys().collect();
+    value_ids.sort();
+    for value_id in value_ids {
+        let value = &store.value_store[value_id];
+        let value_str = match value {
+            (Some(v), status) => format!("Some({}), {:?}", v, status),
+            (None, status) => format!("None, {:?}", status),
+        };
+        println!("  ValueId {}: {}", value_id, value_str);
+    }
+    
+    println!("\nNodes ({} nodes):", store.nodes.len());
+    for node in &store.nodes {
+        let op_str = match &node.program_operation {
+            Some(pointer_mk14::evaluator::ProgramOperation::OneDofRotOp(x, y, z, v)) => {
+                format!("OneDofRotOp({}, {}, {}, {:?})", x, y, z, v)
+            }
+            Some(pointer_mk14::evaluator::ProgramOperation::TwoDofRotOp(v1, v2)) => {
+                format!("TwoDofRotOp({:?}, {:?})", v1, v2)
+            }
+            Some(pointer_mk14::evaluator::ProgramOperation::ThreeDofRotOp(v1, v2, v3)) => {
+                format!("ThreeDofRotOp({:?}, {:?}, {:?})", v1, v2, v3)
+            }
+            Some(pointer_mk14::evaluator::ProgramOperation::OneDofTransOp(x, y, z, v)) => {
+                format!("OneDofTransOp({}, {}, {}, {:?})", x, y, z, v)
+            }
+            Some(pointer_mk14::evaluator::ProgramOperation::TwoDofTransOp(v1, v2)) => {
+                format!("TwoDofTransOp({:?}, {:?})", v1, v2)
+            }
+            Some(pointer_mk14::evaluator::ProgramOperation::ThreeDofTransOp(v1, v2, v3)) => {
+                format!("ThreeDofTransOp({:?}, {:?}, {:?})", v1, v2, v3)
+            }
+            None => "None".to_string(),
+        };
+        println!("  Node {}: {} -> previous: {:?}", node.id, op_str, node.previous);
+    }
 
     Ok(())
 }

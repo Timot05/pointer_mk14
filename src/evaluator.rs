@@ -5,7 +5,6 @@ use crate::gradient_solver_2::{
 };
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
-use std::cell::RefCell;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,7 +13,7 @@ pub enum CollapseTarget {
     Node(NodeId),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RuntimeStatus {
     Set,
     Free(Option<String>),
@@ -22,17 +21,20 @@ pub enum RuntimeStatus {
 
 type ValueType = (Option<f64>, RuntimeStatus); // known or unknow - set or free with optional tag
 
+type ProgramIndex = usize;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Operation {
+    OriginOp,
     OneDofRotOp(f64, f64, f64, ValueType), // x, y, z, value
     TwoDofRotOp(ValueType, ValueType), // value
     ThreeDofRotOp(ValueType, ValueType, ValueType), // value
     OneDofTransOp(f64, f64, f64, ValueType), // x, y, z, value
     TwoDofTransOp(ValueType, ValueType), // value
     ThreeDofTransOp(ValueType, ValueType, ValueType), // value
-    Collapse(Option<OperationId>, Option<CollapseTarget>), // Can collapse op into op or op into node
-    Tie(Option<OperationId>, Option<NodeId>),
-    Compose(Option<OperationId>, Option<OperationId>),
+    Collapse(Option<ProgramIndex>, Option<ProgramIndex>), // Can collapse op into op or op into node TODO: change this to two different operations
+    Tie(Option<ProgramIndex>, Option<ProgramIndex>),
+    Compose(Option<ProgramIndex>, Option<ProgramIndex>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,170 +54,247 @@ type RuntimeValValueMap = HashMap<String, f64>;
 
 impl Program {
 
-    pub fn load_program_into_model(&self, up_to_index: Option<usize>) -> Result<ProgramStatus, String> {
-        let mut compile_time_indices: Vec<usize> = Vec::new();
-        let mut runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)> = Vec::new(); // index, tag, value if given at compile time
-        let mut current_index: usize = 0;
-        let mut model = Model::new();
-        let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
+    pub fn load_program_into_store(&self) -> Result<ProgramStore, String> {
+        let mut store = ProgramStore {
+            value_store: HashMap::new(),
+            nodes: Vec::new(),
+        };
+        
+        // Stack to track node IDs during processing
+        // We track ProgramNodeId values that were created by operations
+        let mut stack: Vec<ProgramNodeId> = Vec::new();
 
-        // Helper functions to extract IDs from optional params or stack
-        let get_op_id = |stack: &mut Vec<StackItem>, opt: &Option<OperationId>, idx: usize| -> Result<OperationId, String> {
-            if let Some(op_id) = opt {
-                Ok(*op_id)
+        let get_program_index = |stack: &mut Vec<ProgramNodeId>, opt: &Option<ProgramIndex>, idx: usize| -> Result<ProgramIndex, String> {
+            if let Some(program_index) = opt {
+                Ok(*program_index)
             } else {
-                let item = stack.pop().ok_or_else(|| {
-                    format!("Operation {}: stack is empty, expected SolveOp", idx)
-                })?;
-                match item {
-                    StackItem::SolveOp(op_idx) => Ok(OperationId::from(op_idx)),
-                    _ => Err(format!("Operation {}: expected SolveOp on stack, got {:?}", idx, item)),
-                }
+                stack.pop().ok_or_else(|| {
+                    format!("Operation {}: stack is empty, expected ProgramIndex", idx)
+                })
             }
         };
-
-        let get_node_id = |stack: &mut Vec<StackItem>, opt: &Option<NodeId>, idx: usize| -> Result<NodeId, String> {
-            if let Some(node_id) = opt {
-                Ok(*node_id)
-            } else {
-                let item = stack.pop().ok_or_else(|| {
-                    format!("Operation {}: stack is empty, expected Node", idx)
-                })?;
-                match item {
-                    StackItem::Node(node_idx) => Ok(NodeId::from(node_idx)),
-                    _ => Err(format!("Operation {}: expected Node on stack, got {:?}", idx, item)),
+        
+        // Process all operations
+        for (idx, op) in self.operations.iter().enumerate() {
+            let node_id = match op {
+                Operation::OriginOp => {
+                    store.origin_node(idx)
                 }
-            }
-        };
-
-        // Curried function that captures the mutable references and returns a ValueEntry
-        let mut handle_value = |value: ValueType| -> ValueEntry {
-            let value_entry = match value {
-                (Some(v), runtime_status) => {
-                    match runtime_status {
-                        RuntimeStatus::Set => {
-                            ValueEntry::ActualValue(v)
-                        }
-                        RuntimeStatus::Free(tag_opt) => {
-                            runtime_val_index_map.push((current_index, tag_opt.clone(), Some(v)));
-                            let idx = current_index;
-                            current_index += 1;
-                            ValueEntry::VariableValue(idx)
-                        }
-                    }
-                }
-                (None, runtime_status) => {
-                    compile_time_indices.push(current_index);
-                    match runtime_status {
-                        RuntimeStatus::Free(tag_opt) => {
-                            runtime_val_index_map.push((current_index, tag_opt.clone(), None));
-                        }
-                        RuntimeStatus::Set => {}
-                    }
-                    let idx = current_index;
-                    current_index += 1;
-                    ValueEntry::VariableValue(idx)
-                }
-            };
-            value_entry
-        };
-
-        // load up to the given index or read the whole program if no index is given
-        for (idx, op) in self.operations.iter().take(up_to_index.unwrap_or(self.operations.len())).enumerate() {
-            match op {
                 Operation::OneDofRotOp(x, y, z, value) => {
-                    let value_entry = handle_value(value.clone());
-                    let op_idx = model.one_dof_rot(*x, *y, *z, value_entry, idx);
-                    stack.push(StackItem::SolveOp(op_idx));
+                    let node_id = store.one_dof_rot(*x, *y, *z, value.clone(), idx);
+                    node_id
                 }
                 Operation::TwoDofRotOp(value1, value2) => {
-                    let ve1 = handle_value(value1.clone());
-                    let ve2 = handle_value(value2.clone());
-                    let op_idx = model.two_dof_rot((ve1, ve2), idx);
-                    stack.push(StackItem::SolveOp(op_idx));
+                    let node_id = store.two_dof_rot((value1.clone(), value2.clone()), idx);
+                    node_id
                 }
                 Operation::ThreeDofRotOp(value1, value2, value3) => {
-                    let ve1 = handle_value(value1.clone());
-                    let ve2 = handle_value(value2.clone());
-                    let ve3 = handle_value(value3.clone());
-                    let op_idx = model.three_dof_rot((ve1, ve2, ve3), idx);
-                    stack.push(StackItem::SolveOp(op_idx));
+                    let node_id = store.three_dof_rot((value1.clone(), value2.clone(), value3.clone()), idx);
+                    node_id
                 }
                 Operation::OneDofTransOp(x, y, z, value) => {
-                    let value_entry = handle_value(value.clone());
-                    let op_idx = model.one_dof_trans(*x, *y, *z, value_entry, idx);
-                    stack.push(StackItem::SolveOp(op_idx));
+                    let node_id = store.one_dof_trans(*x, *y, *z, value.clone(), idx);
+                    node_id
                 }
                 Operation::TwoDofTransOp(value1, value2) => {
-                    let ve1 = handle_value(value1.clone());
-                    let ve2 = handle_value(value2.clone());
-                    let op_idx = model.two_dof_trans((ve1, ve2), idx);
-                    stack.push(StackItem::SolveOp(op_idx));
+                    let node_id = store.two_dof_trans((value1.clone(), value2.clone()), idx);
+                    node_id
                 }
                 Operation::ThreeDofTransOp(value1, value2, value3) => {
-                    let ve1 = handle_value(value1.clone());
-                    let ve2 = handle_value(value2.clone());
-                    let ve3 = handle_value(value3.clone());
-                    let op_idx = model.three_dof_trans((ve1, ve2, ve3), idx);
-                    stack.push(StackItem::SolveOp(op_idx));
+                    let node_id = store.three_dof_trans((value1.clone(), value2.clone(), value3.clone()), idx);
+                    node_id
                 }
-                Operation::Tie(op_id_opt, node_id_opt) => {
-                    let op_id = get_op_id(&mut stack, op_id_opt, idx)?;
-                    let node_id = get_node_id(&mut stack, node_id_opt, idx)?;
-                    let result_op_id = model.tie_operation_to_node(op_id, node_id)?;
-                    stack.push(StackItem::SolveOp(result_op_id.index()));
+                Operation::Tie(idx1_opt, idx2_opt) => {
+                    let idx1 = get_program_index(&mut stack, idx1_opt, idx)?;
+                    let idx2 = get_program_index(&mut stack, idx2_opt, idx)?;
+                    let result_id = store.tie_operation_to_node(idx1, idx2, idx)?;
+                    result_id
                 }
-                Operation::Compose(op_id1_opt, op_id2_opt) => {
-                    let op_id1 = get_op_id(&mut stack, op_id1_opt, idx)?;
-                    let op_id2 = get_op_id(&mut stack, op_id2_opt, idx)?;
-                    let result_op_id = model.compose(op_id1, op_id2)?;
-                    stack.push(StackItem::SolveOp(result_op_id.index()));
+                Operation::Compose(idx1_opt, idx2_opt) => {
+                    let idx1 = get_program_index(&mut stack, idx1_opt, idx)?;
+                    let idx2 = get_program_index(&mut stack, idx2_opt, idx)?;
+                    let result_id = store.compose(idx1, idx2, idx)?;
+                    result_id
                 }
-                Operation::Collapse(op1_id_opt, target_opt) => {
-                    let op1_id = get_op_id(&mut stack, op1_id_opt, idx)?;
-                    
-                    // Second element can be either an operation or a node
-                    let node_id = if let Some(target) = target_opt {
-                        match target {
-                            CollapseTarget::Operation(op2_id) => {
-                                // Explicit operation ID provided - collapse two operations
-                                model.collapse_ops(op1_id, *op2_id)
-                            }
-                            CollapseTarget::Node(node_id) => {
-                                // Explicit node ID provided - collapse operation into node
-                                model.collapse_op_into_node(op1_id, *node_id)
-                            }
-                        }
-                    } else {
-                        // Try to get from stack - check if it's an operation or node
-                        let item = stack.pop().ok_or_else(|| {
-                            format!("Operation {}: stack is empty, expected SolveOp or Node", idx)
-                        })?;
-                        match item {
-                            StackItem::SolveOp(op_idx) => {
-                                let op2_id = OperationId::from(op_idx);
-                                model.collapse_ops(op1_id, op2_id)
-                            }
-                            StackItem::Node(node_idx) => {
-                                let node_id = NodeId::from(node_idx);
-                                model.collapse_op_into_node(op1_id, node_id)
-                            }
-                            _ => return Err(format!("Operation {}: expected SolveOp or Node on stack, got {:?}", idx, item)),
-                        }
-                    };
-                    stack.push(StackItem::Node(node_id.index()));
+                Operation::Collapse(idx1_opt, idx2_opt) => {
+                    let idx1 = get_program_index(&mut stack, idx1_opt, idx)?;
+                    let idx2 = get_program_index(&mut stack, idx2_opt, idx)?;
+                    let result_id = store.collapse_ops(idx1, idx2, idx)?;
+                    result_id
                 }
-            }
+            };
+            
+            // Push the node ID to the stack for subsequent operations
+            stack.push(node_id);
         }
         
-        Ok(ProgramStatus {
-            model,
-            stack,
-            num_vars: current_index,
-            compile_time_indices,
-            runtime_val_index_map,
-        })
+        Ok(store)
     }
+
+    // pub fn load_program_into_model(&self, up_to_index: Option<usize>) -> Result<ProgramStatus, String> {
+    //     let mut compile_time_indices: Vec<usize> = Vec::new();
+    //     let mut runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)> = Vec::new(); // index, tag, value if given at compile time
+    //     let mut current_index: usize = 0;
+    //     let mut model = Model::new();
+    //     let mut stack: Vec<StackItem> = vec![StackItem::Node(0)]; // Start with origin node
+
+    //     // Helper functions to extract IDs from optional params or stack
+    //     let get_op_id = |stack: &mut Vec<StackItem>, opt: &Option<OperationId>, idx: usize| -> Result<OperationId, String> {
+    //         if let Some(op_id) = opt {
+    //             Ok(*op_id)
+    //         } else {
+    //             let item = stack.pop().ok_or_else(|| {
+    //                 format!("Operation {}: stack is empty, expected SolveOp", idx)
+    //             })?;
+    //             match item {
+    //                 StackItem::SolveOp(op_idx) => Ok(OperationId::from(op_idx)),
+    //                 _ => Err(format!("Operation {}: expected SolveOp on stack, got {:?}", idx, item)),
+    //             }
+    //         }
+    //     };
+
+    //     let get_node_id = |stack: &mut Vec<StackItem>, opt: &Option<NodeId>, idx: usize| -> Result<NodeId, String> {
+    //         if let Some(node_id) = opt {
+    //             Ok(*node_id)
+    //         } else {
+    //             let item = stack.pop().ok_or_else(|| {
+    //                 format!("Operation {}: stack is empty, expected Node", idx)
+    //             })?;
+    //             match item {
+    //                 StackItem::Node(node_idx) => Ok(NodeId::from(node_idx)),
+    //                 _ => Err(format!("Operation {}: expected Node on stack, got {:?}", idx, item)),
+    //             }
+    //         }
+    //     };
+
+    //     // Curried function that captures the mutable references and returns a ValueEntry
+    //     let mut handle_value = |value: ValueType| -> ValueEntry {
+    //         let value_entry = match value {
+    //             (Some(v), runtime_status) => {
+    //                 match runtime_status {
+    //                     RuntimeStatus::Set => {
+    //                         ValueEntry::ActualValue(v)
+    //                     }
+    //                     RuntimeStatus::Free(tag_opt) => {
+    //                         runtime_val_index_map.push((current_index, tag_opt.clone(), Some(v)));
+    //                         let idx = current_index;
+    //                         current_index += 1;
+    //                         ValueEntry::VariableValue(idx)
+    //                     }
+    //                 }
+    //             }
+    //             (None, runtime_status) => {
+    //                 compile_time_indices.push(current_index);
+    //                 match runtime_status {
+    //                     RuntimeStatus::Free(tag_opt) => {
+    //                         runtime_val_index_map.push((current_index, tag_opt.clone(), None));
+    //                     }
+    //                     RuntimeStatus::Set => {}
+    //                 }
+    //                 let idx = current_index;
+    //                 current_index += 1;
+    //                 ValueEntry::VariableValue(idx)
+    //             }
+    //         };
+    //         value_entry
+    //     };
+
+    //     // load up to the given index or read the whole program if no index is given
+    //     for (idx, op) in self.operations.iter().take(up_to_index.unwrap_or(self.operations.len())).enumerate() {
+    //         match op {
+    //             Operation::OneDofRotOp(x, y, z, value) => {
+    //                 let value_entry = handle_value(value.clone());
+    //                 let op_idx = model.one_dof_rot(*x, *y, *z, value_entry, idx);
+    //                 stack.push(StackItem::SolveOp(op_idx));
+    //             }
+    //             Operation::TwoDofRotOp(value1, value2) => {
+    //                 let ve1 = handle_value(value1.clone());
+    //                 let ve2 = handle_value(value2.clone());
+    //                 let op_idx = model.two_dof_rot((ve1, ve2), idx);
+    //                 stack.push(StackItem::SolveOp(op_idx));
+    //             }
+    //             Operation::ThreeDofRotOp(value1, value2, value3) => {
+    //                 let ve1 = handle_value(value1.clone());
+    //                 let ve2 = handle_value(value2.clone());
+    //                 let ve3 = handle_value(value3.clone());
+    //                 let op_idx = model.three_dof_rot((ve1, ve2, ve3), idx);
+    //                 stack.push(StackItem::SolveOp(op_idx));
+    //             }
+    //             Operation::OneDofTransOp(x, y, z, value) => {
+    //                 let value_entry = handle_value(value.clone());
+    //                 let op_idx = model.one_dof_trans(*x, *y, *z, value_entry, idx);
+    //                 stack.push(StackItem::SolveOp(op_idx));
+    //             }
+    //             Operation::TwoDofTransOp(value1, value2) => {
+    //                 let ve1 = handle_value(value1.clone());
+    //                 let ve2 = handle_value(value2.clone());
+    //                 let op_idx = model.two_dof_trans((ve1, ve2), idx);
+    //                 stack.push(StackItem::SolveOp(op_idx));
+    //             }
+    //             Operation::ThreeDofTransOp(value1, value2, value3) => {
+    //                 let ve1 = handle_value(value1.clone());
+    //                 let ve2 = handle_value(value2.clone());
+    //                 let ve3 = handle_value(value3.clone());
+    //                 let op_idx = model.three_dof_trans((ve1, ve2, ve3), idx);
+    //                 stack.push(StackItem::SolveOp(op_idx));
+    //             }
+    //             Operation::Tie(op_id_opt, node_id_opt) => {
+    //                 let op_id = get_op_id(&mut stack, op_id_opt, idx)?;
+    //                 let node_id = get_node_id(&mut stack, node_id_opt, idx)?;
+    //                 let result_op_id = model.tie_operation_to_node(op_id, node_id)?;
+    //                 stack.push(StackItem::SolveOp(result_op_id.index()));
+    //             }
+    //             Operation::Compose(op_id1_opt, op_id2_opt) => {
+    //                 let op_id1 = get_op_id(&mut stack, op_id1_opt, idx)?;
+    //                 let op_id2 = get_op_id(&mut stack, op_id2_opt, idx)?;
+    //                 let result_op_id = model.compose(op_id1, op_id2)?;
+    //                 stack.push(StackItem::SolveOp(result_op_id.index()));
+    //             }
+    //             Operation::Collapse(op1_id_opt, target_opt) => {
+    //                 let op1_id = get_op_id(&mut stack, op1_id_opt, idx)?;
+                    
+    //                 // Second element can be either an operation or a node
+    //                 let node_id = if let Some(target) = target_opt {
+    //                     match target {
+    //                         CollapseTarget::Operation(op2_id) => {
+    //                             // Explicit operation ID provided - collapse two operations
+    //                             model.collapse_ops(op1_id, *op2_id)
+    //                         }
+    //                         CollapseTarget::Node(node_id) => {
+    //                             // Explicit node ID provided - collapse operation into node
+    //                             model.collapse_op_into_node(op1_id, *node_id)
+    //                         }
+    //                     }
+    //                 } else {
+    //                     // Try to get from stack - check if it's an operation or node
+    //                     let item = stack.pop().ok_or_else(|| {
+    //                         format!("Operation {}: stack is empty, expected SolveOp or Node", idx)
+    //                     })?;
+    //                     match item {
+    //                         StackItem::SolveOp(op_idx) => {
+    //                             let op2_id = OperationId::from(op_idx);
+    //                             model.collapse_ops(op1_id, op2_id)
+    //                         }
+    //                         StackItem::Node(node_idx) => {
+    //                             let node_id = NodeId::from(node_idx);
+    //                             model.collapse_op_into_node(op1_id, node_id)
+    //                         }
+    //                         _ => return Err(format!("Operation {}: expected SolveOp or Node on stack, got {:?}", idx, item)),
+    //                     }
+    //                 };
+    //                 stack.push(StackItem::Node(node_id.index()));
+    //             }
+    //         }
+    //     }
+        
+    //     Ok(ProgramStatus {
+    //         model,
+    //         stack,
+    //         num_vars: current_index,
+    //         compile_time_indices,
+    //         runtime_val_index_map,
+    //     })
+    // }
 
     fn compile_solve(program_status: &ProgramStatus) -> Result<SolverResult, String> {
         // FIXME: should probably test this function. I think it fails if value is none in runtime. Can also use a nicer masking technique.
@@ -293,31 +372,31 @@ impl Program {
         })
     }
 
-    pub fn get_runtime_solved_model(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolvedModel, String>, String> {
-        let program_status = Arc::new(self.load_program_into_model(None)?);
-        let runtime_solver_fn = self.provide_runtime_solver(Arc::clone(&program_status))?;
-        let program_status_clone = Arc::clone(&program_status);
-        Ok(move |runtime_values: RuntimeValValueMap| {
-            let solver_result = runtime_solver_fn(runtime_values)?;
-            let solved_model = SolvedModel::build_from_model(&program_status_clone.model, program_status_clone.num_vars, &solver_result);
-            Ok(solved_model)
-        })
-    }
+    // pub fn get_runtime_solved_model(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolvedModel, String>, String> {
+    //     let program_status = Arc::new(self.load_program_into_model(None)?);
+    //     let runtime_solver_fn = self.provide_runtime_solver(Arc::clone(&program_status))?;
+    //     let program_status_clone = Arc::clone(&program_status);
+    //     Ok(move |runtime_values: RuntimeValValueMap| {
+    //         let solver_result = runtime_solver_fn(runtime_values)?;
+    //         let solved_model = SolvedModel::build_from_model(&program_status_clone.model, program_status_clone.num_vars, &solver_result);
+    //         Ok(solved_model)
+    //     })
+    // }
 
-    pub fn get_compile_time_solved_model(&self) -> Result<(SolvedModel, Vec<StackItem>), String> {
-        let program_status = self.load_program_into_model(None)?;
-        let solver_result = Self::compile_solve(&program_status)?;
-        let solved_model = SolvedModel::build_from_model(&program_status.model, program_status.num_vars, &solver_result);
-        Ok((solved_model, program_status.stack))
-    }   
+    // pub fn get_compile_time_solved_model(&self) -> Result<(SolvedModel, Vec<StackItem>), String> {
+    //     let program_status = self.load_program_into_model(None)?;
+    //     let solver_result = Self::compile_solve(&program_status)?;
+    //     let solved_model = SolvedModel::build_from_model(&program_status.model, program_status.num_vars, &solver_result);
+    //     Ok((solved_model, program_status.stack))
+    // }   
 
-    /// Solve partial model
-    pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
-        let program_status = self.load_program_into_model(Some(index + 1))?;
-        let solver_result = Self::compile_solve(&program_status)?;
-        let solved_model = SolvedModel::build_from_model(&program_status.model, program_status.num_vars, &solver_result);
-        Ok((solved_model, program_status.stack))
-    }
+    // /// Solve partial model
+    // pub fn solve_partial(&self, index: usize) -> Result<(SolvedModel, Vec<StackItem>), String> {
+    //     let program_status = self.load_program_into_model(Some(index + 1))?;
+    //     let solver_result = Self::compile_solve(&program_status)?;
+    //     let solved_model = SolvedModel::build_from_model(&program_status.model, program_status.num_vars, &solver_result);
+    //     Ok((solved_model, program_status.stack))
+    // }
 
     /// Evaluate the full program
     pub fn evaluate_full(&self, solver_state_o: Option<SolverResult>) -> Result<ProgramStatus, String> {
@@ -344,68 +423,221 @@ impl Program {
     }
 }
 
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
+type ValueId = usize;
 
-//     #[test]
-//     fn test_load_model() {
-//         // Create a simple program with various operations
-//         let program = Program {
-//             operations: vec![
-//                 // Runtime value with tag and compile-time value
-//                 Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
-//                 Operation::Tie(None, None),
-//                 // Compile-time variable (no value, Set)
-//                 Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
-//                 Operation::Tie(None, Some(NodeId::from(0))),
-//                 Operation::Collapse(None, None),
-//             ],
-//         };
+type ValueStore = HashMap<ValueId, ValueType>;
 
-//         // Test provide_solver
-//         println!("\nTesting provide_solver...");
-//         let program_status = program.load_program_into_model(None).unwrap();
-//         let solver_fn = program.provide_runtime_solver(program_status.compile_time_indices, program_status.runtime_val_index_map, program_status.num_vars, program_status.model).unwrap();
-        
-//         println!("\nCalling solver with runtime values...");
-//         let runtime_values = HashMap::from([
-//             ("trans1".to_string(), 1.0),
-//         ]);
-        
-//         let start = std::time::Instant::now();
-//         let result = solver_fn(runtime_values);
-//         let duration = start.elapsed();
-//         println!("Solver took: {:?}", duration);
-//         println!("Solver result: {:#?}", result);
-//     }
+pub enum ProgramOperation {
+    OneDofRotOp(f64, f64, f64, ValueType), // x, y, z, value
+    TwoDofRotOp(ValueType, ValueType), // value
+    ThreeDofRotOp(ValueType, ValueType, ValueType), // value
+    OneDofTransOp(f64, f64, f64, ValueType), // x, y, z, value
+    TwoDofTransOp(ValueType, ValueType), // value
+    ThreeDofTransOp(ValueType, ValueType, ValueType), // value
+}
 
-//     // #[test]
-//     // fn test_provide_solver() {
-//     //     // Create a simple program
-//     //     let program = Program {
-//     //         operations: vec![
-//     //             // Runtime value with tag and compile-time value
-//     //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Free(Some("trans1".to_string())))),
-//     //             Operation::Tie(None, None),
-//     //             // Compile-time variable (no value, Set)
-//     //             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
-//     //             Operation::Tie(None, Some(NodeId::from(0))),
-//     //             Operation::Collapse(None, None),
-//     //         ],
-//     //     };
+type ProgramNodeId = usize;
 
-//     //     println!("Testing provide_solver...");
-//     //     let solver_fn = program.provide_solver().unwrap();
-        
-//     //     println!("\nCalling solver with runtime values...");
-//     //     let runtime_values = HashMap::from([
-//     //         ("trans1".to_string(), 1.0),
-//     //     ]);
-        
-//     //     let result = solver_fn(runtime_values);
-//     //     println!("Solver result: {:#?}", result);
-//     // }
-// }
+pub struct NodeFromProgram {
+    pub id: ProgramNodeId,
+    pub program_index: Vec<usize>, // might have multiple indices leading to a program
+    pub program_operation: Option<ProgramOperation>, // not putting an id here, since there should be only one per node I believe.
+    pub previous: Vec<ProgramNodeId>,
+}
 
+pub struct ProgramStore {
+    pub value_store: ValueStore,
+    pub nodes: Vec<NodeFromProgram>,
+}
 
+impl ProgramStore {
+    fn next_node_id(&mut self) -> ProgramNodeId {
+        self.nodes.len()
+    }
+    
+    fn next_value_id(&mut self) -> ValueId {
+        self.value_store.len()
+    }
+
+    fn get_node_by_program_index(&mut self, program_index: ProgramIndex) -> Result<&mut NodeFromProgram, String> {
+        self.nodes.iter_mut().find(|node| node.program_index.contains(&program_index)).ok_or_else(|| format!("Node with program index {} not found", program_index))
+    }
+
+    fn get_node_id_by_program_index(&self, program_index: ProgramIndex) -> Result<ProgramNodeId, String> {
+        self.nodes.iter().find(|node| node.program_index.contains(&program_index)).map(|node| node.id).ok_or_else(|| format!("Node with program index {} not found", program_index))
+    }
+
+    pub fn define_value(&mut self, value: ValueType) -> ValueId {
+        let value_id = self.next_value_id();
+        self.value_store.insert(value_id, value);
+        value_id
+    }
+
+    pub fn origin_node(&mut self, program_index: usize) -> ProgramIndex {
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: None,
+            previous: vec![],
+        });
+        program_index
+    }
+
+    // Operation builders
+    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueType, program_index: usize) -> ProgramIndex {
+        let op = ProgramOperation::OneDofRotOp(x, y, z, value);
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: Some(op),
+            previous: vec![],
+        });
+        program_index
+    }
+
+    pub fn two_dof_rot(&mut self, value: (ValueType, ValueType), program_index: usize) -> ProgramIndex {
+        let (val1, val2) = value;
+        let op = ProgramOperation::TwoDofRotOp(val1, val2);
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: Some(op),
+            previous: vec![],
+        });
+        program_index
+    }
+
+    pub fn three_dof_rot(&mut self, value: (ValueType, ValueType, ValueType), program_index: usize) -> ProgramIndex {
+        let (val1, val2, val3) = value;
+        let op = ProgramOperation::ThreeDofRotOp(val1, val2, val3);
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: Some(op),
+            previous: vec![],
+        });
+        program_index
+    }
+
+    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueType, program_index: usize) -> ProgramIndex {
+        let op = ProgramOperation::OneDofTransOp(x, y, z, value);
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: Some(op),
+            previous: vec![],
+        });
+        program_index
+    }
+
+    pub fn two_dof_trans(&mut self, value: (ValueType, ValueType), program_index: usize) -> ProgramIndex {
+        let (val1, val2) = value;
+        let op = ProgramOperation::TwoDofTransOp(val1, val2);
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: Some(op),
+            previous: vec![],
+        });
+        program_index
+    }
+
+    pub fn three_dof_trans(&mut self, value: (ValueType, ValueType, ValueType), program_index: usize) -> ProgramIndex {
+        let (val1, val2, val3) = value;
+        let op = ProgramOperation::ThreeDofTransOp(val1, val2, val3);
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: Some(op),
+            previous: vec![],
+        });
+        program_index
+    }
+
+    // Collapse two chains into a new node
+    pub fn collapse_ops(
+        &mut self,
+        idx1: ProgramIndex,
+        idx2: ProgramIndex,
+        program_index: usize,
+    ) -> Result<ProgramIndex, String> {
+        let node_id2 = self.get_node_id_by_program_index(idx2)?;
+        let node_id1 = self.get_node_id_by_program_index(idx1)?;
+        let node_id = self.next_node_id();
+        self.nodes.push(NodeFromProgram {
+            id: node_id,
+            program_index: vec![program_index],
+            program_operation: None,
+            previous: vec![node_id1, node_id2],
+        });
+        Ok(program_index)
+    }
+
+    pub fn collapse_op_into_node(
+        &mut self,
+        idx1: ProgramIndex,
+        idx2: ProgramIndex,
+        program_index: usize,
+    ) -> Result<ProgramNodeId, String> {
+        let node_id2 = self.get_node_id_by_program_index(idx2)?;
+        let node_id1 = self.get_node_by_program_index(idx1)?;
+        node_id1.previous.push(node_id2);
+        node_id1.program_index.push(program_index);
+        Ok(program_index)
+    }
+
+    pub fn tie_operation_to_node(
+        &mut self,
+        idx1: ProgramIndex,
+        idx2: ProgramIndex,
+        program_index: usize,
+    ) -> Result<ProgramNodeId, String> {
+        let node_id2 = self.get_node_id_by_program_index(idx2)?;
+        let node_id1 = self.get_node_by_program_index(idx1)?;
+        node_id1.previous.push(node_id2);
+        node_id1.program_index.push(program_index);
+        Ok(program_index)
+    }
+
+    pub fn compose(
+        &mut self,
+        idx1: ProgramIndex,
+        idx2: ProgramIndex,
+        program_index: usize,
+    ) -> Result<ProgramNodeId, String> {
+        let node_id2 = self.get_node_id_by_program_index(idx2)?;
+        let node_id1 = self.get_node_by_program_index(idx1)?;
+        node_id1.previous.push(node_id2);
+        node_id1.program_index.push(program_index);
+        Ok(program_index)
+    }
+}
+
+/// Create a default program for testing
+pub fn create_default_program() -> Program {
+    use crate::gradient_solver_2::OperationId;
+    use crate::gradient_solver_2::NodeId;
+    
+    Program {
+        operations: vec![
+            Operation::OriginOp,
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+            Operation::Tie(None, Some(0)),
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
+            Operation::Tie(None, Some(0)),
+            Operation::Collapse(None, None),
+            Operation::OneDofTransOp(0.0, 1.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+            Operation::Tie(None, None),
+            Operation::TwoDofTransOp((None, RuntimeStatus::Set), (None, RuntimeStatus::Set)),
+            Operation::Tie(None, Some(0)),
+            Operation::Collapse(None, None),
+        ],
+    }
+}
