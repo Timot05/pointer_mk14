@@ -428,12 +428,12 @@ type ValueId = usize;
 type ValueStore = HashMap<ValueId, ValueType>;
 
 pub enum ProgramOperation {
-    OneDofRotOp(f64, f64, f64, ValueType), // x, y, z, value
-    TwoDofRotOp(ValueType, ValueType), // value
-    ThreeDofRotOp(ValueType, ValueType, ValueType), // value
-    OneDofTransOp(f64, f64, f64, ValueType), // x, y, z, value
-    TwoDofTransOp(ValueType, ValueType), // value
-    ThreeDofTransOp(ValueType, ValueType, ValueType), // value
+    OneDofRotOp(f64, f64, f64, ValueId), // x, y, z, value
+    TwoDofRotOp(ValueId, ValueId), // value
+    ThreeDofRotOp(ValueId, ValueId, ValueId), // value
+    OneDofTransOp(f64, f64, f64, ValueId), // x, y, z, value
+    TwoDofTransOp(ValueId, ValueId), // value
+    ThreeDofTransOp(ValueId, ValueId, ValueId), // value
 }
 
 pub type ProgramNodeId = usize;
@@ -486,7 +486,8 @@ impl ProgramStore {
 
     // Operation builders
     pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueType, program_index: usize) -> ProgramIndex {
-        let op = ProgramOperation::OneDofRotOp(x, y, z, value);
+        let value_id = self.define_value(value);
+        let op = ProgramOperation::OneDofRotOp(x, y, z, value_id);
         let node_id = self.next_node_id();
         self.nodes.push(NodeFromProgram {
             id: node_id,
@@ -499,7 +500,9 @@ impl ProgramStore {
 
     pub fn two_dof_rot(&mut self, value: (ValueType, ValueType), program_index: usize) -> ProgramIndex {
         let (val1, val2) = value;
-        let op = ProgramOperation::TwoDofRotOp(val1, val2);
+        let value_id1 = self.define_value(val1);
+        let value_id2 = self.define_value(val2);
+        let op = ProgramOperation::TwoDofRotOp(value_id1, value_id2);
         let node_id = self.next_node_id();
         self.nodes.push(NodeFromProgram {
             id: node_id,
@@ -512,7 +515,10 @@ impl ProgramStore {
 
     pub fn three_dof_rot(&mut self, value: (ValueType, ValueType, ValueType), program_index: usize) -> ProgramIndex {
         let (val1, val2, val3) = value;
-        let op = ProgramOperation::ThreeDofRotOp(val1, val2, val3);
+        let value_id1 = self.define_value(val1);
+        let value_id2 = self.define_value(val2);
+        let value_id3 = self.define_value(val3);
+        let op = ProgramOperation::ThreeDofRotOp(value_id1, value_id2, value_id3);
         let node_id = self.next_node_id();
         self.nodes.push(NodeFromProgram {
             id: node_id,
@@ -524,7 +530,8 @@ impl ProgramStore {
     }
 
     pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueType, program_index: usize) -> ProgramIndex {
-        let op = ProgramOperation::OneDofTransOp(x, y, z, value);
+        let value_id = self.define_value(value);
+        let op = ProgramOperation::OneDofTransOp(x, y, z, value_id);
         let node_id = self.next_node_id();
         self.nodes.push(NodeFromProgram {
             id: node_id,
@@ -537,7 +544,9 @@ impl ProgramStore {
 
     pub fn two_dof_trans(&mut self, value: (ValueType, ValueType), program_index: usize) -> ProgramIndex {
         let (val1, val2) = value;
-        let op = ProgramOperation::TwoDofTransOp(val1, val2);
+        let value_id1 = self.define_value(val1);
+        let value_id2 = self.define_value(val2);
+        let op = ProgramOperation::TwoDofTransOp(value_id1, value_id2);
         let node_id = self.next_node_id();
         self.nodes.push(NodeFromProgram {
             id: node_id,
@@ -550,7 +559,10 @@ impl ProgramStore {
 
     pub fn three_dof_trans(&mut self, value: (ValueType, ValueType, ValueType), program_index: usize) -> ProgramIndex {
         let (val1, val2, val3) = value;
-        let op = ProgramOperation::ThreeDofTransOp(val1, val2, val3);
+        let value_id1 = self.define_value(val1);
+        let value_id2 = self.define_value(val2);
+        let value_id3 = self.define_value(val3);
+        let op = ProgramOperation::ThreeDofTransOp(value_id1, value_id2, value_id3);
         let node_id = self.next_node_id();
         self.nodes.push(NodeFromProgram {
             id: node_id,
@@ -617,6 +629,113 @@ impl ProgramStore {
         node_id1.previous.push(node_id2);
         node_id1.program_index.push(program_index);
         Ok(program_index)
+    }
+
+    fn compile_time_value_to_value_entry(&self, value: ValueType, last_index: usize) -> (ValueEntry, usize) {
+        let mut index = last_index;
+        match value {
+            (Some(v), _) => (ValueEntry::ActualValue(v), index),
+            (None, _) => {
+                index += 1;
+                (ValueEntry::VariableValue(index), index)
+            }
+        }
+    }
+
+    fn runtime_value_to_value_entry(
+        &self,
+        value: ValueType,
+        compiled_solved_value: Option<f64>,
+        last_index: usize,
+    ) -> (ValueEntry, usize, Option<String>) {
+        let mut index = last_index;
+        match value {
+            (_, RuntimeStatus::Set) => (ValueEntry::ActualValue(compiled_solved_value.unwrap_or(0.0)), index, None),
+            (_, RuntimeStatus::Free(tag_opt)) => {
+                index += 1;
+                (ValueEntry::VariableValue(index), index, tag_opt.clone())
+            },
+        }
+    }
+
+    pub fn get_compile_time_values(&self) -> Result<Model, String> {
+        // create a program node id to solver element map
+
+        fn get_previous_node_id(node: &NodeFromProgram) -> Result<usize, String> {
+            if node.previous.is_empty() || node.previous.len() > 1 {
+                return Err(format!("Node {} has multiple previous nodes", node.id));
+            }
+            Ok(node.previous[0])
+        }
+        
+        let (model, _value_index) = self.nodes.iter().try_fold((Model::new(), 0), |(mut model, value_index), node| -> Result<(Model, usize), String> {
+            let new_value_index = match &node.program_operation {
+                Some(ProgramOperation::OneDofRotOp(x, y, z, value_id)) => {
+                    let value = self.value_store.get(value_id).ok_or_else(|| format!("Value {} not found", value_id))?;
+                    let (value_entry, new_index) = self.compile_time_value_to_value_entry(value.clone(), value_index);
+                    let prev_node_id = get_previous_node_id(node)?;
+                    model.one_dof_rot(*x, *y, *z, value_entry, node.id, prev_node_id)?;
+                    new_index
+                }
+                Some(ProgramOperation::TwoDofRotOp(value_id1, value_id2)) => {
+                    let value1 = self.value_store.get(value_id1).ok_or_else(|| format!("Value {} not found", value_id1))?;
+                    let value2 = self.value_store.get(value_id2).ok_or_else(|| format!("Value {} not found", value_id2))?;
+                    let (value_entry1, index1) = self.compile_time_value_to_value_entry(value1.clone(), value_index);
+                    let (value_entry2, new_index) = self.compile_time_value_to_value_entry(value2.clone(), index1);
+                    let prev_node_id = get_previous_node_id(node)?;
+                    model.two_dof_rot((value_entry1, value_entry2), node.id, prev_node_id)?;
+                    new_index
+                }
+                Some(ProgramOperation::ThreeDofRotOp(value_id1, value_id2, value_id3)) => {
+                    let value1 = self.value_store.get(value_id1).ok_or_else(|| format!("Value {} not found", value_id1))?;
+                    let value2 = self.value_store.get(value_id2).ok_or_else(|| format!("Value {} not found", value_id2))?;
+                    let value3 = self.value_store.get(value_id3).ok_or_else(|| format!("Value {} not found", value_id3))?;
+                    let (value_entry1, index1) = self.compile_time_value_to_value_entry(value1.clone(), value_index);
+                    let (value_entry2, index2) = self.compile_time_value_to_value_entry(value2.clone(), index1);
+                    let (value_entry3, new_index) = self.compile_time_value_to_value_entry(value3.clone(), index2);
+                    let prev_node_id = get_previous_node_id(node)?;
+                    model.three_dof_rot((value_entry1, value_entry2, value_entry3), node.id, prev_node_id)?;
+                    new_index
+                }
+                Some(ProgramOperation::OneDofTransOp(x, y, z, value_id)) => {
+                    let value = self.value_store.get(value_id).ok_or_else(|| format!("Value {} not found", value_id))?;
+                    let (value_entry, new_index) = self.compile_time_value_to_value_entry(value.clone(), value_index);
+                    let prev_node_id = get_previous_node_id(node)?;
+                    model.one_dof_trans(*x, *y, *z, value_entry, node.id, prev_node_id)?;
+                    new_index
+                }
+                Some(ProgramOperation::TwoDofTransOp(value_id1, value_id2)) => {
+                    let value1 = self.value_store.get(value_id1).ok_or_else(|| format!("Value {} not found", value_id1))?;
+                    let value2 = self.value_store.get(value_id2).ok_or_else(|| format!("Value {} not found", value_id2))?;
+                    let (value_entry1, index1) = self.compile_time_value_to_value_entry(value1.clone(), value_index);
+                    let (value_entry2, new_index) = self.compile_time_value_to_value_entry(value2.clone(), index1);
+                    let prev_node_id = get_previous_node_id(node)?;
+                    model.two_dof_trans((value_entry1, value_entry2), node.id, prev_node_id)?;
+                    new_index
+                }
+                Some(ProgramOperation::ThreeDofTransOp(value_id1, value_id2, value_id3)) => {
+                    let value1 = self.value_store.get(value_id1).ok_or_else(|| format!("Value {} not found", value_id1))?;
+                    let value2 = self.value_store.get(value_id2).ok_or_else(|| format!("Value {} not found", value_id2))?;
+                    let value3 = self.value_store.get(value_id3).ok_or_else(|| format!("Value {} not found", value_id3))?;
+                    let (value_entry1, index1) = self.compile_time_value_to_value_entry(value1.clone(), value_index);
+                    let (value_entry2, index2) = self.compile_time_value_to_value_entry(value2.clone(), index1);
+                    let (value_entry3, new_index) = self.compile_time_value_to_value_entry(value3.clone(), index2);
+                    let prev_node_id = get_previous_node_id(node)?;
+                    model.three_dof_trans((value_entry1, value_entry2, value_entry3), node.id, prev_node_id)?;
+                    new_index
+                }
+                None => {
+                    let previous_ids: Vec<usize> = node.previous.clone();
+                    model.add_node(node.id, previous_ids)?;
+                    value_index
+                }
+            };
+            Ok((model, new_value_index))
+        })?;
+
+        // model.create_solver(num_vars)?;
+        
+        Ok(model)
     }
 }
 
