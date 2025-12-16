@@ -334,43 +334,43 @@ impl Program {
     }
 
     // pub fn provide_runtime_solver(&self, compile_time_indices: Vec<usize>, runtime_val_index_map: Vec<(usize, Option<String>, Option<f64>)>, num_vars: usize, model: Model) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {
-    pub fn provide_runtime_solver(&self, program_status: Arc<ProgramStatus>)-> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {    
+    // pub fn provide_runtime_solver(&self, program_status: Arc<ProgramStatus>)-> Result<impl Fn(RuntimeValValueMap) -> Result<SolverResult, String>, String> {    
 
-        fn get_runtime_values(solver_values: &[f64], runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, runtime_val_value_map: &RuntimeValValueMap) -> Result<Vec<(f64,bool)>, String> {
-            let mut result = solver_values.iter().map(|v| (*v, false)).collect::<Vec<(f64,bool)>>();
+    //     fn get_runtime_values(solver_values: &[f64], runtime_val_index_map: &Vec<(usize, Option<String>, Option<f64>)>, runtime_val_value_map: &RuntimeValValueMap) -> Result<Vec<(f64,bool)>, String> {
+    //         let mut result = solver_values.iter().map(|v| (*v, false)).collect::<Vec<(f64,bool)>>();
             
-            for (index, tag_opt, _) in runtime_val_index_map {
-                if let Some(tag) = tag_opt {
-                    if *index < result.len() {
-                        let runtime_value = runtime_val_value_map.get(tag).copied().unwrap_or(0.0);
-                        result[*index] = (result[*index].0 + runtime_value, result[*index].1);
-                    }
-                } else {
-                    result[*index] = (result[*index].0, true);
-                }
-            }
+    //         for (index, tag_opt, _) in runtime_val_index_map {
+    //             if let Some(tag) = tag_opt {
+    //                 if *index < result.len() {
+    //                     let runtime_value = runtime_val_value_map.get(tag).copied().unwrap_or(0.0);
+    //                     result[*index] = (result[*index].0 + runtime_value, result[*index].1);
+    //                 }
+    //             } else {
+    //                 result[*index] = (result[*index].0, true);
+    //             }
+    //         }
             
-            Ok(result)
-        }
+    //         Ok(result)
+    //     }
 
-        let model_clone = program_status.model.clone();
-        let solver_fn = model_clone.create_solver(program_status.num_vars)?;
+    //     let model_clone = program_status.model.clone();
+    //     let solver_fn = model_clone.create_solver(program_status.num_vars)?;
 
-        let solver_result = Self::compile_solve(&program_status)?;
+    //     let solver_result = Self::compile_solve(&program_status)?;
 
-        let program_status_clone = Arc::clone(&program_status);
-        Ok(move |runtime_values: RuntimeValValueMap| {
-            // Only use the first num_vars elements (variable values), not the node values
-            let variable_values = &solver_result.values[..program_status.num_vars];
-            let initial_values =
-                get_runtime_values(variable_values, &program_status_clone.runtime_val_index_map, &runtime_values)?;
+    //     let program_status_clone = Arc::clone(&program_status);
+    //     Ok(move |runtime_values: RuntimeValValueMap| {
+    //         // Only use the first num_vars elements (variable values), not the node values
+    //         let variable_values = &solver_result.values[..program_status.num_vars];
+    //         let initial_values =
+    //             get_runtime_values(variable_values, &program_status_clone.runtime_val_index_map, &runtime_values)?;
             
-            let (initial_values, runtime_mask): (Vec<f64>, Vec<bool>) = initial_values.into_iter().unzip();
-            println!("initial_values length: {}", initial_values.len());
+    //         let (initial_values, runtime_mask): (Vec<f64>, Vec<bool>) = initial_values.into_iter().unzip();
+    //         println!("initial_values length: {}", initial_values.len());
         
-            solver_fn(&initial_values, &runtime_mask)
-        })
-    }
+    //         solver_fn(&initial_values, &runtime_mask)
+    //     })
+    // }
 
     // pub fn get_runtime_solved_model(&self) -> Result<impl Fn(RuntimeValValueMap) -> Result<SolvedModel, String>, String> {
     //     let program_status = Arc::new(self.load_program_into_model(None)?);
@@ -632,12 +632,10 @@ impl ProgramStore {
     }
 
     fn compile_time_value_to_value_entry(&self, value: ValueType, last_index: usize) -> (ValueEntry, usize) {
-        let mut index = last_index;
         match value {
-            (Some(v), _) => (ValueEntry::ActualValue(v), index),
+            (Some(v), _) => (ValueEntry::ActualValue(v), last_index),
             (None, _) => {
-                index += 1;
-                (ValueEntry::VariableValue(index), index)
+                (ValueEntry::VariableValue(last_index + 1), last_index + 1)
             }
         }
     }
@@ -668,7 +666,7 @@ impl ProgramStore {
             Ok(node.previous[0])
         }
         
-        let (model, _value_index) = self.nodes.iter().try_fold((Model::new(), 0), |(mut model, value_index), node| -> Result<(Model, usize), String> {
+        let (model, value_index) = self.nodes.iter().try_fold((Model::new(), 0), |(mut model, value_index), node| -> Result<(Model, usize), String> {
             let new_value_index = match &node.program_operation {
                 Some(ProgramOperation::OneDofRotOp(x, y, z, value_id)) => {
                     let value = self.value_store.get(value_id).ok_or_else(|| format!("Value {} not found", value_id))?;
@@ -733,6 +731,18 @@ impl ProgramStore {
             Ok((model, new_value_index))
         })?;
 
+        println!("Value index: {}", value_index);
+        println!("Model nodes: {}", model.num_nodes());
+        println!("Expected solver result length: {} ({} vars + {} nodes * 6)", 
+                 value_index + model.num_nodes() * 6, value_index, model.num_nodes());
+
+        let solver_fn = model.create_solver(value_index)?;
+        let initial_values = vec![0.0; value_index];
+        let solve_mask = vec![false; value_index];
+        let solver_result = solver_fn(&initial_values, &solve_mask)?;
+        println!("Solver result length: {}", solver_result.values.len());
+        println!("Solver result: {:?}", solver_result);
+
         // model.create_solver(num_vars)?;
         
         Ok(model)
@@ -764,12 +774,10 @@ pub fn create_default_program() -> Program {
             Operation::OriginOp,
             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
             Operation::Tie(None, Some(0)),
+            Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(0.5), RuntimeStatus::Set)),
+            Operation::Tie(None, Some(0)),
             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Free(None))),
             Operation::Compose(None, None),
-            Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
-            Operation::Compose(None, None),
-            Operation::OneDofTransOp(0.0, 1.0, 0.0, (None, RuntimeStatus::Free(None))),
-            Operation::Tie(None, Some(0)),
             Operation::Collapse(None, None),
         ],
     }

@@ -63,7 +63,7 @@ pub enum SolveOp {
     ThreeDofTransOp(ThreeDofTransOp),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct OperationId(usize);
 
 impl From<usize> for OperationId {
@@ -79,15 +79,10 @@ impl OperationId {
 }
 
 #[derive(Clone)]
-enum Element {
-    Operation(OperationId),
-    Node(NodeId),
-}
-
-#[derive(Clone)]
 pub struct Operation {
     id: OperationId,
-    prev_element: Element, // TODO: should replace this with an either monad
+    prev_node_id: Option<NodeId>, // TODO: should replace this with an either monad
+    prev_operation_id: Option<OperationId>,
     current_op: SolveOp,
 }
 
@@ -97,7 +92,7 @@ struct OperationChainCache {
     operations: Vec<OperationId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct NodeId(usize);
 
 impl From<usize> for NodeId {
@@ -118,8 +113,8 @@ pub struct Node {
     previous: Vec<OperationId>,
 }
 
-type OperationStore = HashMap<OperationId, Operation>;
-type NodeStore = HashMap<NodeId, Node>;
+type OperationStore = Vec<Operation>;
+type NodeStore = Vec<Node>;
 
 #[derive(Debug)]
 pub enum StackItem {
@@ -140,20 +135,20 @@ impl Model {
             id: NodeId(0),
             previous: vec![],
         };
-        let nodes = HashMap::from([(origin_node.id, origin_node)]);
+        let nodes = vec![origin_node];
         Self {
-            operations: HashMap::new(),
+            operations: vec![],
             nodes,
         }
     }
 
-    // pub fn get_node_ids(&self) -> Vec<NodeId> {
-    //     self.nodes.iter().map(|node| node.id).collect()
-    // }
+    pub fn get_node_ids(&self) -> Vec<NodeId> {
+        self.nodes.iter().map(|node| node.id).collect()
+    }
 
-    // pub fn get_operation_ids(&self) -> Vec<OperationId> {
-    //     self.operations.iter().map(|op| op.id).collect()
-    // }
+    pub fn get_operation_ids(&self) -> Vec<OperationId> {
+        self.operations.iter().map(|op| op.id).collect()
+    }
 
     fn next_node_id(&mut self) -> NodeId {
         NodeId(self.nodes.len())
@@ -164,175 +159,142 @@ impl Model {
     }
 
     // Helper functions to access elements by ID
-    pub fn get_operation(&self, op_id: &OperationId) -> Result<&Operation, String> {
-        self.operations.get(op_id).ok_or_else(|| format!("Operation {} not found", op_id.0))
+    pub fn get_operation(&self, op_id: OperationId) -> &Operation {
+        &self.operations[op_id.0]
     }
 
-    pub fn get_node(&self, node_id: &NodeId) -> Result<&Node, String> {
-        self.nodes.get(node_id).ok_or_else(|| format!("Node {} not found", node_id.0))
-    }
-
-    fn get_element_by_id(&self, id: usize) -> Result<Element, String> {
-        let op_id = OperationId::from(id);
-        self.get_operation(&op_id)
-            .map(|op| Element::Operation(op.id))
-            .or_else(|_| {
-                let node_id = NodeId::from(id);
-                self.get_node(&node_id)
-                    .map(|node| Element::Node(node.id))
-            })
-            .map_err(|_| format!("Element {} not found", id))
+    pub fn get_node(&self, node_id: NodeId) -> &Node {
+        &self.nodes[node_id.0]
     }
 
     // Operation builders
-    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueEntry, current_id: usize, prev_id: usize) -> Result<(), String> {
-        let prev_element = self.get_element_by_id(prev_id)?;
+    pub fn one_dof_rot(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
         let op = Operation {
-            id: OperationId::from(current_id),
-            prev_element,
+            id: self.next_operation_id(),
+            prev_node_id: None,
+            prev_operation_id: None,
             current_op: SolveOp::OneDofRotOp(OneDofRotOp { x, y, z, value })
         };
-        self.operations.insert(op.id, op);
-        Ok(())
+        self.operations.push(op);
+        self.operations.len() - 1
     }
 
-    pub fn two_dof_rot(&mut self, value: (ValueEntry, ValueEntry), current_id: usize, prev_id: usize) -> Result<(), String> {
-        let prev_element = self.get_element_by_id(prev_id)?;
+    pub fn two_dof_rot(&mut self, value: (ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
-            id: OperationId::from(current_id),
-            prev_element,
+            id: self.next_operation_id(),
+            prev_node_id: None,
+            prev_operation_id: None,
             current_op: SolveOp::TwoDofRotOp(TwoDofRotOp { value })
         };
-        self.operations.insert(op.id, op);
-        Ok(())
+        self.operations.push(op);
+        self.operations.len() - 1
     }
 
-    pub fn three_dof_rot(&mut self, value: (ValueEntry, ValueEntry, ValueEntry), current_id: usize, prev_id: usize) -> Result<(), String> {
-        let prev_element = self.get_element_by_id(prev_id)?;
+    pub fn three_dof_rot(&mut self, value: (ValueEntry, ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
-            id: OperationId::from(current_id),
-            prev_element,
+            id: self.next_operation_id(),
+            prev_node_id: None,
+            prev_operation_id: None,
             current_op: SolveOp::ThreeDofRotOp(ThreeDofRotOp { value })
         };
-        self.operations.insert(op.id, op);
-        Ok(())
+        self.operations.push(op);
+        self.operations.len() - 1
     }
 
-    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueEntry, current_id: usize, prev_id: usize) -> Result<(), String> {
-        let prev_element = self.get_element_by_id(prev_id)?;
+    pub fn one_dof_trans(&mut self, x: f64, y: f64, z: f64, value: ValueEntry) -> usize {
         let op = Operation {
-            id: OperationId::from(current_id),
-            prev_element,
+            id: self.next_operation_id(),
+            prev_node_id: None,
+            prev_operation_id: None,
             current_op: SolveOp::OneDofTransOp(OneDofTransOp { x, y, z, value })
         };
-        self.operations.insert(op.id, op);
-        Ok(())
+        self.operations.push(op);
+        self.operations.len() - 1
     }
 
-    pub fn two_dof_trans(&mut self, value: (ValueEntry, ValueEntry), current_id: usize, prev_id: usize) -> Result<(), String> {
-        let prev_element = self.get_element_by_id(prev_id)?;
+    pub fn two_dof_trans(&mut self, value: (ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
-            id: OperationId::from(current_id),
-            prev_element,
+            id: self.next_operation_id(),
+            prev_node_id: None,
+            prev_operation_id: None,
             current_op: SolveOp::TwoDofTransOp(TwoDofTransOp { value })
         };
-        self.operations.insert(op.id, op);
-        Ok(())
+        self.operations.push(op);
+        self.operations.len() - 1
     }
 
-    pub fn three_dof_trans(&mut self, value: (ValueEntry, ValueEntry, ValueEntry), current_id: usize, prev_id: usize) -> Result<(), String> {
-        let prev_element = self.get_element_by_id(prev_id)?;
+    pub fn three_dof_trans(&mut self, value: (ValueEntry, ValueEntry, ValueEntry)) -> usize {
         let op = Operation {
-            id: OperationId::from(current_id),
-            prev_element,
+            id: self.next_operation_id(),
+            prev_node_id: None,
+            prev_operation_id: None,
             current_op: SolveOp::ThreeDofTransOp(ThreeDofTransOp { value })
         };
-        self.operations.insert(op.id, op);
-        Ok(())
+        self.operations.push(op);
+        self.operations.len() - 1
     }
 
-    pub fn add_node(&mut self, node_id: usize, previous: Vec<usize>) -> Result<(), String> {
-        let previous_operations = 
-            previous
-            .iter()
-            .map(|id| {
-                let op_id = OperationId::from(*id);
-                self.get_operation(&op_id).map(|op| op.id)
-            })
-            .collect::<Result<Vec<OperationId>, String>>()?;
+    // Collapse two chains into a new node
+    pub fn collapse_ops(&mut self, op_id1: OperationId, op_id2: OperationId) -> NodeId {
+        let node_id = self.next_node_id();
         let node = Node {
-            id: NodeId::from(node_id),
-            previous: previous_operations,
+            id: node_id,
+            previous: vec![op_id1, op_id2],
         };
-        self.nodes.insert(NodeId::from(node_id), node);
-        Ok(())
+        self.nodes.push(node);
+        node_id
     }
 
-    // // Collapse two chains into a new node
-    // #[deprecated]
-    // pub fn collapse_ops(&mut self, op_id1: OperationId, op_id2: OperationId) -> NodeId {
-    //     let node_id = self.next_node_id();
-    //     let node = Node {
-    //         id: node_id,
-    //         previous: vec![op_id1, op_id2],
-    //     };
-    //     self.nodes.push(node);
-    //     node_id
-    // }
+    // Collapse a chain into an existing node (adds chain to node's previous chains)
+    pub fn collapse_op_into_node(&mut self, op_id: OperationId, node_id: NodeId) -> NodeId {
+        self.nodes[node_id.0].previous.push(op_id);
+        node_id
+    }
 
-    // // Collapse a chain into an existing node (adds chain to node's previous chains)
-    // #[deprecated]
-    // pub fn collapse_op_into_node(&mut self, op_id: OperationId, node_id: NodeId) -> NodeId {
-    //     self.nodes[node_id.0].previous.push(op_id);
-    //     node_id
-    // }
+    pub fn tie_operation_to_node(
+        &mut self,
+        op_id: OperationId,
+        node_id: NodeId,
+    ) -> Result<OperationId, String> {
+        let op = self
+            .operations
+            .get_mut(op_id.0)
+            .ok_or_else(|| format!("Operation {} not found", op_id.index()))?;
 
-    // #[deprecated]
-    // fn tie_operation_to_node(
-    //     &mut self,
-    //     op_id: OperationId,
-    //     node_id: NodeId,
-    // ) -> Result<OperationId, String> {
-    //     let op = self
-    //         .operations
-    //         .get_mut(op_id.0)
-    //         .ok_or_else(|| format!("Operation {} not found", op_id.index()))?;
+        match (op.prev_node_id, op.prev_operation_id) {
+            (None, None) => {
+                op.prev_node_id = Some(node_id);
+                Ok(op_id)
+            }
+            _ => Err(format!(
+                "Operation {} already has a previous node or operation",
+                op_id.index()
+            )),
+        }
+    }
 
-    //     match (op.prev_node_id, op.prev_operation_id) {
-    //         (None, None) => {
-    //             op.prev_node_id = Some(node_id);
-    //             Ok(op_id)
-    //         }
-    //         _ => Err(format!(
-    //             "Operation {} already has a previous node or operation",
-    //             op_id.index()
-    //         )),
-    //     }
-    // }
-
-    // #[deprecated]
-    // fn compose(
-    //     &mut self,
-    //     op_id1: OperationId,
-    //     op_id2: OperationId,
-    // ) -> Result<OperationId, String> {
-    //     let op = self
-    //         .operations
-    //         .get_mut(op_id1.0)
-    //         .ok_or_else(|| format!("Operation {} not found", op_id1.index()))?;
-    //     match (op.prev_node_id, op.prev_operation_id) {
-    //         (None, None) => {
-    //             op.prev_operation_id = Some(op_id2);
-    //             Ok(op_id1)
-    //         }
-    //         _ => {
-    //             return Err(format!(
-    //                 "Operation {} already has a previous node and operation",
-    //                 op_id1.index()
-    //             ));
-    //         }
-    //     }
-    // }
+    pub fn compose(
+        &mut self,
+        op_id1: OperationId,
+        op_id2: OperationId,
+    ) -> Result<OperationId, String> {
+        let op = self
+            .operations
+            .get_mut(op_id1.0)
+            .ok_or_else(|| format!("Operation {} not found", op_id1.index()))?;
+        match (op.prev_node_id, op.prev_operation_id) {
+            (None, None) => {
+                op.prev_operation_id = Some(op_id2);
+                Ok(op_id1)
+            }
+            _ => {
+                return Err(format!(
+                    "Operation {} already has a previous node and operation",
+                    op_id1.index()
+                ));
+            }
+        }
+    }
 
     // Solver functions
 
@@ -407,15 +369,23 @@ pub struct SolvedModel {
 
 impl SolvedModel {
     pub fn build_from_model(model: &Model, num_vars: usize, solver_state: &SolverResult) -> Self {
-        let solved_values_dual: Vec<Dual> = solver_state.values.iter().copied().map(Dual::constant).collect();
+        // Convert f64 values to Dual for evaluation
+        let solved_values_dual: Vec<Dual> = solver_state
+            .values
+            .iter()
+            .map(|&v| Dual::constant(v))
+            .collect();
 
-        let solved_nodes: Vec<SolvedNode> = model
+        let solved_nodes = model
             .nodes
             .iter()
-            .map(|(_, node)| SolvedNode {
-                id: node.id,
-                position: get_node_position(node.id, num_vars, &solved_values_dual),
-                previous: node.previous.clone(),
+            .map(|node| {
+                let position = get_node_position(node.id, num_vars, &solved_values_dual);
+                SolvedNode {
+                    id: node.id,
+                    position,
+                    previous: node.previous.clone(),
+                }
             })
             .collect();
 
@@ -440,18 +410,30 @@ impl SolvedModel {
                 }
 
                 let op = operation_store
-                    .get(&current_op_id)
+                    .get(current_op_id.index())
                     .ok_or_else(|| format!("Operation {} not found", current_op_id.index()))?;
 
                 chain.push(current_op_id);
 
-                match &op.prev_element {
-                    Element::Node(node_id) => {
-                        root_node = Some(*node_id);
+                match (op.prev_node_id, op.prev_operation_id) {
+                    (Some(node_id), None) => {
+                        root_node = Some(node_id);
                         break;
                     }
-                    Element::Operation(prev_op_id) => {
-                        current_op_id = *prev_op_id;
+                    (None, Some(prev_op_id)) => {
+                        current_op_id = prev_op_id;
+                    }
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "Operation {} has both previous node and operation",
+                            current_op_id.index()
+                        ));
+                    }
+                    (None, None) => {
+                        return Err(format!(
+                            "Operation {} is missing previous node/operation",
+                            current_op_id.index()
+                        ));
                     }
                 }
             }
@@ -473,31 +455,42 @@ impl SolvedModel {
             Ok((root_node, chain))
         }
 
+        // Iterate over all operations and compute their positions
         let solved_operations: Vec<SolvedOperation> = model
             .operations
             .iter()
             .enumerate()
             .filter_map(|(idx, _)| {
-                resolve_operation_to_root(OperationId::from(idx), &model.operations, &model.nodes)
-                    .ok()
-                    .map(|(root_node, chain)| {
-                        chain.iter().scan(
-                            get_node_position(root_node, num_vars, &solved_values_dual),
-                            |current_pos, &chain_op_id| {
-                                let op = model.get_operation(&chain_op_id).ok()?;
-                                let start_position = *current_pos;
-                                let op_transform = eval_op(&op.current_op, &solved_values_dual);
-                                *current_pos = start_position.compose(&op_transform);
-                                Some(SolvedOperation {
-                                    op: op.current_op.clone(),
-                                    start_position,
-                                    end_position: *current_pos,
-                                    status: SolvedStatus::Solved,
-                                })
-                            },
-                        )
-                        .collect::<Vec<_>>()
-                    })
+                let op_id = OperationId::from(idx);
+                match resolve_operation_to_root(op_id, &model.operations, &model.nodes) {
+                    Ok((root_node, chain)) => {
+                        // Start at root node position
+                        let mut current_pos =
+                            get_node_position(root_node, num_vars, &solved_values_dual);
+                        let mut operations = Vec::new();
+
+                        // Walk forward through chain to compute positions
+                        for &chain_op_id in &chain {
+                            let op = model.get_operation(chain_op_id);
+                            let start_position = current_pos;
+                            let op_transform = eval_op(&op.current_op, &solved_values_dual);
+                            current_pos = start_position.compose(&op_transform);
+
+                            operations.push(SolvedOperation {
+                                op: op.current_op.clone(),
+                                start_position,
+                                end_position: current_pos,
+                                status: SolvedStatus::Solved,
+                            });
+                        }
+
+                        Some(operations)
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to resolve operation {}: {}", idx, e);
+                        None
+                    }
+                }
             })
             .flatten()
             .collect();
@@ -607,25 +600,39 @@ fn build_operation_chain_map(
         }
 
         let op = operation_store
-            .get(&op_id)
+            .get(op_id.index())
             .ok_or_else(|| format!("Operation {} not found", op_id.index()))?;
 
-        let result = match &op.prev_element {
-            Element::Node(node_id) => {
-                if !node_store.contains_key(node_id) {
+        let result = match (op.prev_node_id, op.prev_operation_id) {
+            (Some(node_id), None) => {
+                if node_id.index() >= node_store.len() {
                     visiting.remove(&op_id.index());
                     return Err(format!("Base node {} not found", node_id.index()));
                 }
                 OperationChainCache {
-                    start_node: *node_id,
+                    start_node: node_id,
                     operations: vec![op_id],
                 }
             }
-            Element::Operation(prev_op_id) => {
+            (None, Some(prev_op_id)) => {
                 let mut chain =
-                    resolve_chain(*prev_op_id, node_store, operation_store, memo, visiting)?;
+                    resolve_chain(prev_op_id, node_store, operation_store, memo, visiting)?;
                 chain.operations.push(op_id);
                 chain
+            }
+            (Some(_), Some(_)) => {
+                visiting.remove(&op_id.index());
+                return Err(format!(
+                    "Operation {} has both previous node and operation",
+                    op_id.index()
+                ));
+            }
+            (None, None) => {
+                visiting.remove(&op_id.index());
+                return Err(format!(
+                    "Operation {} is missing previous node or operation",
+                    op_id.index()
+                ));
             }
         };
 
@@ -637,7 +644,7 @@ fn build_operation_chain_map(
     let mut memo = HashMap::new();
     let mut visiting = HashSet::new();
 
-    for (_node_id, node) in node_store {
+    for node in node_store {
         for &op_id in &node.previous {
             resolve_chain(op_id, node_store, operation_store, &mut memo, &mut visiting)?;
         }
@@ -654,7 +661,7 @@ fn apply_operation_chain(
 ) -> RigidTransform {
     let start_pos = get_node_position(chain.start_node, num_vars, x);
     chain.operations.iter().fold(start_pos, |acc, &op_id| {
-        let op = operation_store.get(&op_id).expect("Operation not found");
+        let op = &operation_store[op_id.index()];
         acc.compose(&eval_op(&op.current_op, x))
     })
 }
@@ -669,7 +676,7 @@ fn make_residual_fn(
     Ok(move |x: &[Dual]| -> Vec<Dual> {
         node_store
             .iter()
-            .flat_map(|(_node_id, node)| {
+            .flat_map(|node| {
                 // Compute transforms from all chains converging to this node
                 let transforms: Vec<RigidTransform> = node
                     .previous
