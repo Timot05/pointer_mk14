@@ -103,33 +103,3 @@ impl System<Solved> {
 
 pub type IsLocked = bool;
 pub type LockedConstraintNode = Vec<NodeId>;
-
-// #[derive(Clone, Debug)]
-// pub enum Node<OpType, PosType> {
-//     Position {
-//         pose: PosType,
-//         previous: Vec<NodeId>,
-//     },
-//     Operation {
-//         op_type: OpType,
-//         previous: NodeId,
-//     },
-// }
-
-// pub struct System<OpType, PosType> {
-//     pub nodes: Vec<(Node<OpType, PosType>, Option<String>)>,
-// }
-
-// impl System<SolvedValueType, SolvedPosition> {
-//     pub fn new(nodes: Vec<(Node<SolvedValueType, SolvedPosition>, Option<String>)>) -> Self {
-//         Self { nodes }
-//     }
-// }
-
-// #[derive(Clone, Debug)]
-// pub enum SolvedValueType {
-//     Free(f64),
-//     Set(f64),
-// }
-
-// pub type SolvedPosition = RigidTransform;
