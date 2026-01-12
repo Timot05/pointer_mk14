@@ -16,6 +16,10 @@ pub struct Program { pub items: Vec<Item> }
 pub enum Item {
     Let(S<LetBinding>),
     Expr(S<Expr>),
+    Dup(Span),
+    Drop(Span),
+    Swap(Span),
+    Rotate(Span),
 }
 
 #[derive(Clone, Debug)]
@@ -183,15 +187,6 @@ fn builtin_compose() -> RtValue {
     }))
 }
 
-fn builtin_dup() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
-        let v = ctx.stack.last().cloned().ok_or("dup: stack underflow")?;
-        ctx.stack.push(v);
-        Ok(RtValue::Unit)
-    }))
-}
-
-
 fn define_origin(ctx: &mut Ctx) -> NodeId {
     ctx.builder.push_named(Some("origin".into()), Node::Position { pose: (), previous: vec![] })
 }
@@ -206,9 +201,6 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("free".into(), builtin_free());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("compose".into(), builtin_compose());
-
-    // optional:
-    ctx.env.insert("dup".into(), builtin_dup());
 
     ctx
 }
@@ -240,6 +232,35 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
             // In your "module"/stack-based regions, you likely want expressions to push.
             // At top-level you might want to ignore, but pushing is useful for now.
             ctx.stack.push(val);
+            Ok(())
+        }
+        Item::Dup(_) => {
+            let v = ctx.stack.last().cloned().ok_or("dup: stack underflow")?;
+            ctx.stack.push(v);
+            Ok(())
+        }
+        Item::Drop(_) => {
+            ctx.stack.pop().ok_or("drop: stack underflow")?;
+            Ok(())
+        }
+        Item::Swap(_) => {
+            if ctx.stack.len() < 2 {
+                return Err("swap: stack underflow (need at least 2 elements)".into());
+            }
+            let len = ctx.stack.len();
+            ctx.stack.swap(len - 1, len - 2);
+            Ok(())
+        }
+        Item::Rotate(_) => {
+            if ctx.stack.len() < 3 {
+                return Err("rotate: stack underflow (need at least 3 elements)".into());
+            }
+            let len = ctx.stack.len();
+            // Rotate: a b c -> b c a (top is last)
+            // stack: [..., a, b, c] where c is top
+            // After: [..., b, c, a]
+            let a = ctx.stack.remove(len - 3);
+            ctx.stack.push(a);
             Ok(())
         }
     }
