@@ -2,7 +2,7 @@ pub mod model;
 pub mod constraint;
 pub mod dual;
 pub mod evaluator;
-pub mod gradient_solver_2;
+pub mod gradient_solver;
 pub mod loads;
 pub mod quaternion;
 pub mod rigid_transform;

@@ -1,0 +1,907 @@
+use crate::dual::{self, Dual};
+use crate::quaternion::Quaternion;
+use crate::rigid_transform::{RigidTransform, error_between, mean_rigid_transform};
+use crate::translation::Translation as DualTranslation;
+use crate::model::{System, Unsolved, Solved, Node, OperationType, Value, NodeId, VarId, SolvedValue, SolvedPosition};
+use nalgebra::linalg::LU;
+use nalgebra::{DMatrix, DVector};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone)]
+struct OperationChainCache {
+    start_node: NodeId,
+    operation_nodes: Vec<NodeId>,
+}
+
+
+
+// ================================
+
+fn get_value(value: &Value, var_map: &HashMap<VarId, usize>, x: &[Dual]) -> Dual {
+    match value {
+        Value::Const(v) => Dual::constant(*v),
+        Value::Var(var_id) => {
+            let idx = var_map.get(var_id)
+                .copied()
+                .unwrap_or_else(|| panic!("Variable {:?} not found in var_map", var_id));
+            x[idx]
+        }
+    }
+}
+
+fn normalize(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let n = (x * x + y * y + z * z).sqrt();
+    if n < 1e-10 {
+        (1.0, 0.0, 0.0)
+    } else {
+        (x / n, y / n, z / n)
+    }
+}
+
+fn eval_op(op: &OperationType<Value>, var_map: &HashMap<VarId, usize>, x: &[Dual]) -> RigidTransform {
+    match op {
+        OperationType::OneDofRot { axis, angle } => {
+            let mag = get_value(angle, var_map, x);
+            let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
+            RigidTransform::from_rotation(Quaternion::exp(&[
+                Dual::constant(nx) * mag,
+                Dual::constant(ny) * mag,
+                Dual::constant(nz) * mag,
+            ]))
+        }
+        OperationType::TwoDofRot { a, b } => {
+            let v1 = get_value(a, var_map, x);
+            let v2 = get_value(b, var_map, x);
+            RigidTransform::from_rotation(Quaternion::exp(&[v1, v2, Dual::constant(0.0)]))
+        }
+        OperationType::ThreeDofRot { a, b, c } => {
+            let v1 = get_value(a, var_map, x);
+            let v2 = get_value(b, var_map, x);
+            let v3 = get_value(c, var_map, x);
+            RigidTransform::from_rotation(Quaternion::exp(&[v1, v2, v3]))
+        }
+        OperationType::OneDofTrans { axis, dist } => {
+            let mag = get_value(dist, var_map, x);
+            let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
+            RigidTransform::from_translation(DualTranslation::new(
+                Dual::constant(nx) * mag,
+                Dual::constant(ny) * mag,
+                Dual::constant(nz) * mag,
+            ))
+        }
+        OperationType::TwoDofTrans { a, b } => {
+            let v1 = get_value(a, var_map, x);
+            let v2 = get_value(b, var_map, x);
+            RigidTransform::from_translation(DualTranslation::new(v1, v2, Dual::constant(0.0)))
+        }
+        OperationType::ThreeDofTrans { a, b, c } => {
+            let v1 = get_value(a, var_map, x);
+            let v2 = get_value(b, var_map, x);
+            let v3 = get_value(c, var_map, x);
+            RigidTransform::from_translation(DualTranslation::new(v1, v2, v3))
+        }
+    }
+}
+
+fn get_node_position(node_id: NodeId, num_vars: usize, x: &[Dual]) -> RigidTransform {
+    let offset = num_vars + node_id.0 * 6;
+    let translation = DualTranslation::new(x[offset], x[offset + 1], x[offset + 2]);
+    let rotation = Quaternion::exp(&[x[offset + 3], x[offset + 4], x[offset + 5]]);
+    RigidTransform::new(rotation, translation)
+}
+
+/// Creates all the operation chains that will be resolved at the nodes.
+/// Created early to reduce compute time during the solve.
+/// In the new model, operations are nodes themselves, so we traverse backwards
+/// from position nodes through operation nodes until we hit a position node.
+fn build_operation_chain_map(
+    system: &System<Unsolved>,
+) -> Result<HashMap<usize, OperationChainCache>, String> {
+    fn resolve_chain(
+        node_id: NodeId,
+        system: &System<Unsolved>,
+        memo: &mut HashMap<usize, OperationChainCache>,
+        visiting: &mut HashSet<usize>,
+    ) -> Result<OperationChainCache, String> {
+        if let Some(chain) = memo.get(&node_id.0) {
+            return Ok(chain.clone());
+        }
+        if !visiting.insert(node_id.0) {
+            return Err(format!("Cycle detected for node {}", node_id.0));
+        }
+
+        let node = &system.nodes[node_id.0].0;
+        
+        let result = match node {
+            Node::Position { .. } => {
+                // This is a position node - it's the start of a chain
+                OperationChainCache {
+                    start_node: node_id,
+                    operation_nodes: vec![],
+                }
+            }
+            Node::Operation { previous, .. } => {
+                // This is an operation node - follow its previous node
+                let mut chain = resolve_chain(*previous, system, memo, visiting)?;
+                chain.operation_nodes.push(node_id);
+                chain
+            }
+        };
+
+        visiting.remove(&node_id.0);
+        memo.insert(node_id.0, result.clone());
+        Ok(result)
+    }
+
+    let mut memo = HashMap::new();
+    let mut visiting = HashSet::new();
+
+    // For each position node, resolve all chains that lead to it
+    for (node, _) in &system.nodes {
+        if let Node::Position { previous, .. } = node {
+            for &prev_node_id in previous {
+                resolve_chain(prev_node_id, system, &mut memo, &mut visiting)?;
+            }
+        }
+    }
+
+    Ok(memo)
+}
+
+fn apply_operation_chain(
+    chain: &OperationChainCache,
+    system: &System<Unsolved>,
+    var_map: &HashMap<VarId, usize>,
+    num_vars: usize,
+    x: &[Dual],
+) -> RigidTransform {
+    let start_pos = get_node_position(chain.start_node, num_vars, x);
+    chain.operation_nodes.iter().fold(start_pos, |acc, &op_node_id| {
+        let node = &system.nodes[op_node_id.0].0;
+        if let Node::Operation { op_type, .. } = node {
+            let op_transform = eval_op(op_type, var_map, x);
+            acc.compose(&op_transform)
+        } else {
+            acc // Should not happen, but handle gracefully
+        }
+    })
+}
+
+/// Builds a map from VarId to variable index in the solver state vector
+fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
+    let mut var_map = HashMap::new();
+    let mut var_idx = 0;
+    
+    for (node, _) in &system.nodes {
+        match node {
+            Node::Position { .. } => {}
+            Node::Operation { op_type, .. } => {
+                match op_type {
+                    OperationType::OneDofRot { angle, .. } | OperationType::OneDofTrans { dist: angle, .. } => {
+                        if let Value::Var(var_id) = angle {
+                            if !var_map.contains_key(var_id) {
+                                var_map.insert(*var_id, var_idx);
+                                var_idx += 1;
+                            }
+                        }
+                    }
+                    OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
+                        if let Value::Var(var_id) = a {
+                            if !var_map.contains_key(var_id) {
+                                var_map.insert(*var_id, var_idx);
+                                var_idx += 1;
+                            }
+                        }
+                        if let Value::Var(var_id) = b {
+                            if !var_map.contains_key(var_id) {
+                                var_map.insert(*var_id, var_idx);
+                                var_idx += 1;
+                            }
+                        }
+                    }
+                    OperationType::ThreeDofRot { a, b, c } | OperationType::ThreeDofTrans { a, b, c } => {
+                        for val in [a, b, c] {
+                            if let Value::Var(var_id) = val {
+                                if !var_map.contains_key(var_id) {
+                                    var_map.insert(*var_id, var_idx);
+                                    var_idx += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    var_map
+}
+
+fn make_residual_fn(
+    system: System<Unsolved>,
+    var_map: HashMap<VarId, usize>,
+    num_vars: usize,
+) -> Result<impl Fn(&[Dual]) -> Vec<Dual> + 'static, String> {
+    let chain_cache = build_operation_chain_map(&system)?;
+
+    Ok(move |x: &[Dual]| -> Vec<Dual> {
+        system
+            .nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(idx, (node, _))| {
+                // Only process position nodes (they are where chains converge)
+                if let Node::Position { previous, .. } = node {
+                    // Compute transforms from all chains converging to this node
+                    let transforms: Vec<RigidTransform> = previous
+                        .iter()
+                        .filter_map(|&prev_node_id| {
+                            if let Some(chain) = chain_cache.get(&prev_node_id.0) {
+                                Some(apply_operation_chain(chain, &system, &var_map, num_vars, x))
+                            } else {
+                                eprintln!(
+                                    "Node {} referenced by position node {} missing from chain cache",
+                                    prev_node_id.0,
+                                    idx
+                                );
+                                None
+                            }
+                        })
+                        .chain(Some(get_node_position(NodeId(idx), num_vars, x)))
+                        .collect();
+
+                    if transforms.len() <= 1 {
+                        return vec![];
+                    }
+                    let mean_transform = mean_rigid_transform(&transforms);
+                    transforms
+                        .into_iter()
+                        .flat_map(move |t| error_between(&t, &mean_transform))
+                        .collect::<Vec<Dual>>()
+                } else {
+                    vec![]
+                }
+            })
+            .collect()
+    })
+}
+
+#[derive(Clone)]
+pub struct SolverConfig {
+    pub max_steps: usize,
+    pub max_retries: usize,
+    pub grad_tol: f64,
+    pub step_tol: f64,
+    pub lam_init: f64,
+    pub lam_down: f64,
+    pub lam_up: f64,
+    pub residual_tol: f64,
+}
+
+impl Default for SolverConfig {
+    fn default() -> Self {
+        Self {
+            max_steps: 40,
+            max_retries: 6,
+            grad_tol: 1e-10,
+            step_tol: 1e-8,
+            lam_init: 1e-2,
+            lam_down: 0.5,
+            lam_up: 2.0,
+            residual_tol: 1e-6,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SolverResult {
+    pub values: Vec<f64>,
+    pub converged_indices: Vec<usize>,
+    pub final_loss: f64,
+}
+
+fn dualize(values: &[f64]) -> Vec<Dual> {
+    values.iter().map(|&v| Dual::constant(v)).collect()
+}
+
+fn loss_from_residual(residual: &[Dual]) -> f64 {
+    residual.iter().map(|d| d.value() * d.value()).sum()
+}
+
+fn wrap_angle(value: f64) -> f64 {
+    let two_pi = std::f64::consts::TAU;
+    let pi = std::f64::consts::PI;
+    let wrapped = value + pi - two_pi * ((value + pi) / two_pi).floor();
+    wrapped - pi
+}
+
+fn solve_linear_system(matrix: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVector<f64>> {
+    if matrix.nrows() == 0 || matrix.ncols() == 0 {
+        return Some(DVector::from_element(rhs.len(), 0.0));
+    }
+    LU::new(matrix.clone()).solve(rhs)
+}
+
+/// Helper to convert Value to SolvedValue
+fn value_to_solved(value: &Value, var_map: &HashMap<VarId, usize>, solver_values: &[f64]) -> SolvedValue {
+    match value {
+        Value::Const(v) => SolvedValue::Set(*v),
+        Value::Var(var_id) => {
+            let idx = var_map.get(var_id)
+                .copied()
+                .expect("Variable should be in var_map");
+            SolvedValue::Free(solver_values[idx])
+        }
+    }
+}
+
+/// Builds a System<Solved> from an unsolved system and solver result
+pub fn build_solved_system(
+    system: &System<Unsolved>,
+    solver_result: &SolverResult,
+) -> Result<System<Solved>, String> {
+    let var_map = build_var_map(system);
+    let num_vars = var_map.len();
+    
+    // Convert f64 values to Dual for evaluation
+    let solved_values_dual: Vec<Dual> = solver_result
+        .values
+        .iter()
+        .map(|&v| Dual::constant(v))
+        .collect();
+
+    // Compute positions for all nodes
+    let solved_nodes: Vec<(Node<OperationType<SolvedValue>, SolvedPosition>, Option<String>)> = system
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, (node, name))| {
+            let position = get_node_position(NodeId(idx), num_vars, &solved_values_dual);
+            
+            let solved_node = match node {
+                Node::Position { previous, .. } => {
+                    Node::Position {
+                        pose: position,
+                        previous: previous.clone(),
+                    }
+                }
+                Node::Operation { op_type, previous } => {
+                    // Convert OperationType<Value> to OperationType<SolvedValue>
+                    let solved_op = match op_type {
+                        OperationType::OneDofRot { axis, angle } => {
+                            OperationType::OneDofRot {
+                                axis: *axis,
+                                angle: value_to_solved(angle, &var_map, &solver_result.values),
+                            }
+                        }
+                        OperationType::TwoDofRot { a, b } => {
+                            OperationType::TwoDofRot {
+                                a: value_to_solved(a, &var_map, &solver_result.values),
+                                b: value_to_solved(b, &var_map, &solver_result.values),
+                            }
+                        }
+                        OperationType::ThreeDofRot { a, b, c } => {
+                            OperationType::ThreeDofRot {
+                                a: value_to_solved(a, &var_map, &solver_result.values),
+                                b: value_to_solved(b, &var_map, &solver_result.values),
+                                c: value_to_solved(c, &var_map, &solver_result.values),
+                            }
+                        }
+                        OperationType::OneDofTrans { axis, dist } => {
+                            OperationType::OneDofTrans {
+                                axis: *axis,
+                                dist: value_to_solved(dist, &var_map, &solver_result.values),
+                            }
+                        }
+                        OperationType::TwoDofTrans { a, b } => {
+                            OperationType::TwoDofTrans {
+                                a: value_to_solved(a, &var_map, &solver_result.values),
+                                b: value_to_solved(b, &var_map, &solver_result.values),
+                            }
+                        }
+                        OperationType::ThreeDofTrans { a, b, c } => {
+                            OperationType::ThreeDofTrans {
+                                a: value_to_solved(a, &var_map, &solver_result.values),
+                                b: value_to_solved(b, &var_map, &solver_result.values),
+                                c: value_to_solved(c, &var_map, &solver_result.values),
+                            }
+                        }
+                    };
+                    Node::Operation {
+                        op_type: solved_op,
+                        previous: *previous,
+                    }
+                }
+            };
+            
+            (solved_node, name.clone())
+        })
+        .collect();
+
+    Ok(System::new_solved(solved_nodes))
+}
+
+/// Convenience function to solve a system and return the solved system
+pub fn solve_system(
+    system: &System<Unsolved>,
+    initial_values: &[f64],
+    solve_mask: &[bool],
+    config: Option<SolverConfig>,
+) -> Result<System<Solved>, String> {
+    let config = config.unwrap_or_default();
+    let solver = build_gauss_newton_solver(system, config)?;
+    let result = solver(initial_values, solve_mask)?;
+    build_solved_system(system, &result)
+}
+
+// pub fn gauss_newton_solve(
+//     node_store: NodeStore,
+//     operation_store: OperationStore,
+//     num_vars: usize,
+//     initial_values: &[f64],
+//     solve_mask: &[bool],
+//     config: &SolverConfig,
+// ) -> Result<SolverResult, String> {
+//     let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
+//     inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, config)
+// }
+
+pub fn build_gauss_newton_solver(
+    system: &System<Unsolved>,
+    config: SolverConfig,
+) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String> + 'static, String> {
+    let var_map = build_var_map(system);
+    let num_vars = var_map.len();
+    
+    // Clone system for the residual function (it needs to own it)
+    let system_clone = System::new_unsolved(system.nodes.clone());
+    
+    // we precompute the residual function to avoid recomputing it for each solve
+    let residual_fn = make_residual_fn(system_clone, var_map, num_vars)?;
+    let config_clone = config.clone();
+
+    // this function should run at 60 fps bascially.
+    // might have some issues due to the fact that many variables will be masked out at runtime.
+    Ok(
+        move |initial_values: &[f64], solve_mask: &[bool]| -> Result<SolverResult, String> {
+            let start = std::time::Instant::now();
+            let result = inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, &config_clone)?;
+            let duration = start.elapsed();
+            println!("Gauss-Newton solve took: {:?}", duration);
+            Ok(result)
+        },
+    )
+}
+
+fn inner_gauss_newton_solve(
+    residual_fn: &impl Fn(&[Dual]) -> Vec<Dual>,
+    initial_values: &[f64],
+    solve_mask: &[bool],
+    config: &SolverConfig,
+) -> Result<SolverResult, String> {
+    let start = std::time::Instant::now();
+    
+    if initial_values.len() != solve_mask.len() {
+        return Err("solve mask length does not match variable count".to_string());
+    }
+
+    if initial_values.is_empty() {
+        return Err("initial values are empty".to_string());
+    }
+
+    let mut x = initial_values.to_vec();
+    let mut lam = config.lam_init;
+    let mut steps = 0usize;
+
+    let mut converged_flags = vec![false; x.len()];
+    let mut best_loss = f64::MAX;
+    let mut solver_converged = false;
+
+    // Timing accumulators
+    let mut total_residual_time = std::time::Duration::ZERO;
+    let mut total_jacobian_time = std::time::Duration::ZERO;
+    let mut total_matrix_time = std::time::Duration::ZERO;
+    let mut total_linear_solve_time = std::time::Duration::ZERO;
+    let mut total_trial_time = std::time::Duration::ZERO;
+
+    // Matrix dimensions (captured on first iteration)
+    let mut matrix_m = 0usize;
+    let mut matrix_n = 0usize;
+
+    while steps < config.max_steps {
+        let inputs = dualize(&x);
+        let residual_start = std::time::Instant::now();
+        let residual = residual_fn(&inputs);
+        total_residual_time += residual_start.elapsed();
+
+        if residual.is_empty() {
+            solver_converged = true;
+            break;
+        }
+
+        let jacobian_start = std::time::Instant::now();
+        let jacobian = dual::jacobian(&residual_fn, &inputs)?;
+        total_jacobian_time += jacobian_start.elapsed();
+        
+        let m = residual.len();
+        let n = x.len();
+        
+        // Capture matrix dimensions on first iteration
+        if steps == 0 {
+            matrix_m = m;
+            matrix_n = n;
+        }
+
+        let matrix_start = std::time::Instant::now();
+        let mut masked_data = Vec::with_capacity(m * n);
+        for row in jacobian {
+            for (col_idx, value) in row.into_iter().enumerate() {
+                if solve_mask[col_idx] {
+                    masked_data.push(value);
+                } else {
+                    masked_data.push(0.0);
+                }
+            }
+        }
+
+        let j_mat = DMatrix::from_row_slice(m, n, &masked_data);
+        let r_vec = DVector::from_iterator(m, residual.iter().map(|d| d.value()));
+        let jt = j_mat.transpose();
+        let jtj = &jt * &j_mat;
+        let jtr = &jt * &r_vec;
+        let grad_norm = jtr.norm();
+        total_matrix_time += matrix_start.elapsed();
+
+        if grad_norm < config.grad_tol {
+            solver_converged = true;
+            break;
+        }
+
+        let mut lam_try = lam;
+        let mut step_taken = false;
+        let mut step_converged = false;
+
+        for _ in 0..config.max_retries {
+            let mut h = jtj.clone();
+            h += DMatrix::identity(n, n) * lam_try;
+
+            let linear_solve_start = std::time::Instant::now();
+            let delta_opt = solve_linear_system(&h, &jtr);
+            total_linear_solve_time += linear_solve_start.elapsed();
+
+            if let Some(delta) = delta_opt {
+                let mut x_trial = x.clone();
+                for i in 0..n {
+                    if solve_mask[i] {
+                        x_trial[i] = wrap_angle(x[i] - delta[i]);
+                    }
+                }
+
+                let trial_start = std::time::Instant::now();
+                let residual_trial = {
+                    let inputs_trial = dualize(&x_trial);
+                    residual_fn(&inputs_trial)
+                };
+                let loss_trial = loss_from_residual(&residual_trial);
+                total_trial_time += trial_start.elapsed();
+
+                if loss_trial.is_finite() && loss_trial < best_loss {
+                    x = x_trial;
+                    best_loss = loss_trial;
+                    lam = lam_try * config.lam_down;
+                    step_taken = true;
+                    step_converged = delta.norm() < config.step_tol;
+                    if step_converged {
+                        solver_converged = true;
+                        for (i, &mask) in solve_mask.iter().enumerate() {
+                            if mask {
+                                converged_flags[i] = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+
+            lam_try *= config.lam_up;
+        }
+
+        if !step_taken {
+            break;
+        }
+
+        if step_converged {
+            break;
+        }
+
+        steps += 1;
+    }
+
+    if solver_converged {
+        for (i, &mask) in solve_mask.iter().enumerate() {
+            if mask {
+                converged_flags[i] = true;
+            }
+        }
+    }
+
+    let converged_indices = converged_flags
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &flag)| if flag { Some(idx) } else { None })
+        .collect();
+
+    let final_loss = {
+        let inputs = dualize(&x);
+        let residual = residual_fn(&inputs);
+        loss_from_residual(&residual)
+    };
+
+    let duration = start.elapsed();
+    let other_time = duration
+        .saturating_sub(total_residual_time)
+        .saturating_sub(total_jacobian_time)
+        .saturating_sub(total_matrix_time)
+        .saturating_sub(total_linear_solve_time)
+        .saturating_sub(total_trial_time);
+    
+    println!("\n=== Gauss-Newton Solve Breakdown ===");
+    println!("Matrix size: {}x{} ({} residuals, {} variables)", matrix_m, matrix_n, matrix_m, matrix_n);
+    println!("Total time: {:?} ({} steps, converged: {}, final_loss: {:.6e})", duration, steps, solver_converged, final_loss);
+    println!("  Residual computation: {:?} ({:.1}%)", total_residual_time, 
+        if duration.as_nanos() > 0 { total_residual_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Jacobian computation: {:?} ({:.1}%)", total_jacobian_time,
+        if duration.as_nanos() > 0 { total_jacobian_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Matrix operations: {:?} ({:.1}%)", total_matrix_time,
+        if duration.as_nanos() > 0 { total_matrix_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Linear system solving: {:?} ({:.1}%)", total_linear_solve_time,
+        if duration.as_nanos() > 0 { total_linear_solve_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Trial evaluation: {:?} ({:.1}%)", total_trial_time,
+        if duration.as_nanos() > 0 { total_trial_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("  Other: {:?} ({:.1}%)", other_time,
+        if duration.as_nanos() > 0 { other_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
+    println!("=====================================\n");
+
+    Ok(SolverResult {
+        values: x,
+        converged_indices,
+        final_loss,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{System, Node, OperationType, Value, NodeId, VarId};
+
+    #[test]
+    fn test_solve_simple_chain() {
+        // Create a simple system:
+        // origin (position) -> op1 (variable translation) -> op2 (constant translation) -> end (position)
+        // origin -> op3 (fixed translation) -> end
+        // The end position has two chains converging, forcing the variable to be solved
+        // to make both chains meet at the same point
+        
+        let origin = (
+            Node::Position {
+                pose: (),
+                previous: vec![],
+            },
+            Some("origin".to_string()),
+        );
+
+        let op1 = (
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: Value::Var(VarId(0)), // Variable to solve for
+                },
+                previous: NodeId(0),
+            },
+            Some("op1".to_string()),
+        );
+
+        let op2 = (
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: Value::Const(0.5), // Constant
+                },
+                previous: NodeId(1),
+            },
+            Some("op2".to_string()),
+        );
+
+        // Fixed secondary operation to position the end node
+        // This creates a target position: translate 1.5 in X, 0.5 in Y
+        // We use a two-DOF translation to set both X and Y
+        let op3 = (
+            Node::Operation {
+                op_type: OperationType::TwoDofTrans {
+                    a: Value::Const(1.5), // Fixed: 1.5 units in X
+                    b: Value::Const(0.5), // Fixed: 0.5 units in Y
+                },
+                previous: NodeId(0),
+            },
+            Some("op3".to_string()),
+        );
+
+        // End position node - two chains converge here:
+        // 1. origin -> op1 (variable) -> op2 (0.5 in Y) -> end
+        // 2. origin -> op3 (1.5 in X) -> end
+        // The solver must find the variable value so both chains meet at the same point
+        // Expected: variable = 1.5 (to match op3's X translation) since op2 only moves in Y
+        let end = (
+            Node::Position {
+                pose: (),
+                previous: vec![NodeId(2), NodeId(3)], // Chains from op2 and op3
+            },
+            Some("end".to_string()),
+        );
+
+        let system = System::new_unsolved(vec![origin, op1, op2, op3, end]);
+        
+        // Initial values: variable = 1.0, and node positions (6 DOF per node)
+        // We have 1 variable + 5 nodes * 6 DOF = 31 total
+        let num_vars = 1;
+        let num_nodes = 5;
+        let num_node_vars = num_nodes * 6;
+        let total_vars = num_vars + num_node_vars;
+        
+        let mut initial_values = vec![0.0; total_vars];
+        initial_values[0] = 1.0; // Initial guess for variable
+        
+        // Solve mask: solve for the variable and all node positions except origin (which is fixed)
+        let mut solve_mask = vec![true; total_vars];
+        // Fix origin node (first 6 DOF)
+        for i in 0..6 {
+            solve_mask[num_vars + i] = false;
+        }
+        
+        // Solve
+        let solved_system = solve_system(&system, &initial_values, &solve_mask, None)
+            .expect("solve_system failed");
+        
+        // Verify we got a solved system
+        assert_eq!(solved_system.nodes.len(), 5);
+        
+        // Check that the origin position is identity (fixed)
+        match &solved_system.nodes[0].0 {
+            Node::Position { pose, .. } => {
+                let log = pose.log();
+                assert!(log[0].value().abs() < 1e-6, "origin x should be ~0");
+                assert!(log[1].value().abs() < 1e-6, "origin y should be ~0");
+                assert!(log[2].value().abs() < 1e-6, "origin z should be ~0");
+            }
+            _ => panic!("origin should be a Position node"),
+        }
+        
+        // Check that op1 has the solved variable value
+        match &solved_system.nodes[1].0 {
+            Node::Operation { op_type, .. } => {
+                match op_type {
+                    OperationType::OneDofTrans { dist, .. } => {
+                        match dist {
+                            SolvedValue::Free(v) => {
+                                println!("Solved variable value: {}", v);
+                                // The value should be close to 1.5 (to match op3's X translation)
+                                // since op2 only moves in Y, the variable must match op3's X
+                                assert!((v - 1.5).abs() < 0.0001, 
+                                    "variable should be close to 1.5 to match op3, got {}", v);
+                            }
+                            SolvedValue::Set(_) => panic!("variable should be Free, not Set"),
+                        }
+                    }
+                    _ => panic!("op1 should be OneDofTrans"),
+                }
+            }
+            _ => panic!("op1 should be an Operation node"),
+        }
+        
+        // Verify the end position is at the expected location (1.5, 0.5, 0)
+        match &solved_system.nodes[4].0 {
+            Node::Position { pose, .. } => {
+                let log = pose.log();
+                let x = log[0].value();
+                let y = log[1].value();
+                let z = log[2].value();
+                println!("End position: ({}, {}, {})", x, y, z);
+                // Should be at (1.5, 0.5, 0) - X from op3, Y from op2
+                assert!((x - 1.5).abs() < 0.0001, "end x should be ~1.5, got {}", x);
+                assert!((y - 0.5).abs() < 0.0001, "end y should be ~0.5, got {}", y);
+                assert!(z.abs() < 0.0001, "end z should be ~0, got {}", z);
+            }
+            _ => panic!("end should be a Position node"),
+        }
+        
+        println!("Test passed! System solved successfully with fixed secondary operation.");
+    }
+
+    #[test]
+    fn test_solve_two_converging_chains() {
+        // Create a system with two chains converging at a position node:
+        // Chain 1: origin -> op1 (variable) -> end
+        // Chain 2: origin -> op2 (constant) -> end
+        // The solver should find the variable value that makes both chains meet at the same point
+        
+        let origin = (
+            Node::Position {
+                pose: (),
+                previous: vec![],
+            },
+            Some("origin".to_string()),
+        );
+
+        let op1 = (
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: Value::Var(VarId(0)), // Variable to solve
+                },
+                previous: NodeId(0),
+            },
+            Some("op1".to_string()),
+        );
+
+        let op2 = (
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: Value::Const(1.0), // Constant
+                },
+                previous: NodeId(0),
+            },
+            Some("op2".to_string()),
+        );
+
+        // End position where both chains converge
+        let end = (
+            Node::Position {
+                pose: (),
+                previous: vec![NodeId(1), NodeId(2)], // Both chains converge here
+            },
+            Some("end".to_string()),
+        );
+
+        let system = System::new_unsolved(vec![origin, op1, op2, end]);
+        
+        let num_vars = 1;
+        let num_nodes = 4;
+        let num_node_vars = num_nodes * 6;
+        let total_vars = num_vars + num_node_vars;
+        
+        let mut initial_values = vec![0.0; total_vars];
+        initial_values[0] = 0.5; // Initial guess
+        
+        let mut solve_mask = vec![true; total_vars];
+        // Fix origin
+        for i in 0..6 {
+            solve_mask[num_vars + i] = false;
+        }
+        
+        let solved_system = solve_system(&system, &initial_values, &solve_mask, None)
+            .expect("solve_system failed");
+        
+        // The solver should have found that the variable = 1.0 (to match the constant chain)
+        match &solved_system.nodes[1].0 {
+            Node::Operation { op_type, .. } => {
+                match op_type {
+                    OperationType::OneDofTrans { dist, .. } => {
+                        match dist {
+                            SolvedValue::Free(v) => {
+                                println!("Converging chains - solved variable: {}", v);
+                                // Should be close to 1.0 (matching the constant chain)
+                                assert!((v - 1.0).abs() < 0.0001, "variable should be close to 1.0, got {}", v);
+                            }
+                            _ => panic!("variable should be Free"),
+                        }
+                    }
+                    _ => panic!("op1 should be OneDofTrans"),
+                }
+            }
+            _ => panic!("op1 should be an Operation node"),
+        }
+        
+        println!("Test passed! Converging chains solved successfully.");
+    }
+}
