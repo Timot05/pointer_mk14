@@ -317,55 +317,55 @@ async fn main() -> anyhow::Result<()> {
     //     );
     // }
 
-    // Load and test the program store
-    println!("Creating program from evaluator...");
-    let program = pointer_mk14::evaluator::create_default_program();
+    // // Load and test the program store
+    // println!("Creating program from evaluator...");
+    // let program = pointer_mk14::evaluator::create_default_program();
     
-    println!("Loading program into store...");
-    let store = program.load_program_into_store()
-        .map_err(|e| anyhow::anyhow!("Failed to load program into store: {}", e))?;
+    // println!("Loading program into store...");
+    // let store = program.load_program_into_store()
+    //     .map_err(|e| anyhow::anyhow!("Failed to load program into store: {}", e))?;
 
-    store.get_compile_time_values()
-        .map_err(|e| anyhow::anyhow!("Failed to get compile time values: {}", e))?;
+    // store.get_compile_time_values()
+    //     .map_err(|e| anyhow::anyhow!("Failed to get compile time values: {}", e))?;
     
-    println!("\n=== Program Store ===");
-    println!("Value Store ({} values):", store.value_store.len());
-    let mut value_ids: Vec<_> = store.value_store.keys().collect();
-    value_ids.sort();
-    for value_id in value_ids {
-        let value = &store.value_store[value_id];
-        let value_str = match value {
-            (Some(v), status) => format!("Some({}), {:?}", v, status),
-            (None, status) => format!("None, {:?}", status),
-        };
-        println!("  ValueId {}: {}", value_id, value_str);
-    }
+    // println!("\n=== Program Store ===");
+    // println!("Value Store ({} values):", store.value_store.len());
+    // let mut value_ids: Vec<_> = store.value_store.keys().collect();
+    // value_ids.sort();
+    // for value_id in value_ids {
+    //     let value = &store.value_store[value_id];
+    //     let value_str = match value {
+    //         (Some(v), status) => format!("Some({}), {:?}", v, status),
+    //         (None, status) => format!("None, {:?}", status),
+    //     };
+    //     println!("  ValueId {}: {}", value_id, value_str);
+    // }
     
-    println!("\nNodes ({} nodes):", store.nodes.len());
-    for node in &store.nodes {
-        let op_str = match &node.program_operation {
-            Some(pointer_mk14::evaluator::ProgramOperation::OneDofRotOp(x, y, z, v)) => {
-                format!("OneDofRotOp({}, {}, {}, {:?})", x, y, z, v)
-            }
-            Some(pointer_mk14::evaluator::ProgramOperation::TwoDofRotOp(v1, v2)) => {
-                format!("TwoDofRotOp({:?}, {:?})", v1, v2)
-            }
-            Some(pointer_mk14::evaluator::ProgramOperation::ThreeDofRotOp(v1, v2, v3)) => {
-                format!("ThreeDofRotOp({:?}, {:?}, {:?})", v1, v2, v3)
-            }
-            Some(pointer_mk14::evaluator::ProgramOperation::OneDofTransOp(x, y, z, v)) => {
-                format!("OneDofTransOp({}, {}, {}, {:?})", x, y, z, v)
-            }
-            Some(pointer_mk14::evaluator::ProgramOperation::TwoDofTransOp(v1, v2)) => {
-                format!("TwoDofTransOp({:?}, {:?})", v1, v2)
-            }
-            Some(pointer_mk14::evaluator::ProgramOperation::ThreeDofTransOp(v1, v2, v3)) => {
-                format!("ThreeDofTransOp({:?}, {:?}, {:?})", v1, v2, v3)
-            }
-            None => "None".to_string(),
-        };
-        println!("  Node {}: {} -> previous: {:?}", node.id, op_str, node.previous);
-    }
+    // println!("\nNodes ({} nodes):", store.nodes.len());
+    // for node in &store.nodes {
+    //     let op_str = match &node.program_operation {
+    //         Some(pointer_mk14::evaluator::ProgramOperation::OneDofRotOp(x, y, z, v)) => {
+    //             format!("OneDofRotOp({}, {}, {}, {:?})", x, y, z, v)
+    //         }
+    //         Some(pointer_mk14::evaluator::ProgramOperation::TwoDofRotOp(v1, v2)) => {
+    //             format!("TwoDofRotOp({:?}, {:?})", v1, v2)
+    //         }
+    //         Some(pointer_mk14::evaluator::ProgramOperation::ThreeDofRotOp(v1, v2, v3)) => {
+    //             format!("ThreeDofRotOp({:?}, {:?}, {:?})", v1, v2, v3)
+    //         }
+    //         Some(pointer_mk14::evaluator::ProgramOperation::OneDofTransOp(x, y, z, v)) => {
+    //             format!("OneDofTransOp({}, {}, {}, {:?})", x, y, z, v)
+    //         }
+    //         Some(pointer_mk14::evaluator::ProgramOperation::TwoDofTransOp(v1, v2)) => {
+    //             format!("TwoDofTransOp({:?}, {:?})", v1, v2)
+    //         }
+    //         Some(pointer_mk14::evaluator::ProgramOperation::ThreeDofTransOp(v1, v2, v3)) => {
+    //             format!("ThreeDofTransOp({:?}, {:?}, {:?})", v1, v2, v3)
+    //         }
+    //         None => "None".to_string(),
+    //     };
+    //     println!("  Node {}: {} -> previous: {:?}", node.id, op_str, node.previous);
+    // }
 
     // println!("\n=== Clustering Nodes ===");
     // let clustering_result = pointer_mk14::to_loads::cluster_nodes(&store);
