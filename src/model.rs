@@ -11,7 +11,7 @@ pub struct VarId(pub usize);
 pub enum Unsolved {}
 pub enum Solved {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     /// Solver unknown
     Var(VarId),

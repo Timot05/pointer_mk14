@@ -44,3 +44,367 @@ pub enum InfixOp { Add, Sub, Mul, Div }
 pub struct LetBinding { pub name: Ident, pub value: S<Expr> }
 
 pub type Block = Program;
+
+// Evaluator
+
+use crate::model::{System, Unsolved, Value, Node, OperationType, NodeId, VarId
+
+};
+use std::{collections::HashMap, rc::Rc, fmt};
+
+#[derive(Clone)]
+pub enum RtValue {
+    Scalar(Value),     // Value::Const / Value::Var
+    Pose(NodeId),      // a reference to a node that represents a pose
+    Func(Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>), // unary, curried
+    Unit,
+}
+
+impl fmt::Debug for RtValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RtValue::Scalar(v) => write!(f, "Scalar({:?})", v),
+            RtValue::Pose(id) => write!(f, "Pose({:?})", id),
+            RtValue::Func(_) => write!(f, "Func(<function>)"),
+            RtValue::Unit => write!(f, "Unit"),
+        }
+    }
+}
+
+pub struct Ctx {
+    pub env: HashMap<String, RtValue>,
+    pub stack: Vec<RtValue>,
+    pub builder: ModelBuilder,
+    pub next_var: usize,
+}
+
+impl Ctx {
+    pub fn new() -> Self {
+        Self {
+            env: HashMap::new(),
+            stack: vec![],
+            builder: ModelBuilder::new(),
+            next_var: 0,
+        }
+    }
+
+    pub fn fresh_var(&mut self) -> VarId {
+        let id = VarId(self.next_var);
+        self.next_var += 1;
+        id
+    }
+}
+
+pub struct ModelBuilder {
+    nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>,
+}
+
+impl ModelBuilder {
+    pub fn new() -> Self { Self { nodes: vec![] } }
+
+    pub fn push_named(&mut self, name: Option<String>, node: Node<OperationType<Value>, ()>) -> NodeId {
+        let id = NodeId(self.nodes.len());
+        self.nodes.push((node, name));
+        id
+    }
+
+    pub fn finish(self) -> System<Unsolved> {
+        System::new_unsolved(self.nodes)
+    }
+}
+
+fn as_const(v: RtValue, what: &str) -> Result<f64, String> {
+    match v {
+        RtValue::Scalar(Value::Const(x)) => Ok(x),
+        RtValue::Scalar(Value::Var(_)) => Err(format!("{what} must be a constant (got free variable)")),
+        _ => Err(format!("{what} must be a scalar constant")),
+    }
+}
+
+fn as_scalar(v: RtValue, what: &str) -> Result<Value, String> {
+    match v {
+        RtValue::Scalar(s) => Ok(s),
+        _ => Err(format!("{what} must be a scalar")),
+    }
+}
+
+fn builtin_free() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
+        let v = Value::Var(ctx.fresh_var());
+        Ok(RtValue::Scalar(v))
+    }))
+}
+
+fn builtin_linear_translation() -> RtValue {
+    use std::rc::Rc;
+
+    RtValue::Func(Rc::new(|_ctx, x| {
+        let x = as_const(x, "x")?;
+        Ok(RtValue::Func(Rc::new(move |_ctx, y| {
+            let y = as_const(y, "y")?;
+            Ok(RtValue::Func(Rc::new(move |_ctx, z| {
+                let z = as_const(z, "z")?;
+                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, value| {
+                    let dist = as_scalar(value, "value")?;
+
+                    // return: pose -> pose
+                    Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                        let base = match base {
+                            RtValue::Pose(id) => id,
+                            _ => return Err("linear_translation expects a pose".into()),
+                        };
+
+                        let op = OperationType::OneDofTrans {
+                            axis: [x, y, z],
+                            dist: dist.clone(), // Const or Var allowed here
+                        };
+
+                        let nid = ctx.builder.push_named(
+                            None,
+                            Node::Operation { op_type: op, previous: base },
+                        );
+
+                        Ok(RtValue::Pose(nid))
+                    })))
+                })))
+            })))
+        })))
+    }))
+}
+
+fn builtin_compose() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx, f| {
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, p| {
+            match f.clone() {
+                RtValue::Func(fun) => fun(ctx, p),
+                _ => Err("compose expects a function as first argument".into()),
+            }
+        })))
+    }))
+}
+
+fn builtin_dup() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
+        let v = ctx.stack.last().cloned().ok_or("dup: stack underflow")?;
+        ctx.stack.push(v);
+        Ok(RtValue::Unit)
+    }))
+}
+
+
+fn define_origin(ctx: &mut Ctx) -> NodeId {
+    ctx.builder.push_named(Some("origin".into()), Node::Position { pose: (), previous: vec![] })
+}
+
+pub fn initial_ctx() -> Ctx {
+    let mut ctx = Ctx::new();
+
+    let origin_id = define_origin(&mut ctx);
+    ctx.env.insert("origin".into(), RtValue::Pose(origin_id));
+    ctx.env.insert("ori".into(), RtValue::Pose(origin_id));
+
+    ctx.env.insert("free".into(), builtin_free());
+    ctx.env.insert("linear_translation".into(), builtin_linear_translation());
+    ctx.env.insert("compose".into(), builtin_compose());
+
+    // optional:
+    ctx.env.insert("dup".into(), builtin_dup());
+
+    ctx
+}
+
+pub fn eval_to_unsolved(program: &Program) -> Result<System<Unsolved>, String> {
+    let mut ctx = initial_ctx();
+    eval_program(&mut ctx, program)?;
+    let sys = ctx.builder.finish();
+    sys.validate()?;
+    Ok(sys)
+}
+
+pub fn eval_program(ctx: &mut Ctx, prog: &Program) -> Result<(), String> {
+    for item in &prog.items {
+        eval_item(ctx, item)?;
+    }
+    Ok(())
+}
+
+fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
+    match item {
+        Item::Let(lb) => {
+            let val = eval_expr(ctx, &lb.node.value)?;
+            ctx.env.insert(lb.node.name.name.clone(), val);
+            Ok(())
+        }
+        Item::Expr(e) => {
+            let val = eval_expr(ctx, e)?;
+            // In your "module"/stack-based regions, you likely want expressions to push.
+            // At top-level you might want to ignore, but pushing is useful for now.
+            ctx.stack.push(val);
+            Ok(())
+        }
+    }
+}
+
+fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
+    match &e.node {
+        Expr::Literal(Literal::Number(x)) => Ok(RtValue::Scalar(Value::Const(*x))),
+        Expr::Literal(Literal::String(_s)) => {
+            // If you need strings at runtime, add RtValue::Str(String).
+            Err("strings not supported in runtime yet".into())
+        }
+        Expr::Literal(Literal::Unit) => Ok(RtValue::Unit),
+
+        Expr::Variable(id) => ctx.env.get(&id.name).cloned()
+            .ok_or_else(|| format!("unknown identifier '{}'", id.name)),
+
+        Expr::Path(parts) => {
+            // Minimal: treat "a.b.c" as "a" for now, until you add modules.
+            // Better: implement Module(RtValue) and field lookup.
+            if parts.len() == 1 {
+                let id = &parts[0];
+                ctx.env.get(&id.name).cloned()
+                    .ok_or_else(|| format!("unknown identifier '{}'", id.name))
+            } else {
+                Err("Path/module lookup not implemented yet".into())
+            }
+        }
+
+        Expr::StackTop => ctx.stack.last().cloned().ok_or("stack underflow on '.'".into()),
+
+        Expr::Lambda(param, body) => {
+            // Capture environment (simple capture-by-value)
+            let captured_env = ctx.env.clone();
+            let param_name = param.name.clone();
+            let body = body.clone();
+
+            Ok(RtValue::Func(Rc::new(move |ctx2: &mut Ctx, arg: RtValue| {
+                let saved = ctx2.env.clone();
+                ctx2.env = captured_env.clone();
+                ctx2.env.insert(param_name.clone(), arg);
+                let out = eval_expr(ctx2, &body);
+                ctx2.env = saved;
+                out
+            })))
+        }
+
+        Expr::Apply(f, x) => {
+            let fv = eval_expr(ctx, f)?;
+            let xv = eval_expr(ctx, x)?;
+            match fv {
+                RtValue::Func(fun) => fun(ctx, xv),
+                _ => Err("attempted to apply a non-function".into()),
+            }
+        }
+
+        Expr::Block(block_prog) => {
+            // Execute nested block in same ctx (shares stack/env/builder).
+            // If you want lexical scoping, snapshot env and restore.
+            let saved_env = ctx.env.clone();
+            eval_program(ctx, block_prog)?;
+            ctx.env = saved_env;
+
+            // Return Unit; the block effects are in stack/env/model.
+            Ok(RtValue::Unit)
+        }
+
+        Expr::Infix { lhs, rhs, op } => {
+            let a = eval_expr(ctx, lhs)?;
+            let b = eval_expr(ctx, rhs)?;
+            let ax = as_const(a, "lhs")?;
+            let bx = as_const(b, "rhs")?;
+            let out = match op {
+                InfixOp::Add => ax + bx,
+                InfixOp::Sub => ax - bx,
+                InfixOp::Mul => ax * bx,
+                InfixOp::Div => ax / bx,
+            };
+            Ok(RtValue::Scalar(Value::Const(out)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Node, OperationType, Value, NodeId, VarId};
+
+    fn sp<T>(node: T) -> S<T> {
+        S {
+            node,
+            span: Span { start: 0, end: 0 },
+        }
+    }
+
+    fn ident(name: &str) -> Ident {
+        Ident {
+            name: name.to_string(),
+            span: Span { start: 0, end: 0 },
+        }
+    }
+
+    fn var(name: &str) -> S<Expr> {
+        sp(Expr::Variable(ident(name)))
+    }
+
+    fn num(x: f64) -> S<Expr> {
+        sp(Expr::Literal(Literal::Number(x)))
+    }
+
+    fn unit() -> S<Expr> {
+        sp(Expr::Literal(Literal::Unit))
+    }
+
+    fn apply(func: S<Expr>, arg: S<Expr>) -> S<Expr> {
+        sp(Expr::Apply(Box::new(func), Box::new(arg)))
+    }
+
+    #[test]
+    fn builds_unsolved_model_with_free_translation() {
+        // let d = free ()
+        let free_call = apply(var("free"), unit());
+        let let_d = Item::Let(sp(LetBinding { name: ident("d"), value: free_call }));
+
+        // let move = linear_translation 1 0 0 d
+        let lt = var("linear_translation");
+        let lt1 = apply(lt, num(1.0));
+        let lt2 = apply(lt1, num(0.0));
+        let lt3 = apply(lt2, num(0.0));
+        let lt4 = apply(lt3, var("d")); // value argument: d (Var)
+        let let_move = Item::Let(sp(LetBinding { name: ident("move"), value: lt4 }));
+
+        // move origin
+        let move_origin = Item::Expr(apply(var("move"), var("origin")));
+
+        let program = Program {
+            items: vec![let_d, let_move, move_origin],
+        };
+
+        let sys = eval_to_unsolved(&program).expect("eval_to_unsolved failed");
+
+        // We expect 2 nodes: origin position + one operation node
+        assert_eq!(sys.nodes.len(), 2);
+
+        // Node 0: origin position
+        match &sys.nodes[0].0 {
+            Node::Position { pose: (), previous } => {
+                assert!(previous.is_empty());
+            }
+            other => panic!("expected origin Position node, got {:?}", other),
+        }
+
+        // Node 1: operation one-dof translation with Var(0), previous = 0
+        match &sys.nodes[1].0 {
+            Node::Operation { op_type, previous } => {
+                assert_eq!(*previous, NodeId(0));
+                match op_type {
+                    OperationType::OneDofTrans { axis, dist } => {
+                        assert_eq!(*axis, [1.0, 0.0, 0.0]);
+                        assert_eq!(*dist, Value::Var(VarId(0)));
+                    }
+                    other => panic!("expected OneDofTrans, got {:?}", other),
+                }
+            }
+            other => panic!("expected Operation node, got {:?}", other),
+        }
+    }
+}
