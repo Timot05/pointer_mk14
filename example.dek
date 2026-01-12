@@ -1,0 +1,63 @@
+// Leg model converted to new conventions
+let footOrigin = origin
+
+// Define free variables
+let footRoll = free ()
+let footPitch = free ()
+let kneePitch = free ()
+
+// Pitch roll origin
+let pitchRollTemp = tie footOrigin (tz 0.08)
+let pitchRollOrigin = compose pitchRollTemp (ax footRoll)
+
+// Calf piston arrival
+let calfPistonTemp1 = compose pitchRollOrigin (one_dof_rotation 1.0 1.0 0.0 0.3490658504)
+let calfPistonTemp2 = compose calfPistonTemp1 (tx -0.05)
+let calfPistonArrival = compose calfPistonTemp2 (ty 0.02)
+let calfPistonArrivalRight = compose calfPistonTemp2 (ty -0.02)
+
+// // calf origin
+// let calfOrigin = compose pitchRollOrigin (tz 0.02)
+// let calfOrigin2 = compose calfOrigin (ay footPitch)
+
+// // Knee origin
+// let knee = compose calfOrigin2 (ay 0.1745329252)
+// let knee2 = compose knee (tz 0.5)
+
+// // Calf piston start
+// let pistonStart1 = compose knee2 (ay 0.1745329252)
+// let pistonStart2 = compose pistonStart1 (tz -0.1)
+// let pistonRef = compose pistonStart2 (ty 0.02)
+// let pistonRefRight = compose pistonStart2 (ty -0.02)
+
+// // patella tibia attach point
+// let patellaAttach1 = compose knee2 (ay 40.0)
+// let patellaAttachPoint = compose patellaAttach1 (tx 0.08)
+
+// // patella transfer origin
+// let transfer1 = compose knee2 (ay kneePitch)
+// let transfer2 = compose transfer1 (ay -0.1745329252)
+// let transfer3 = compose transfer2 (tz 0.05)
+// let transferAngle = free ()
+// let transferOrigin = compose transfer3 (ay transferAngle)
+
+// // patella origin
+// let patella1 = compose transferOrigin (tx 0.1)
+// let patellaAngle = free ()
+// let patellaOrigin = compose patella1 (ay patellaAngle)
+// let patellaCollapse1 = compose patellaOrigin (tz -0.12)
+// let patellaEnd = collapse patellaAttachPoint patellaCollapse1
+
+// // thigh origin
+// let thigh1 = compose knee2 (ay kneePitch)
+// let thigh2 = compose thigh1 (ay -0.3490658504)
+// let thighOrigin = compose thigh2 (tz 0.5)
+
+// // Thigh piston
+// let thighPiston1 = compose thighOrigin (tz -0.1)
+// let thighPiston2 = compose thighPiston1 (tx 0.08)
+// let thighPistonAngle = free ()
+// let thighPistonOrigin = compose thighPiston2 (ay thighPistonAngle)
+// let thighPistonLength = free ()
+// let thighPistonRod = compose thighPistonOrigin (tz thighPistonLength)
+// let thighPistonEnd = collapse patellaOrigin thighPistonRod

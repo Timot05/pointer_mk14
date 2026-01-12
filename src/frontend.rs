@@ -51,7 +51,7 @@ use crate::translation::Translation;
 
 #[derive(Resource)]
 pub(crate) struct SceneState {
-    solved_system: Option<System<Solved>>,
+    pub solved_system: Option<System<Solved>>,
 }
 
 // #[derive(Clone, Copy)]
@@ -92,6 +92,57 @@ pub fn run_frontend(solved_system: System<Solved>) {
             ),
         )
         .run();
+}
+
+pub fn run_frontend_with_updates(
+    initial_system: System<Solved>,
+    update_receiver: crossbeam_channel::Receiver<System<Solved>>,
+) {
+    App::new()
+        .insert_resource(SceneState {
+            solved_system: Some(initial_system),
+        })
+        .insert_resource(UpdateReceiver(update_receiver))
+        .insert_resource(DisplaySolvedSystem::default())
+        .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Gradient Viewer (Live)".to_string(),
+                resolution: WindowResolution::new(1280, 720),
+                resizable: true,
+                ..default()
+            }),
+            ..default()
+        }))
+        .add_systems(Startup, setup_scene)
+        .add_systems(
+            Update,
+            (
+                handle_file_updates,
+                refresh_display_system,
+                render_solved_system,
+                orbit_camera_controls,
+            ),
+        )
+        .run();
+}
+
+#[derive(Resource)]
+struct UpdateReceiver(crossbeam_channel::Receiver<System<Solved>>);
+
+fn handle_file_updates(
+    mut state: ResMut<SceneState>,
+    receiver: Res<UpdateReceiver>,
+) {
+    // Try to receive all pending updates (take the latest)
+    let mut latest_update = None;
+    while let Ok(update) = receiver.0.try_recv() {
+        latest_update = Some(update);
+    }
+    if let Some(update) = latest_update {
+        println!("Updating system from file change...");
+        state.solved_system = Some(update);
+    }
 }
 
 #[derive(Resource, Default)]

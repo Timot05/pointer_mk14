@@ -216,55 +216,184 @@ fn builtin_two_dof_translation() -> RtValue {
     }))
 }
 
-fn builtin_compose() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx, f| {
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, p| {
-            match f.clone() {
-                RtValue::Func(fun) => fun(ctx, p),
-                _ => Err("compose expects a function as first argument".into()),
+fn builtin_tx() -> RtValue {
+    use std::rc::Rc;
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+        let dist = as_scalar(value, "value")?;
+        let dist_captured = dist.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+            let base = match base {
+                RtValue::Pose(id) => id,
+                _ => return Err("tx expects a pose".into()),
+            };
+            let op = OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: dist_captured.clone(),
+            };
+            let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+            Ok(RtValue::Pose(nid))
+        })))
+    }))
+}
+
+fn builtin_ty() -> RtValue {
+    use std::rc::Rc;
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+        let dist = as_scalar(value, "value")?;
+        let dist_captured = dist.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+            let base = match base {
+                RtValue::Pose(id) => id,
+                _ => return Err("ty expects a pose".into()),
+            };
+            let op = OperationType::OneDofTrans {
+                axis: [0.0, 1.0, 0.0],
+                dist: dist_captured.clone(),
+            };
+            let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+            Ok(RtValue::Pose(nid))
+        })))
+    }))
+}
+
+fn builtin_tz() -> RtValue {
+    use std::rc::Rc;
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+        let dist = as_scalar(value, "value")?;
+        let dist_captured = dist.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+            let base = match base {
+                RtValue::Pose(id) => id,
+                _ => return Err("tz expects a pose".into()),
+            };
+            let op = OperationType::OneDofTrans {
+                axis: [0.0, 0.0, 1.0],
+                dist: dist_captured.clone(),
+            };
+            let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+            Ok(RtValue::Pose(nid))
+        })))
+    }))
+}
+
+fn builtin_ax() -> RtValue {
+    use std::rc::Rc;
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+        let angle = as_scalar(value, "value")?;
+        let angle_captured = angle.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+            let base = match base {
+                RtValue::Pose(id) => id,
+                _ => return Err("ax expects a pose".into()),
+            };
+            let op = OperationType::OneDofRot {
+                axis: [1.0, 0.0, 0.0],
+                angle: angle_captured.clone(),
+            };
+            let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+            Ok(RtValue::Pose(nid))
+        })))
+    }))
+}
+
+fn builtin_ay() -> RtValue {
+    use std::rc::Rc;
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+        let angle = as_scalar(value, "value")?;
+        let angle_captured = angle.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+            let base = match base {
+                RtValue::Pose(id) => id,
+                _ => return Err("ay expects a pose".into()),
+            };
+            let op = OperationType::OneDofRot {
+                axis: [0.0, 1.0, 0.0],
+                angle: angle_captured.clone(),
+            };
+            let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+            Ok(RtValue::Pose(nid))
+        })))
+    }))
+}
+
+fn builtin_az() -> RtValue {
+    use std::rc::Rc;
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+        let angle = as_scalar(value, "value")?;
+        let angle_captured = angle.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+            let base = match base {
+                RtValue::Pose(id) => id,
+                _ => return Err("az expects a pose".into()),
+            };
+            let op = OperationType::OneDofRot {
+                axis: [0.0, 0.0, 1.0],
+                angle: angle_captured.clone(),
+            };
+            let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+            Ok(RtValue::Pose(nid))
+        })))
+    }))
+}
+
+fn builtin_tie() -> RtValue {
+    // tie(position, operation) - position is the previous node to the operation
+    // Takes a position (pose) and an operation (function), applies the operation
+    RtValue::Func(Rc::new(|_ctx, position| {
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, operation| {
+            let position_id = match position {
+                RtValue::Pose(id) => id,
+                _ => return Err("tie expects a position as first argument".into()),
+            };
+            match operation {
+                RtValue::Func(fun) => {
+                    // Apply the operation function to the position
+                    fun(ctx, RtValue::Pose(position_id))
+                }
+                _ => Err("tie expects an operation (function) as second argument".into()),
             }
         })))
     }))
 }
 
-fn builtin_position() -> RtValue {
-    // Creates a position node that references the given pose
-    // This is used to mark convergence points in the system
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, pose| {
-        let pose_id = match pose {
-            RtValue::Pose(id) => id,
-            _ => return Err("position expects a pose".into()),
-        };
-        
-        // Create a position node that references the previous operation/position node
-        let pos_node = Node::Position {
-            pose: (),
-            previous: vec![pose_id],
-        };
-        
-        let nid = ctx.builder.push_named(None, pos_node);
-        Ok(RtValue::Pose(nid))
+fn builtin_compose() -> RtValue {
+    // compose(operation1, operation2) - operation1 is the previous node to operation2
+    // Takes an operation (pose) and another operation (function), applies the second to the first
+    RtValue::Func(Rc::new(|_ctx, op1| {
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op2| {
+            let op1_id = match op1 {
+                RtValue::Pose(id) => id,
+                _ => return Err("compose expects an operation (pose) as first argument".into()),
+            };
+            match op2 {
+                RtValue::Func(fun) => {
+                    // Apply the second operation to the first operation's result
+                    fun(ctx, RtValue::Pose(op1_id))
+                }
+                _ => Err("compose expects an operation (function) as second argument".into()),
+            }
+        })))
     }))
 }
 
 fn builtin_collapse() -> RtValue {
-    // Creates a position node where multiple chains converge
-    // collapse pose1 pose2 creates a position node with both poses as previous nodes
-    RtValue::Func(Rc::new(|_ctx, pose1| {
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, pose2| {
-            let pose1_id = match pose1 {
+    // collapse(operation1, operation2) - creates a position node with both operations as previous nodes
+    // Takes two operations (poses) and creates a position node where they converge
+    RtValue::Func(Rc::new(|_ctx, op1| {
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op2| {
+            let op1_id = match op1 {
                 RtValue::Pose(id) => id,
-                _ => return Err("collapse expects poses".into()),
+                _ => return Err("collapse expects an operation (pose) as first argument".into()),
             };
-            let pose2_id = match pose2 {
+            let op2_id = match op2 {
                 RtValue::Pose(id) => id,
-                _ => return Err("collapse expects poses".into()),
+                _ => return Err("collapse expects an operation (pose) as second argument".into()),
             };
             
-            // Create a position node where both chains converge
+            // Create a position node where both operations converge
             let pos_node = Node::Position {
                 pose: (),
-                previous: vec![pose1_id, pose2_id],
+                previous: vec![op1_id, op2_id],
             };
             
             let nid = ctx.builder.push_named(None, pos_node);
@@ -287,8 +416,14 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("free".into(), builtin_free());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("two_dof_translation".into(), builtin_two_dof_translation());
+    ctx.env.insert("tx".into(), builtin_tx());
+    ctx.env.insert("ty".into(), builtin_ty());
+    ctx.env.insert("tz".into(), builtin_tz());
+    ctx.env.insert("ax".into(), builtin_ax());
+    ctx.env.insert("ay".into(), builtin_ay());
+    ctx.env.insert("az".into(), builtin_az());
+    ctx.env.insert("tie".into(), builtin_tie());
     ctx.env.insert("compose".into(), builtin_compose());
-    ctx.env.insert("position".into(), builtin_position());
     ctx.env.insert("collapse".into(), builtin_collapse());
 
     ctx
