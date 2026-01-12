@@ -1,0 +1,1639 @@
+// use bevy::input::mouse::{MouseMotion, MouseWheel};
+// use bevy::prelude::MessageReader;
+// use bevy::prelude::*;
+// use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
+// use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
+// use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus};
+// use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel, SolveOp};
+// use pointer_mk14::rigid_transform::RigidTransform;
+// use std::collections::HashMap;
+
+// mod arcball;
+// pub mod gizmo;
+
+// use arcball::{
+//     arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
+// };
+// use gizmo::{
+//     axis_gizmo_input, axis_highlight_system, refresh_display_model, render_solved_model,
+//     rotation_ring_normals, update_axis_gizmos, AxisGizmoCache, AxisGizmoDragState,
+//     AxisGizmoHoverState, AxisMaterialCache, DisplaySolvedModel, NodeOverrides,
+//     ROTATION_RING_WORLD_RADIUS,
+// };
+
+// const CAMERA_MIN_RADIUS: f32 = 0.05;
+// const CAMERA_MAX_RADIUS: f32 = 100.0;
+// const ORTHO_MIN_WORLD_HEIGHT: f32 = 1e-4;
+// const ORTHO_MAX_WORLD_HEIGHT: f32 = 4000.0;
+// const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
+// const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
+// const ROTATION_SPEED: f32 = 0.01;
+// const PAN_SENSITIVITY: f32 = 0.0025;
+// const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
+// const OPERATION_HOVER_THRESHOLD: f32 = 14.0;
+// const ALWAYS_SHOW_FINAL_MODEL: bool = true;
+// const ROTATION_RING_HOVER_THRESHOLD: f32 = 16.0;
+
+// #[derive(Clone, Copy, PartialEq, Eq)]
+// enum ProjectionMode {
+//     Perspective,
+//     Orthographic,
+// }
+
+// #[derive(Resource, Clone, Copy, PartialEq, Eq)]
+// struct ProjectionState {
+//     mode: ProjectionMode,
+// }
+
+// impl Default for ProjectionState {
+//     fn default() -> Self {
+//         Self {
+//             mode: ProjectionMode::Perspective,
+//         }
+//     }
+// }
+
+// #[derive(Resource)]
+// pub(crate) struct SceneState {
+//     program: Program,
+//     solved_model: Option<SolvedModel>,
+//     selected_operation: Option<usize>,
+//     needs_solve: bool,
+//     error_message: Option<String>,
+//     dragging_operation: Option<usize>, // Track which operation is being dragged
+//     save_filename: String, // Filename for save/load
+//     runtime_values: HashMap<String, f64>, // Runtime variable values by tag
+//     use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
+//     stack_items: Option<Vec<pointer_mk14::gradient_solver_2::StackItem>>,
+// }
+
+// #[derive(Clone, Copy)]
+// pub(crate) struct HoveredOperation {
+//     program_index: usize,
+//     solve_index: usize,
+//     screen_distance: f32,
+// }
+
+// #[derive(Resource, Default)]
+// pub(crate) struct OperationHoverState {
+//     hovered: Option<HoveredOperation>,
+// }
+
+// fn main() {
+//     println!("Building program using operations:");
+
+//     // Get the origin node ID for explicit references
+//     let origin_node_id = NodeId::from(0);
+
+//     // Build the program using operations
+//     let program = Program {
+//         operations: vec![
+//             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+//             Operation::Tie(None, Some(origin_node_id)),
+//             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
+//             Operation::Tie(None, Some(origin_node_id)),
+//             Operation::Collapse(None, None),
+//             Operation::OneDofTransOp(0.0, 1.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
+//             Operation::Tie(None, None),
+//             Operation::TwoDofTransOp((None, RuntimeStatus::Set), (None, RuntimeStatus::Set)),
+//             Operation::Tie(None, Some(NodeId::from(1))),
+//             Operation::Collapse(None, None),
+//         ],
+//     };
+
+//     // Start Bevy app
+//     App::new()
+//         .insert_resource(SceneState {
+//             program,
+//             solved_model: None,
+//             selected_operation: None,
+//             needs_solve: true,
+//             error_message: None,
+//             dragging_operation: None,
+//             save_filename: "program.json".to_string(),
+//             runtime_values: HashMap::new(),
+//             use_runtime_mode: false,
+//             stack_items: None,
+//         })
+//         .insert_resource(ProjectionState::default())
+//         .insert_resource(NodeOverrides::default())
+//         .insert_resource(AxisGizmoCache::default())
+//         .insert_resource(AxisMaterialCache::default())
+//         .insert_resource(AxisGizmoHoverState::default())
+//         .insert_resource(AxisGizmoDragState::default())
+//         .insert_resource(DisplaySolvedModel::default())
+//         .insert_resource(OperationHoverState::default())
+//         .insert_resource(ArcballMeshCache::default())
+//         .insert_resource(ArcballMaterialCache::default())
+//         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
+//         .add_plugins((
+//             DefaultPlugins.set(WindowPlugin {
+//                 primary_window: Some(Window {
+//                     title: "Gradient Viewer 2".to_string(),
+//                     resolution: WindowResolution::new(1280, 720),
+//                     resizable: true,
+//                     ..default()
+//                 }),
+//                 ..default()
+//             }),
+//             EguiPlugin::default(),
+//         ))
+//         .add_systems(Startup, setup_scene)
+//         .add_systems(
+//             Update,
+//             (
+//             solve_if_needed,
+//                 refresh_display_model,
+//                 update_axis_gizmos,
+//                 update_operation_hover_state,
+//                 apply_operation_click_selection,
+//                 axis_gizmo_input,
+//                 axis_highlight_system,
+//                 arcball_highlight_system,
+//                 render_solved_model,
+//                 orbit_camera_controls,
+//                 update_arcball_segments,
+//                 sync_projection_state,
+//             ),
+//         )
+//         .add_systems(EguiPrimaryContextPass, draw_ui)
+//         .run();
+// }
+
+// #[derive(Component)]
+// struct OrbitCamera {
+//     focus: Vec3,
+//     radius: f32,
+//     yaw: f32,
+//     pitch: f32,
+// }
+
+// fn setup_scene(mut commands: Commands) {
+//     commands.spawn((
+//         Camera3d::default(),
+//         Projection::Perspective(PerspectiveProjection {
+//             near: 0.01,
+//             fov: CAMERA_FOV,
+//             ..default()
+//         }),
+//         Transform::from_translation(Vec3::new(0.0, 0.0, 5.0)).looking_at(Vec3::ZERO, Vec3::Y),
+//         OrbitCamera {
+//             focus: Vec3::ZERO,
+//             radius: 5.0,
+//             yaw: 0.0,
+//             pitch: 0.0,
+//         },
+//     ));
+
+//     commands.spawn((
+//         DirectionalLight {
+//             illuminance: 15_000.0,
+//             shadows_enabled: true,
+//             ..default()
+//         },
+//         Transform::from_translation(Vec3::new(2.0, 4.0, 2.0)).looking_at(Vec3::ZERO, Vec3::Y),
+//     ));
+
+//     commands.insert_resource(AmbientLight {
+//         color: Color::srgb(1.0, 1.0, 1.0),
+//         brightness: 1200.0,
+//         affects_lightmapped_meshes: true,
+//     });
+// }
+
+// fn solve_if_needed(mut state: ResMut<SceneState>) {
+//     if state.needs_solve {
+//         state.needs_solve = false;
+//         state.error_message = None;
+
+//         let solver_result = if state.use_runtime_mode {
+//             // Use runtime solver - clone runtime values before borrowing state
+//             let runtime_values_clone = state.runtime_values.clone();
+//             state
+//                 .program
+//                 .get_runtime_solved_model()
+//                 .and_then(|solver_fn| solver_fn(runtime_values_clone))
+//                 .map(|solved_model| (solved_model, None))
+//         } else if ALWAYS_SHOW_FINAL_MODEL {
+//             // Always render the full solved model but optionally compute stack for the selection
+//             state.program.get_compile_time_solved_model().map(|(full_model, full_stack)| {
+//                 let stack_items = if let Some(selected_idx) = state.selected_operation {
+//                     match state.program.solve_partial(selected_idx) {
+//                         Ok((_, stack)) => Some(stack),
+//                         Err(e) => {
+//                             eprintln!("Partial solve failed (falling back to full stack): {}", e);
+//                             Some(full_stack)
+//                         }
+//                     }
+//                 } else {
+//                     Some(full_stack)
+//                 };
+//                 (full_model, stack_items)
+//             })
+//         } else {
+//             // Previous behavior: solve up to selection when requested
+//             if let Some(selected_idx) = state.selected_operation {
+//                 state
+//                     .program
+//                     .solve_partial(selected_idx)
+//                     .map(|(solved_model, stack)| (solved_model, Some(stack)))
+//             } else {
+//                 state
+//                     .program
+//                     .get_compile_time_solved_model()
+//                     .map(|(solved_model, stack)| (solved_model, Some(stack)))
+//             }
+//         };
+
+//         // Now we can mutate state
+//         match solver_result {
+//             Ok((solved_model, stack_items)) => {
+//                 state.solved_model = Some(solved_model);
+//                 state.stack_items = stack_items;
+//                 println!(
+//                     "  Solver converged! (Mode: {})",
+//                     if state.use_runtime_mode {
+//                         "Runtime"
+//                     } else {
+//                         "Compile-time"
+//                     }
+//                 );
+//             }
+//             Err(e) => {
+//                 state.error_message = Some(format!("Solver error: {}", e));
+//                 state.solved_model = None;
+//                 state.stack_items = None;
+//                 println!("  Solver failed: {}", e);
+//             }
+//         }
+//     }
+// }
+
+// fn sync_projection_state(
+//     projection_state: Res<ProjectionState>,
+//     window_query: Query<&Window, With<PrimaryWindow>>,
+//     mut camera_query: Query<(&OrbitCamera, &mut Projection)>,
+// ) {
+//     if !projection_state.is_changed() {
+//         return;
+//     }
+
+//     let window_height = primary_window_height(&window_query);
+
+//     for (orbit, mut projection) in &mut camera_query {
+//         let radius = orbit.radius.max(CAMERA_MIN_RADIUS);
+//         apply_projection_mode(
+//             projection_state.mode,
+//             radius,
+//             projection.as_mut(),
+//             window_height,
+//         );
+//     }
+// }
+
+
+// fn orbit_camera_controls(
+//     mut motion_events: MessageReader<MouseMotion>,
+//     mut scroll_events: MessageReader<MouseWheel>,
+//     mouse_buttons: Res<ButtonInput<MouseButton>>,
+//     keys: Res<ButtonInput<KeyCode>>,
+//     mut contexts: EguiContexts,
+//     window_query: Query<&Window, With<PrimaryWindow>>,
+//     mut query: Query<(&mut OrbitCamera, &mut Transform, &mut Projection)>,
+// ) {
+//     let mut mouse_delta = Vec2::ZERO;
+//     for event in motion_events.read() {
+//         mouse_delta += event.delta;
+//     }
+
+//     let mut scroll_delta = 0.0;
+//     for event in scroll_events.read() {
+//         scroll_delta += event.y;
+//     }
+
+//     let mut egui_capturing_input = false;
+//     if let Ok(ctx) = contexts.ctx_mut() {
+//         egui_capturing_input = ctx.is_pointer_over_area() || ctx.wants_pointer_input();
+//     }
+
+//     if egui_capturing_input {
+//         mouse_delta = Vec2::ZERO;
+//         scroll_delta = 0.0;
+//     }
+
+//     let window_height = primary_window_height(&window_query);
+//     let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+
+//     for (mut orbit, mut transform, mut projection) in &mut query {
+//         let mut pan_input = Vec2::ZERO;
+
+//         if mouse_buttons.pressed(MouseButton::Right) && mouse_delta.length_squared() > 0.0 {
+//             if shift_held {
+//                 pan_input = mouse_delta;
+//             } else {
+//                 orbit.yaw -= mouse_delta.x * ROTATION_SPEED;
+//                 orbit.pitch -= mouse_delta.y * ROTATION_SPEED;
+//             }
+//             orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+//         } else if mouse_buttons.pressed(MouseButton::Middle) {
+//             pan_input = mouse_delta;
+//         }
+
+//         if pan_input.length_squared() > 0.0 {
+//             let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
+//             let pan_speed = orbit.radius.max(CAMERA_MIN_RADIUS) * PAN_SENSITIVITY;
+//             let right = rotation * Vec3::X;
+//             let up = rotation * Vec3::Y;
+//             let world_delta = (-pan_input.x * right + pan_input.y * up) * pan_speed;
+//             orbit.focus += world_delta;
+//         }
+//         orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+
+//         if scroll_delta.abs() > f32::EPSILON {
+//             orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.05)
+//                 .clamp(CAMERA_MIN_RADIUS, CAMERA_MAX_RADIUS);
+
+//             if let Projection::Orthographic(ortho) = projection.as_mut() {
+//                 let target_height = perspective_view_height(orbit.radius)
+//                     .clamp(ORTHO_MIN_WORLD_HEIGHT, ORTHO_MAX_WORLD_HEIGHT);
+//                 ortho.scale = target_height / window_height.max(1.0);
+//             }
+//         }
+
+//         let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
+//         let offset = rotation * Vec3::new(0.0, 0.0, orbit.radius);
+//         transform.translation = orbit.focus + offset;
+//         transform.look_at(orbit.focus, Vec3::Y);
+//     }
+// }
+
+// fn apply_projection_mode(
+//     mode: ProjectionMode,
+//     radius: f32,
+//     projection: &mut Projection,
+//     window_height: f32,
+// ) {
+//     match mode {
+//         ProjectionMode::Perspective => {
+//             let mut perspective = PerspectiveProjection::default();
+//             perspective.near = 0.01;
+//             perspective.far = 5000.0;
+//             perspective.fov = CAMERA_FOV;
+//             *projection = Projection::Perspective(perspective);
+//         }
+//         ProjectionMode::Orthographic => {
+//             let mut ortho = OrthographicProjection::default_3d();
+//             ortho.near = -5000.0;
+//             ortho.far = 5000.0;
+//             let target_height = perspective_view_height(radius)
+//                 .clamp(ORTHO_MIN_WORLD_HEIGHT, ORTHO_MAX_WORLD_HEIGHT);
+//             let window_height = window_height.max(1.0);
+//             ortho.scale = target_height / window_height;
+//             *projection = Projection::Orthographic(ortho);
+//         }
+//     }
+// }
+
+// fn perspective_view_height(radius: f32) -> f32 {
+//     let height = 2.0 * radius * (CAMERA_FOV * 0.5).tan();
+//     height.max(ORTHO_MIN_WORLD_HEIGHT)
+// }
+
+// fn primary_window_height(window_query: &Query<&Window, With<PrimaryWindow>>) -> f32 {
+//     window_query
+//         .iter()
+//         .next()
+//         .map(|window| window.physical_height() as f32)
+//         .unwrap_or(DEFAULT_WINDOW_HEIGHT)
+// }
+
+// // Helper function to add an operation and handle selection/insertion
+// fn add_operation(state: &mut SceneState, op: Operation) {
+//     let insert_pos = if let Some(selected_idx) = state.selected_operation {
+//         // Insert after the selected operation
+//         selected_idx + 1
+//     } else {
+//         // Insert at the end
+//         state.program.operations.len()
+//     };
+
+//     state.program.operations.insert(insert_pos, op);
+//     // Select the newly added operation
+//     state.selected_operation = Some(insert_pos);
+//     state.needs_solve = true;
+// }
+
+// // Helper function to format stack items for display
+// fn format_stack_item(item: &pointer_mk14::gradient_solver_2::StackItem) -> String {
+//     match item {
+//         pointer_mk14::gradient_solver_2::StackItem::SolveOp(idx) => format!("SolveOp({})", idx),
+//         pointer_mk14::gradient_solver_2::StackItem::OperationChain(idx) => {
+//             format!("Chain({})", idx)
+//         }
+//         pointer_mk14::gradient_solver_2::StackItem::Node(idx) => format!("Node({})", idx),
+//     }
+// }
+
+// fn format_operation_title(op: &Operation) -> String {
+//     match op {
+//         Operation::OneDofRotOp(_, _, _, _) => "1-DOF Rotation".to_string(),
+//         Operation::TwoDofRotOp(_, _) => "2-DOF Rotation".to_string(),
+//         Operation::ThreeDofRotOp(_, _, _) => "3-DOF Rotation".to_string(),
+//         Operation::OneDofTransOp(_, _, _, _) => "1-DOF Translation".to_string(),
+//         Operation::TwoDofTransOp(_, _) => "2-DOF Translation".to_string(),
+//         Operation::ThreeDofTransOp(_, _, _) => "3-DOF Translation".to_string(),
+//         Operation::Collapse(_, _) => "Collapse".to_string(),
+//         Operation::Tie(_, _) => "Tie".to_string(),
+//         Operation::Compose(_, _) => "Compose".to_string(),
+//     }
+// }
+
+// fn transform_translation_to_vec3(transform: &RigidTransform) -> Vec3 {
+//     Vec3::new(
+//         transform.translation.x.value() as f32,
+//         transform.translation.y.value() as f32,
+//         transform.translation.z.value() as f32,
+//     )
+// }
+
+// fn viewport_segment_distance(
+//     camera: &Camera,
+//     cam_transform: &GlobalTransform,
+//     start: Vec3,
+//     end: Vec3,
+//     cursor: Vec2,
+// ) -> Option<f32> {
+//     let start_screen = camera.world_to_viewport(cam_transform, start).ok()?;
+//     let end_screen = camera.world_to_viewport(cam_transform, end).ok()?;
+//     Some(cursor_distance_to_segment(cursor, start_screen, end_screen))
+// }
+
+// fn cursor_distance_to_segment(cursor: Vec2, a: Vec2, b: Vec2) -> f32 {
+//     let ab = b - a;
+//     let ab_len_sq = ab.length_squared().max(1e-6);
+//     let t = (cursor - a).dot(ab) / ab_len_sq;
+//     let t_clamped = t.clamp(0.0, 1.0);
+//     (cursor - (a + ab * t_clamped)).length()
+// }
+
+// fn screen_distance_to_circle(
+//     cursor: Vec2,
+//     camera: &Camera,
+//     cam_transform: &GlobalTransform,
+//     center: Vec3,
+//     normal: Vec3,
+//     radius: f32,
+// ) -> Option<f32> {
+//     if !center.is_finite() || !normal.is_finite() || radius <= f32::EPSILON {
+//         return None;
+//     }
+//     let normal = normal.normalize_or_zero();
+//     if normal.length_squared() <= f32::EPSILON {
+//         return None;
+//     }
+//     let ray = camera.viewport_to_world(cam_transform, cursor).ok()?;
+//     let ray_origin = Vec3::from(ray.origin);
+//     let ray_dir = Vec3::from(ray.direction);
+//     let denom = ray_dir.dot(normal);
+//     if denom.abs() <= 1e-6 {
+//         return None;
+//     }
+//     let t = (center - ray_origin).dot(normal) / denom;
+//     if t < 0.0 {
+//         return None;
+//     }
+//     let hit = ray_origin + ray_dir * t;
+//     let offset = hit - center;
+//     if offset.length_squared() <= f32::EPSILON {
+//         return None;
+//     }
+//     let closest = center + offset.normalize_or_zero() * radius;
+//     let closest_screen = camera.world_to_viewport(cam_transform, closest).ok()?;
+//     Some(cursor.distance(closest_screen))
+// }
+
+// fn update_operation_hover_state(
+//     mut hover_state: ResMut<OperationHoverState>,
+//     windows: Query<&Window, With<PrimaryWindow>>,
+//     camera_query: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+//     display_model: Res<DisplaySolvedModel>,
+//     state: Res<SceneState>,
+//     mut contexts: EguiContexts,
+// ) {
+//     hover_state.hovered = None;
+
+//     let Ok(ctx) = contexts.ctx_mut() else {
+//         return;
+//     };
+//     if ctx.is_pointer_over_area() || ctx.wants_pointer_input() {
+//         return;
+//     }
+
+//     let Some(window) = windows.iter().next() else {
+//         return;
+//     };
+//     let Some(cursor) = window.cursor_position() else {
+//         return;
+//     };
+//     let Some((camera, cam_transform)) = camera_query.iter().next() else {
+//         return;
+//     };
+//     let Some(solved_model) = display_model.model.as_ref() else {
+//         return;
+//     };
+
+//     let mut best_translation: Option<HoveredOperation> = None;
+//     let mut best_rotation: Option<HoveredOperation> = None;
+//     for (solve_idx, solved_op) in solved_model.operations.iter().enumerate() {
+//         let program_idx = solved_op.program_index;
+
+//         match &solved_op.op {
+//             SolveOp::OneDofTransOp(_)
+//             | SolveOp::TwoDofTransOp(_)
+//             | SolveOp::ThreeDofTransOp(_) => {
+//                 let start_pos = transform_translation_to_vec3(&solved_op.start_position);
+//                 let end_pos = transform_translation_to_vec3(&solved_op.end_position);
+//                 if !start_pos.is_finite() || !end_pos.is_finite() {
+//                     continue;
+//                 }
+
+//                 if let Some(dist) =
+//                     viewport_segment_distance(camera, cam_transform, start_pos, end_pos, cursor)
+//                 {
+//                     if dist <= OPERATION_HOVER_THRESHOLD {
+//                         match best_translation {
+//                             Some(current) if current.screen_distance <= dist => {}
+//                             _ => {
+//                                 best_translation = Some(HoveredOperation {
+//                                     program_index: program_idx,
+//                                     solve_index: solve_idx,
+//                                     screen_distance: dist,
+//                                 });
+//                             }
+//                         }
+//                     }
+//                 }
+//             }
+//             SolveOp::OneDofRotOp(_)
+//             | SolveOp::TwoDofRotOp(_)
+//             | SolveOp::ThreeDofRotOp(_) => {
+//                 let center = transform_translation_to_vec3(&solved_op.start_position);
+//                 if !center.is_finite() {
+//                     continue;
+//                 }
+//                 let program_op = state.program.operations.get(program_idx);
+//                 for normal in rotation_ring_normals(solved_op, program_op) {
+//                     if let Some(dist) = screen_distance_to_circle(
+//                         cursor,
+//                         camera,
+//                         cam_transform,
+//                         center,
+//                         normal,
+//                         ROTATION_RING_WORLD_RADIUS,
+//                     ) {
+//                         if dist <= ROTATION_RING_HOVER_THRESHOLD {
+//                             match best_rotation {
+//                                 Some(current) if current.screen_distance <= dist => {}
+//                                 _ => {
+//                                     best_rotation = Some(HoveredOperation {
+//                                         program_index: program_idx,
+//                                         solve_index: solve_idx,
+//                                         screen_distance: dist,
+//                                     });
+//                                 }
+//                             }
+//                         }
+//                     }
+//                 }
+//             }
+//         }
+//     }
+
+//     hover_state.hovered = match (best_rotation, best_translation) {
+//         (Some(rot), Some(trans)) => {
+//             if rot.screen_distance <= trans.screen_distance {
+//                 Some(rot)
+//             } else {
+//                 Some(trans)
+//             }
+//         }
+//         (Some(rot), None) => Some(rot),
+//         (None, Some(trans)) => Some(trans),
+//         (None, None) => None,
+//     };
+// }
+
+// fn apply_operation_click_selection(
+//     buttons: Res<ButtonInput<MouseButton>>,
+//     hover_state: Res<OperationHoverState>,
+//     mut state: ResMut<SceneState>,
+//     mut contexts: EguiContexts,
+// ) {
+//     if !buttons.just_pressed(MouseButton::Left) {
+//         return;
+//     }
+//     let Some(hovered) = hover_state.hovered else {
+//         return;
+//     };
+
+//     let Ok(ctx) = contexts.ctx_mut() else {
+//         return;
+//     };
+//     if ctx.is_pointer_over_area() || ctx.wants_pointer_input() {
+//         return;
+//     }
+
+//     if hovered.program_index >= state.program.operations.len() {
+//         return;
+//     }
+
+//     if state.selected_operation != Some(hovered.program_index) {
+//         state.selected_operation = Some(hovered.program_index);
+//         state.needs_solve = true;
+//     }
+// }
+
+// fn draw_ui(
+//     mut contexts: EguiContexts,
+//     mut state: ResMut<SceneState>,
+//     time: Res<Time>,
+//     mut projection_state: ResMut<ProjectionState>,
+// ) {
+//     let Ok(ctx) = contexts.ctx_mut() else {
+//         return;
+//     };
+
+//     // Calculate FPS
+//     let fps = if time.delta_secs() > 0.0 {
+//         1.0 / time.delta_secs()
+//     } else {
+//         0.0
+//     };
+
+//     // Left panel: Operations list
+//     egui::SidePanel::left("operations_list")
+//         .resizable(true)
+//         .default_width(285.0)
+//         .show(ctx, |ui| {
+//             ui.heading("Operations");
+
+//             // FPS display
+//             ui.horizontal(|ui| {
+//                 ui.label("FPS:");
+//                 ui.label(format!("{:.1}", fps));
+//             });
+//             ui.separator();
+
+//             // Save/Load section
+//             ui.horizontal_wrapped(|ui| {
+//                 let filename_edit = egui::TextEdit::singleline(&mut state.save_filename)
+//                     .desired_width(140.0);
+//                 ui.add(filename_edit);
+//                 if ui.button("💾 Save").clicked() {
+//                     match state.program.save(&state.save_filename) {
+//                         Ok(_) => {
+//                             state.error_message = None;
+//                             println!("Program saved to {}", state.save_filename);
+//                         }
+//                         Err(e) => {
+//                             state.error_message = Some(format!("Save error: {}", e));
+//                         }
+//                     }
+//                 }
+//                 if ui.button("📂 Load").clicked() {
+//                     match Program::load(&state.save_filename) {
+//                         Ok(loaded_program) => {
+//                             state.program = loaded_program;
+//                             state.selected_operation = None;
+//                             state.needs_solve = true;
+//                             state.error_message = None;
+//                             println!("Program loaded from {}", state.save_filename);
+//                         }
+//                         Err(e) => {
+//                             state.error_message = Some(format!("Load error: {}", e));
+//                         }
+//                     }
+//                 }
+//             });
+
+//             ui.separator();
+
+//             // Stack preview at the top
+//             ui.collapsing("Stack Preview", |ui| {
+//                 if let Some(ref stack_items) = state.stack_items {
+//                     if stack_items.is_empty() {
+//                         ui.label("Stack is empty");
+//                     } else {
+//                         ui.label(format!("Stack ({} items):", stack_items.len()));
+//                         for (idx, item) in stack_items.iter().enumerate() {
+//                             ui.label(format!("  [{}] {}", idx, format_stack_item(item)));
+//                         }
+//                     }
+//                 } else {
+//                     ui.label("Stack not available (solve to see stack)");
+//                 }
+//             });
+//             ui.separator();
+
+//             let operations_snapshot = state.program.operations.clone();
+//             let list_width = ui.available_width();
+//             let focus_id = ui.make_persistent_id("operations_list_focus");
+//             let _list_scope = ui.scope(|ui| {
+//                 egui::ScrollArea::vertical()
+//                     .auto_shrink([false, true])
+//                     .show(ui, |ui| {
+//                     ui.set_width(list_width);
+//                     let mut selected_idx = None;
+//                     let mut delete_idx = None;
+//                     let mut drop_target = None;
+//                     let pointer_pos = ui.ctx().pointer_latest_pos();
+
+//                     for (idx, op) in operations_snapshot.iter().enumerate() {
+//                         let is_selected = state.selected_operation == Some(idx);
+//                         let label = format!("{}: {}", idx, format_operation_title(op));
+
+//                         let row_response = ui
+//                             .horizontal(|ui| {
+//                                 let drag_handle =
+//                                     ui.add(egui::Label::new("☰").sense(egui::Sense::drag()));
+//                                 if drag_handle.drag_started() {
+//                                     state.dragging_operation = Some(idx);
+//                                 }
+
+//                                 let label_response = ui.selectable_label(is_selected, label);
+//                                 if label_response.clicked() {
+//                                     selected_idx = Some(idx);
+//                                     ui.ctx()
+//                                         .memory_mut(|mem| mem.request_focus(focus_id));
+//                                 }
+
+//                                 if ui.small_button("✖").clicked() {
+//                                     delete_idx = Some(idx);
+//                                 }
+
+//                                 label_response
+//                             })
+//                             .response;
+
+//                         if let Some(dragging_idx) = state.dragging_operation {
+//                             if dragging_idx != idx {
+//                                 if let Some(pos) = pointer_pos {
+//                                     if row_response.rect.contains(pos) {
+//                                         drop_target = Some(idx);
+//                                     }
+//                                 }
+//                             }
+//                         }
+
+//                         if state.dragging_operation == Some(idx) {
+//                             ui.painter().rect_filled(
+//                                 row_response.rect.expand(2.0),
+//                                 2.0,
+//                                 egui::Color32::from_rgba_unmultiplied(255, 200, 100, 150),
+//                             );
+//                         } else if drop_target == Some(idx) {
+//                             ui.painter().rect_filled(
+//                                 row_response.rect.expand(2.0),
+//                                 2.0,
+//                                 egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
+//                             );
+//                         }
+//                     }
+
+//                     // Handle reordering on drag end
+//                     if let Some(dragging_idx) = state.dragging_operation {
+//                         if ui.ctx().input(|i| i.pointer.primary_released()) {
+//                             if let Some(target_idx) = drop_target {
+//                                 if dragging_idx != target_idx {
+//                                     let op = state.program.operations.remove(dragging_idx);
+//                                     let insert_pos = if target_idx > dragging_idx {
+//                                         target_idx.saturating_sub(1)
+//                                     } else {
+//                                         target_idx
+//                                     };
+//                                     state.program.operations.insert(insert_pos, op);
+
+//                                     // Update selection
+//                                     if state.selected_operation == Some(dragging_idx) {
+//                                         state.selected_operation = Some(insert_pos);
+//                                     } else if let Some(sel) = state.selected_operation {
+//                                         if sel > dragging_idx && sel <= target_idx {
+//                                             state.selected_operation = Some(sel - 1);
+//                                         } else if sel >= target_idx && sel < dragging_idx {
+//                                             state.selected_operation = Some(sel + 1);
+//                                         }
+//                                     }
+//                                     state.needs_solve = true;
+//                                 }
+//                             }
+//                             state.dragging_operation = None;
+//                         }
+//                     }
+
+//                     if let Some(idx) = selected_idx {
+//                         if state.selected_operation != Some(idx) {
+//                             state.selected_operation = Some(idx);
+//                             state.needs_solve = true;
+//                         }
+//                     }
+
+//                     if let Some(idx) = delete_idx {
+//                         state.program.operations.remove(idx);
+//                         if state.selected_operation == Some(idx) {
+//                             state.selected_operation = None;
+//                         } else if let Some(sel) = state.selected_operation {
+//                             if sel > idx {
+//                                 state.selected_operation = Some(sel - 1);
+//                             }
+//                         }
+//                         if state.dragging_operation == Some(idx) {
+//                             state.dragging_operation = None;
+//                         } else if let Some(drag) = state.dragging_operation {
+//                             if drag > idx {
+//                                 state.dragging_operation = Some(drag - 1);
+//                             }
+//                         }
+//                         state.needs_solve = true;
+//                     }
+//                 });
+//             });
+
+//             if ui.ctx().input(|i| i.pointer.any_click()) {
+//                 ui.ctx()
+//                     .memory_mut(|mem| mem.request_focus(focus_id));
+//             }
+
+//             if !state.program.operations.is_empty() {
+//                 let len = state.program.operations.len();
+//                 let arrow_down = ui
+//                     .ctx()
+//                     .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+//                 let arrow_up = ui
+//                     .ctx()
+//                     .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+
+//                 let mut new_selection = state.selected_operation;
+
+//                 if arrow_down {
+//                     new_selection = match new_selection {
+//                         Some(idx) if idx + 1 < len => Some(idx + 1),
+//                         None => Some(0),
+//                         other => other,
+//                     };
+//                 } else if arrow_up {
+//                     new_selection = match new_selection {
+//                         Some(idx) if idx > 0 => Some(idx - 1),
+//                         None => Some(len - 1),
+//                         other => other,
+//                     };
+//                 }
+
+//                 if new_selection != state.selected_operation {
+//                     state.selected_operation = new_selection;
+//                     state.needs_solve = true;
+//                 }
+//             }
+//         });
+
+//     // Right panel: Properties
+//     egui::SidePanel::right("properties")
+//         .resizable(true)
+//         .default_width(300.0)
+//         .show(ctx, |ui| {
+//             ui.heading("Properties");
+//             ui.separator();
+            
+//             // Display error message if any
+//             if let Some(ref error) = state.error_message {
+//                 ui.separator();
+//                 ui.label(egui::RichText::new("Error:").color(egui::Color32::RED));
+//                 ui.label(egui::RichText::new(error).color(egui::Color32::RED));
+//                 ui.separator();
+//             }
+            
+//             if let Some(selected_idx) = state.selected_operation {
+//                 if selected_idx < state.program.operations.len() {
+//                     // Get available IDs by loading the model
+//                     let program_status = match state.program.load_program_into_model(None) {
+//                         Ok(result) => result,
+//                         Err(_) => {
+//                             // If loading fails, skip property editing
+//                             return;
+//                         }
+//                     };
+//                     let available_ops = program_status.model.get_operation_ids();
+//                     let available_nodes = program_status.model.get_node_ids();
+                    
+//                     let op = &mut state.program.operations[selected_idx];
+//                     let mut changed = false;
+                    
+//                     match op {
+//                         Operation::OneDofRotOp(x, y, z, value) => {
+//                             ui.label("1-DOF Rotation");
+//                             changed |= ui.add(egui::Slider::new(x, 0.0..=1.0).text("X")).changed();
+//                             changed |= ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y")).changed();
+//                             changed |= ui.add(egui::Slider::new(z, 0.0..=1.0).text("Z")).changed();
+                            
+//                             let is_fixed = value.0.is_some();
+//                             let mut new_is_fixed = is_fixed;
+//                             if ui.checkbox(&mut new_is_fixed, "Fixed Value").changed() {
+//                                 if new_is_fixed {
+//                                     *value = (Some(value.0.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                 } else {
+//                                     *value = (None, RuntimeStatus::Set);
+//                                 }
+//                                 changed = true;
+//                             }
+                            
+//                             if let Some(v) = value.0 {
+//                                 let mut v_mut = v;
+//                                 if ui.add(egui::Slider::new(&mut v_mut, -3.14..=3.14).text("Value")).changed() {
+//                                     *value = (Some(v_mut), value.1.clone());
+//                                     changed = true;
+//                                 }
+//                             } else {
+//                                 ui.label("Value: Variable (Free)");
+//                             }
+                            
+//                             ui.separator();
+//                             ui.label("Runtime Status:");
+                            
+//                             // Runtime status toggle
+//                             let mut is_runtime = matches!(value.1, RuntimeStatus::Free(_));
+//                             if ui.checkbox(&mut is_runtime, "Runtime Free").changed() {
+//                                 *value = (value.0.clone(), if is_runtime {
+//                                     RuntimeStatus::Free(None)
+//                                 } else {
+//                                     RuntimeStatus::Set
+//                                 });
+//                                 changed = true;
+//                             }
+                            
+//                             // Tag text field (enabled only when runtime is true)
+//                             let tag_opt = if let RuntimeStatus::Free(tag) = &value.1 {
+//                                 tag.clone()
+//                             } else {
+//                                 None
+//                             };
+//                             if tag_opt.is_some() || is_runtime {
+//                                 ui.horizontal(|ui| {
+//                                     ui.label("Tag:");
+//                                     let mut tag_text = tag_opt.as_ref().map(|s| s.clone()).unwrap_or_default();
+//                                     let response = ui.add_enabled(is_runtime, egui::TextEdit::singleline(&mut tag_text));
+//                                     if is_runtime && response.changed() {
+//                                         *value = (value.0.clone(), RuntimeStatus::Free(if tag_text.is_empty() { None } else { Some(tag_text) }));
+//                                         changed = true;
+//                                     }
+//                                 });
+//                             }
+//                         }
+//                         Operation::TwoDofRotOp(v1, v2) => {
+//                             ui.label("2-DOF Rotation");
+                            
+//                             let (v1_opt, _) = v1;
+//                             let (v2_opt, _) = v2;
+//                             let is_fixed = v1_opt.is_some() && v2_opt.is_some();
+//                             let mut new_is_fixed = is_fixed;
+//                             if ui.checkbox(&mut new_is_fixed, "Fixed Values").changed() {
+//                                 if new_is_fixed {
+//                                     *v1 = (Some(v1_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                     *v2 = (Some(v2_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                 } else {
+//                                     *v1 = (None, RuntimeStatus::Set);
+//                                     *v2 = (None, RuntimeStatus::Set);
+//                                 }
+//                                 changed = true;
+//                             }
+                            
+//                             if let (Some(v1_val), _) = v1 {
+//                                 if let (Some(v2_val), _) = v2 {
+//                                     let mut v1_mut = *v1_val;
+//                                     let mut v2_mut = *v2_val;
+//                                     changed |= ui.add(egui::Slider::new(&mut v1_mut, -3.14..=3.14).text("Value 1")).changed();
+//                                     changed |= ui.add(egui::Slider::new(&mut v2_mut, -3.14..=3.14).text("Value 2")).changed();
+//                                     if changed {
+//                                         *v1 = (Some(v1_mut), RuntimeStatus::Set);
+//                                         *v2 = (Some(v2_mut), RuntimeStatus::Set);
+//                                     }
+//                                 }
+//                             } else {
+//                                 ui.label("Values: Variable (Free)");
+//                             }
+                            
+//                             ui.separator();
+//                             ui.label("Runtime Status:");
+                            
+//                             // Runtime status toggle for all values
+//                             let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_));
+//                             let mut new_is_runtime = is_runtime;
+//                             if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+//                                 *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 changed = true;
+//                             }
+//                         }
+//                         Operation::ThreeDofRotOp(v1, v2, v3) => {
+//                             ui.label("3-DOF Rotation");
+                            
+//                             let (v1_opt, _) = v1;
+//                             let (v2_opt, _) = v2;
+//                             let (v3_opt, _) = v3;
+//                             let is_fixed = v1_opt.is_some() && v2_opt.is_some() && v3_opt.is_some();
+//                             let mut new_is_fixed = is_fixed;
+//                             if ui.checkbox(&mut new_is_fixed, "Fixed Values").changed() {
+//                                 if new_is_fixed {
+//                                     *v1 = (Some(v1_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                     *v2 = (Some(v2_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                     *v3 = (Some(v3_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                 } else {
+//                                     *v1 = (None, RuntimeStatus::Set);
+//                                     *v2 = (None, RuntimeStatus::Set);
+//                                     *v3 = (None, RuntimeStatus::Set);
+//                                 }
+//                                 changed = true;
+//                             }
+                            
+//                             if let (Some(v1_val), _) = v1 {
+//                                 if let (Some(v2_val), _) = v2 {
+//                                     if let (Some(v3_val), _) = v3 {
+//                                         let mut v1_mut = *v1_val;
+//                                         let mut v2_mut = *v2_val;
+//                                         let mut v3_mut = *v3_val;
+//                                         changed |= ui.add(egui::Slider::new(&mut v1_mut, -3.14..=3.14).text("Value 1")).changed();
+//                                         changed |= ui.add(egui::Slider::new(&mut v2_mut, -3.14..=3.14).text("Value 2")).changed();
+//                                         changed |= ui.add(egui::Slider::new(&mut v3_mut, -3.14..=3.14).text("Value 3")).changed();
+//                                         if changed {
+//                                             *v1 = (Some(v1_mut), RuntimeStatus::Set);
+//                                             *v2 = (Some(v2_mut), RuntimeStatus::Set);
+//                                             *v3 = (Some(v3_mut), RuntimeStatus::Set);
+//                                         }
+//                                     }
+//                                 }
+//                             } else {
+//                                 ui.label("Values: Variable (Free)");
+//                             }
+                            
+//                             ui.separator();
+//                             ui.label("Runtime Status:");
+                            
+//                             // Runtime status toggle for all values
+//                             let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_)) || matches!(v3.1, RuntimeStatus::Free(_));
+//                             let mut new_is_runtime = is_runtime;
+//                             if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+//                                 *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 *v3 = (v3.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 changed = true;
+//                             }
+//                         }
+//                         Operation::OneDofTransOp(x, y, z, value) => {
+//                             ui.label("1-DOF Translation");
+//                             changed |= ui.add(egui::Slider::new(x, 0.0..=1.0).text("X")).changed();
+//                             changed |= ui.add(egui::Slider::new(y, 0.0..=1.0).text("Y")).changed();
+//                             changed |= ui.add(egui::Slider::new(z, 0.0..=1.0).text("Z")).changed();
+                            
+//                             let is_fixed = value.0.is_some();
+//                             let mut new_is_fixed = is_fixed;
+//                             if ui.checkbox(&mut new_is_fixed, "Fixed Value").changed() {
+//                                 if new_is_fixed {
+//                                     *value = (Some(value.0.unwrap_or(0.0)), value.1.clone());
+//                                 } else {
+//                                     *value = (None, value.1.clone());
+//                                 }
+//                                 changed = true;
+//                             }
+                            
+//                             if let Some(v) = value.0 {
+//                                 let mut v_mut = v;
+//                                 if ui.add(egui::Slider::new(&mut v_mut, -10.0..=10.0).text("Value")).changed() {
+//                                     *value = (Some(v_mut), value.1.clone());
+//                                     changed = true;
+//                                 }
+//                             } else {
+//                                 ui.label("Value: Variable (Free)");
+//                             }
+                            
+//                             ui.separator();
+//                             ui.label("Runtime Status:");
+                            
+//                             // Runtime status toggle
+//                             let mut is_runtime = matches!(value.1, RuntimeStatus::Free(_));
+//                             if ui.checkbox(&mut is_runtime, "Runtime Free").changed() {
+//                                 *value = (value.0.clone(), if is_runtime {
+//                                     RuntimeStatus::Free(None)
+//                                 } else {
+//                                     RuntimeStatus::Set
+//                                 });
+//                                 changed = true;
+//                             }
+                            
+//                             // Tag text field (enabled only when runtime is true)
+//                             let tag_opt = if let RuntimeStatus::Free(tag) = &value.1 {
+//                                 tag.clone()
+//                             } else {
+//                                 None
+//                             };
+//                             if tag_opt.is_some() || is_runtime {
+//                                 ui.horizontal(|ui| {
+//                                     ui.label("Tag:");
+//                                     let mut tag_text = tag_opt.as_ref().map(|s| s.clone()).unwrap_or_default();
+//                                     let response = ui.add_enabled(is_runtime, egui::TextEdit::singleline(&mut tag_text));
+//                                     if is_runtime && response.changed() {
+//                                         *value = (value.0.clone(), RuntimeStatus::Free(if tag_text.is_empty() { None } else { Some(tag_text) }));
+//                                         changed = true;
+//                                     }
+//                                 });
+//                             }
+//                         }
+//                         Operation::TwoDofTransOp(v1, v2) => {
+//                             ui.label("2-DOF Translation");
+                            
+//                             let (v1_opt, _) = v1;
+//                             let (v2_opt, _) = v2;
+//                             let is_fixed = v1_opt.is_some() && v2_opt.is_some();
+//                             let mut new_is_fixed = is_fixed;
+//                             if ui.checkbox(&mut new_is_fixed, "Fixed Values").changed() {
+//                                 if new_is_fixed {
+//                                     *v1 = (Some(v1_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                     *v2 = (Some(v2_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                 } else {
+//                                     *v1 = (None, RuntimeStatus::Set);
+//                                     *v2 = (None, RuntimeStatus::Set);
+//                                 }
+//                                 changed = true;
+//                             }
+                            
+//                             if let (Some(v1_val), _) = v1 {
+//                                 if let (Some(v2_val), _) = v2 {
+//                                     let mut v1_mut = *v1_val;
+//                                     let mut v2_mut = *v2_val;
+//                                     changed |= ui.add(egui::Slider::new(&mut v1_mut, -10.0..=10.0).text("Value 1")).changed();
+//                                     changed |= ui.add(egui::Slider::new(&mut v2_mut, -10.0..=10.0).text("Value 2")).changed();
+//                                     if changed {
+//                                         *v1 = (Some(v1_mut), RuntimeStatus::Set);
+//                                         *v2 = (Some(v2_mut), RuntimeStatus::Set);
+//                                     }
+//                                 }
+//                             } else {
+//                                 ui.label("Values: Variable (Free)");
+//                             }
+                            
+//                             ui.separator();
+//                             ui.label("Runtime Status:");
+                            
+//                             // Runtime status toggle for all values
+//                             let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_));
+//                             let mut new_is_runtime = is_runtime;
+//                             if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+//                                 *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 changed = true;
+//                             }
+//                         }
+//                         Operation::ThreeDofTransOp(v1, v2, v3) => {
+//                             ui.label("3-DOF Translation");
+                            
+//                             let (v1_opt, _) = v1;
+//                             let (v2_opt, _) = v2;
+//                             let (v3_opt, _) = v3;
+//                             let is_fixed = v1_opt.is_some() && v2_opt.is_some() && v3_opt.is_some();
+//                             let mut new_is_fixed = is_fixed;
+//                             if ui.checkbox(&mut new_is_fixed, "Fixed Values").changed() {
+//                                 if new_is_fixed {
+//                                     *v1 = (Some(v1_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                     *v2 = (Some(v2_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                     *v3 = (Some(v3_opt.unwrap_or(0.0)), RuntimeStatus::Set);
+//                                 } else {
+//                                     *v1 = (None, RuntimeStatus::Set);
+//                                     *v2 = (None, RuntimeStatus::Set);
+//                                     *v3 = (None, RuntimeStatus::Set);
+//                                 }
+//                                 changed = true;
+//                             }
+                            
+//                             if let (Some(v1_val), _) = v1 {
+//                                 if let (Some(v2_val), _) = v2 {
+//                                     if let (Some(v3_val), _) = v3 {
+//                                         let mut v1_mut = *v1_val;
+//                                         let mut v2_mut = *v2_val;
+//                                         let mut v3_mut = *v3_val;
+//                                         changed |= ui.add(egui::Slider::new(&mut v1_mut, -10.0..=10.0).text("Value 1")).changed();
+//                                         changed |= ui.add(egui::Slider::new(&mut v2_mut, -10.0..=10.0).text("Value 2")).changed();
+//                                         changed |= ui.add(egui::Slider::new(&mut v3_mut, -10.0..=10.0).text("Value 3")).changed();
+//                                         if changed {
+//                                             *v1 = (Some(v1_mut), RuntimeStatus::Set);
+//                                             *v2 = (Some(v2_mut), RuntimeStatus::Set);
+//                                             *v3 = (Some(v3_mut), RuntimeStatus::Set);
+//                                         }
+//                                     }
+//                                 }
+//                             } else {
+//                                 ui.label("Values: Variable (Free)");
+//                             }
+                            
+//                             ui.separator();
+//                             ui.label("Runtime Status:");
+                            
+//                             // Runtime status toggle for all values
+//                             let is_runtime = matches!(v1.1, RuntimeStatus::Free(_)) || matches!(v2.1, RuntimeStatus::Free(_)) || matches!(v3.1, RuntimeStatus::Free(_));
+//                             let mut new_is_runtime = is_runtime;
+//                             if ui.checkbox(&mut new_is_runtime, "Runtime Free (All Values)").changed() {
+//                                 *v1 = (v1.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 *v2 = (v2.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 *v3 = (v3.0.clone(), if new_is_runtime { RuntimeStatus::Free(None) } else { RuntimeStatus::Set });
+//                                 changed = true;
+//                             }
+//                         }
+//                         Operation::Collapse(op1_opt, target_opt) => {
+//                             ui.label("Collapse");
+//                             ui.label("Combines two operations into a node, or adds an operation to an existing node");
+                            
+//                             // Operation 1 dropdown
+//                             ui.horizontal(|ui| {
+//                                 ui.label("Operation 1:");
+//                                 let mut selected_idx = op1_opt.map(|o| o.index());
+                                
+//                                 egui::ComboBox::from_id_source("collapse_op1")
+//                                     .selected_text(if let Some(idx) = selected_idx {
+//                                         format!("Op {}", idx)
+//                                     } else {
+//                                         "None".to_string()
+//                                     })
+//                                     .show_ui(ui, |ui| {
+//                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+//                                             selected_idx = None;
+//                                         }
+//                                         for &op_id in &available_ops {
+//                                             let op_idx = op_id.index();
+//                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+//                                                 selected_idx = Some(op_idx);
+//                                             }
+//                                         }
+//                                     });
+                                
+//                                 let new_val = selected_idx.map(|idx| OperationId::from(idx));
+//                                 if new_val.map(|o| o.index()) != op1_opt.map(|o| o.index()) {
+//                                     *op1_opt = new_val;
+//                                     changed = true;
+//                                 }
+//                             });
+                            
+//                             // Target dropdown (can be operation or node)
+//                             ui.horizontal(|ui| {
+//                                 ui.label("Target (Operation or Node):");
+                                
+//                                 // Determine current selection state
+//                                 let current_text = match target_opt {
+//                                     Some(CollapseTarget::Operation(op_id)) => format!("Op {}", op_id.index()),
+//                                     Some(CollapseTarget::Node(node_id)) => format!("Node {}", node_id.index()),
+//                                     None => "None (use stack)".to_string(),
+//                                 };
+                                
+//                                 let mut is_op_selected = false;
+//                                 let mut selected_op_idx = None;
+//                                 let mut is_node_selected = false;
+//                                 let mut selected_node_idx = None;
+                                
+//                                 if let Some(CollapseTarget::Operation(op_id)) = target_opt {
+//                                     is_op_selected = true;
+//                                     selected_op_idx = Some(op_id.index());
+//                                 } else if let Some(CollapseTarget::Node(node_id)) = target_opt {
+//                                     is_node_selected = true;
+//                                     selected_node_idx = Some(node_id.index());
+//                                 }
+                                
+//                                 egui::ComboBox::from_id_source("collapse_target")
+//                                     .selected_text(current_text)
+//                                     .show_ui(ui, |ui| {
+//                                         if ui.selectable_label(target_opt.is_none(), "None (use stack)").clicked() {
+//                                             *target_opt = None;
+//                                             changed = true;
+//                                         }
+                                        
+//                                         ui.separator();
+//                                         ui.label("Operations:");
+//                                         for &op_id in &available_ops {
+//                                             let op_idx = op_id.index();
+//                                             let is_selected = is_op_selected && selected_op_idx == Some(op_idx);
+//                                             if ui.selectable_label(is_selected, format!("Op {}", op_idx)).clicked() {
+//                                                 *target_opt = Some(CollapseTarget::Operation(op_id));
+//                                                 changed = true;
+//                                             }
+//                                         }
+                                        
+//                                         ui.separator();
+//                                         ui.label("Nodes:");
+//                                         for &node_id in &available_nodes {
+//                                             let node_idx = node_id.index();
+//                                             let is_selected = is_node_selected && selected_node_idx == Some(node_idx);
+//                                             if ui.selectable_label(is_selected, format!("Node {}", node_idx)).clicked() {
+//                                                 *target_opt = Some(CollapseTarget::Node(node_id));
+//                                                 changed = true;
+//                                             }
+//                                         }
+//                                     });
+//                             });
+//                         }
+//                         Operation::Tie(op_id_opt, node_id_opt) => {
+//                             ui.label("Tie");
+//                             ui.label("Ties an operation to a node");
+                            
+//                             // Operation ID dropdown
+//                             ui.horizontal(|ui| {
+//                                 ui.label("Operation:");
+//                                 let mut selected_idx = op_id_opt.map(|o| o.index());
+                                
+//                                 egui::ComboBox::from_id_source("tie_operation")
+//                                     .selected_text(if let Some(idx) = selected_idx {
+//                                         format!("Op {}", idx)
+//                                     } else {
+//                                         "None".to_string()
+//                                     })
+//                                     .show_ui(ui, |ui| {
+//                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+//                                             selected_idx = None;
+//                                         }
+//                                         for &op_id in &available_ops {
+//                                             let op_idx = op_id.index();
+//                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+//                                                 selected_idx = Some(op_idx);
+//                                             }
+//                                         }
+//                                     });
+                                
+//                                 let new_val = selected_idx.map(|idx| OperationId::from(idx));
+//                                 if new_val.map(|o| o.index()) != op_id_opt.map(|o| o.index()) {
+//                                     *op_id_opt = new_val;
+//                                     changed = true;
+//                                 }
+//                             });
+                            
+//                             // Node ID dropdown
+//                             ui.horizontal(|ui| {
+//                                 ui.label("Node:");
+//                                 let mut selected_idx = node_id_opt.map(|n| n.index());
+                                
+//                                 egui::ComboBox::from_id_source("tie_node")
+//                                     .selected_text(if let Some(idx) = selected_idx {
+//                                         format!("Node {}", idx)
+//                                     } else {
+//                                         "None".to_string()
+//                                     })
+//                                     .show_ui(ui, |ui| {
+//                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+//                                             selected_idx = None;
+//                                         }
+//                                         for &node_id in &available_nodes {
+//                                             let node_idx = node_id.index();
+//                                             if ui.selectable_label(selected_idx == Some(node_idx), format!("Node {}", node_idx)).clicked() {
+//                                                 selected_idx = Some(node_idx);
+//                                             }
+//                                         }
+//                                     });
+                                
+//                                 let new_val = selected_idx.map(|idx| NodeId::from(idx));
+//                                 if new_val.map(|n| n.index()) != node_id_opt.map(|n| n.index()) {
+//                                     *node_id_opt = new_val;
+//                                     changed = true;
+//                                 }
+//                             });
+//                         }
+//                         Operation::Compose(op1_id_opt, op2_id_opt) => {
+//                             ui.label("Compose");
+//                             ui.label("Composes two operations together");
+                            
+//                             // Operation 1 dropdown
+//                             ui.horizontal(|ui| {
+//                                 ui.label("Operation 1:");
+//                                 let mut selected_idx = op1_id_opt.map(|o| o.index());
+                                
+//                                 egui::ComboBox::from_id_source("compose_op1")
+//                                     .selected_text(if let Some(idx) = selected_idx {
+//                                         format!("Op {}", idx)
+//                                     } else {
+//                                         "None".to_string()
+//                                     })
+//                                     .show_ui(ui, |ui| {
+//                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+//                                             selected_idx = None;
+//                                         }
+//                                         for &op_id in &available_ops {
+//                                             let op_idx = op_id.index();
+//                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+//                                                 selected_idx = Some(op_idx);
+//                                             }
+//                                         }
+//                                     });
+                                
+//                                 let new_val = selected_idx.map(|idx| OperationId::from(idx));
+//                                 if new_val.map(|o| o.index()) != op1_id_opt.map(|o| o.index()) {
+//                                     *op1_id_opt = new_val;
+//                                     changed = true;
+//                                 }
+//                             });
+                            
+//                             // Operation 2 dropdown
+//                             ui.horizontal(|ui| {
+//                                 ui.label("Operation 2:");
+//                                 let mut selected_idx = op2_id_opt.map(|o| o.index());
+                                
+//                                 egui::ComboBox::from_id_source("compose_op2")
+//                                     .selected_text(if let Some(idx) = selected_idx {
+//                                         format!("Op {}", idx)
+//                                     } else {
+//                                         "None".to_string()
+//                                     })
+//                                     .show_ui(ui, |ui| {
+//                                         if ui.selectable_label(selected_idx.is_none(), "None").clicked() {
+//                                             selected_idx = None;
+//                                         }
+//                                         for &op_id in &available_ops {
+//                                             let op_idx = op_id.index();
+//                                             if ui.selectable_label(selected_idx == Some(op_idx), format!("Op {}", op_idx)).clicked() {
+//                                                 selected_idx = Some(op_idx);
+//                                             }
+//                                         }
+//                                     });
+                                
+//                                 let new_val = selected_idx.map(|idx| OperationId::from(idx));
+//                                 if new_val.map(|o| o.index()) != op2_id_opt.map(|o| o.index()) {
+//                                     *op2_id_opt = new_val;
+//                                     changed = true;
+//                                 }
+//                             });
+//                         }
+//                     }
+                    
+//                     if changed {
+//                         state.needs_solve = true;
+//                     }
+                    
+//                     ui.separator();
+//                     if ui.button("Delete").clicked() {
+//                         state.program.operations.remove(selected_idx);
+//                         state.selected_operation = None;
+//                         state.needs_solve = true;
+//                     }
+//                 }
+//             } else {
+//                 ui.label("No operation selected");
+//             }
+            
+//             // Runtime Variables Section
+//             ui.separator();
+//             ui.heading("3D View Mode");
+
+//             let mut projection_mode = projection_state.mode;
+//             ui.horizontal(|ui| {
+//                 ui.label("Projection:");
+//                 ui.selectable_value(
+//                     &mut projection_mode,
+//                     ProjectionMode::Perspective,
+//                     "Perspective",
+//                 );
+//                 ui.selectable_value(
+//                     &mut projection_mode,
+//                     ProjectionMode::Orthographic,
+//                     "Orthographic",
+//                 );
+//             });
+//             if projection_mode != projection_state.mode {
+//                 projection_state.mode = projection_mode;
+//             }
+            
+//             // Toggle between compile-time and runtime mode
+//             let mut use_runtime_mode = state.use_runtime_mode;
+//             if ui.checkbox(&mut use_runtime_mode, "Runtime Mode (use runtime solver)").changed() {
+//                 state.use_runtime_mode = use_runtime_mode;
+//                 state.needs_solve = true;
+//             }
+            
+//             ui.separator();
+//             ui.heading("Runtime Variables");
+            
+//             // Collect all runtime variables with tags from the program
+//             let runtime_vars = {
+//                 let program_status = match state.program.load_program_into_model(None) {
+//                     Ok(result) => result,
+//                     Err(_) => {
+//                         ui.label("Failed to load model");
+//                         return;
+//                     }
+//                 };
+                
+//                 // Extract tags from runtime_val_index_map
+//                 program_status.runtime_val_index_map
+//                     .iter()
+//                     .filter_map(|(_, tag_opt, _)| {
+//                         tag_opt.as_ref().map(|tag| tag.clone())
+//                     })
+//                     .collect::<Vec<String>>()
+//             };
+            
+//             if runtime_vars.is_empty() {
+//                 ui.label("No runtime variables with tags");
+//             } else {
+//                 for tag in runtime_vars {
+//                     let value = state.runtime_values.get(&tag).copied().unwrap_or(0.0);
+//                     let mut value_mut = value;
+//                     ui.horizontal(|ui| {
+//                         ui.label(format!("{}:", tag));
+//                         if ui.add(egui::Slider::new(&mut value_mut, -3.0..=3.0).text("")).changed() {
+//                             state.runtime_values.insert(tag.clone(), value_mut);
+//                             // Only trigger solve if in runtime mode
+//                             if state.use_runtime_mode {
+//                                 state.needs_solve = true;
+//                             }
+//                         }
+//                         ui.label(format!("{:.3}", value_mut));
+//                     });
+//                 }
+//             }
+//         });
+
+//     // Bottom panel: Operation buttons
+//     egui::TopBottomPanel::bottom("operation_buttons")
+//         .resizable(true)
+//         .default_height(100.0)
+//         .show(ctx, |ui| {
+//             ui.heading("Add Operations");
+//             ui.horizontal(|ui| {
+//                 ui.group(|ui| {
+//                     ui.label("Rotations:");
+//                     if ui.button("1-DOF Rot").clicked() {
+//                         add_operation(
+//                             &mut state,
+//                             Operation::OneDofRotOp(1.0, 0.0, 0.0, (Some(0.0), RuntimeStatus::Set)),
+//                         );
+//                     }
+//                     if ui.button("2-DOF Rot").clicked() {
+//                         add_operation(
+//                             &mut state,
+//                             Operation::TwoDofRotOp(
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                             ),
+//                         );
+//                     }
+//                     if ui.button("3-DOF Rot").clicked() {
+//                         add_operation(
+//                             &mut state,
+//                             Operation::ThreeDofRotOp(
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                             ),
+//                         );
+//                     }
+//                 });
+
+//                 ui.group(|ui| {
+//                     ui.label("Translations:");
+//                     if ui.button("1-DOF Trans").clicked() {
+//                         add_operation(
+//                             &mut state,
+//                             Operation::OneDofTransOp(
+//                                 1.0,
+//                                 0.0,
+//                                 0.0,
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                             ),
+//                         );
+//                     }
+//                     if ui.button("2-DOF Trans").clicked() {
+//                         add_operation(
+//                             &mut state,
+//                             Operation::TwoDofTransOp(
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                             ),
+//                         );
+//                     }
+//                     if ui.button("3-DOF Trans").clicked() {
+//                         add_operation(
+//                             &mut state,
+//                             Operation::ThreeDofTransOp(
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                                 (Some(0.0), RuntimeStatus::Set),
+//                             ),
+//                         );
+//                     }
+//                 });
+
+//                 ui.group(|ui| {
+//                     ui.label("Control:");
+//                     if ui.button("Tie").clicked() {
+//                         add_operation(&mut state, Operation::Tie(None, None));
+//                     }
+//                     if ui.button("Compose").clicked() {
+//                         add_operation(&mut state, Operation::Compose(None, None));
+//                     }
+//                     if ui.button("Collapse").clicked() {
+//                         add_operation(&mut state, Operation::Collapse(None, None));
+//                     }
+//                 });
+//             });
+//         });
+// }
+

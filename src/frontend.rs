@@ -1,15 +1,11 @@
-// use bevy::input::mouse::{MouseMotion, MouseWheel};
-// use bevy::prelude::MessageReader;
-// use bevy::prelude::*;
-// use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
-// use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
-// use pointer_mk14::evaluator::{Program, Operation, CollapseTarget, RuntimeStatus};
-// use pointer_mk14::gradient_solver_2::{OperationId, NodeId, SolvedModel, SolveOp};
-// use pointer_mk14::rigid_transform::RigidTransform;
-// use std::collections::HashMap;
-
-// mod arcball;
-// pub mod gizmo;
+use bevy::prelude::*;
+use bevy::input::mouse::{MouseMotion, MouseWheel};
+use bevy::prelude::MessageReader;
+use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
+use crate::model::{System, Solved, Node, OperationType};
+use crate::rigid_transform::RigidTransform;
+use crate::quaternion::Quaternion;
+use crate::translation::Translation;
 
 // use arcball::{
 //     arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
@@ -53,19 +49,10 @@
 //     }
 // }
 
-// #[derive(Resource)]
-// pub(crate) struct SceneState {
-//     program: Program,
-//     solved_model: Option<SolvedModel>,
-//     selected_operation: Option<usize>,
-//     needs_solve: bool,
-//     error_message: Option<String>,
-//     dragging_operation: Option<usize>, // Track which operation is being dragged
-//     save_filename: String, // Filename for save/load
-//     runtime_values: HashMap<String, f64>, // Runtime variable values by tag
-//     use_runtime_mode: bool, // Toggle between compile-time and runtime 3D view
-//     stack_items: Option<Vec<pointer_mk14::gradient_solver_2::StackItem>>,
-// }
+#[derive(Resource)]
+pub(crate) struct SceneState {
+    solved_system: Option<System<Solved>>,
+}
 
 // #[derive(Clone, Copy)]
 // pub(crate) struct HoveredOperation {
@@ -79,127 +66,304 @@
 //     hovered: Option<HoveredOperation>,
 // }
 
-// fn main() {
-//     println!("Building program using operations:");
+pub fn run_frontend(solved_system: System<Solved>) {
+    App::new()
+        .insert_resource(SceneState {
+            solved_system: Some(solved_system),
+        })
+        .insert_resource(DisplaySolvedSystem::default())
+        .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Gradient Viewer".to_string(),
+                resolution: WindowResolution::new(1280, 720),
+                resizable: true,
+                ..default()
+            }),
+            ..default()
+        }))
+        .add_systems(Startup, setup_scene)
+        .add_systems(
+            Update,
+            (
+                refresh_display_system,
+                render_solved_system,
+                orbit_camera_controls,
+            ),
+        )
+        .run();
+}
 
-//     // Get the origin node ID for explicit references
-//     let origin_node_id = NodeId::from(0);
+#[derive(Resource, Default)]
+pub struct DisplaySolvedSystem {
+    pub system: Option<System<Solved>>,
+}
 
-//     // Build the program using operations
-//     let program = Program {
-//         operations: vec![
-//             Operation::OneDofTransOp(1.0, 0.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
-//             Operation::Tie(None, Some(origin_node_id)),
-//             Operation::OneDofTransOp(1.0, 0.0, 0.0, (None, RuntimeStatus::Set)),
-//             Operation::Tie(None, Some(origin_node_id)),
-//             Operation::Collapse(None, None),
-//             Operation::OneDofTransOp(0.0, 1.0, 0.0, (Some(1.0), RuntimeStatus::Set)),
-//             Operation::Tie(None, None),
-//             Operation::TwoDofTransOp((None, RuntimeStatus::Set), (None, RuntimeStatus::Set)),
-//             Operation::Tie(None, Some(NodeId::from(1))),
-//             Operation::Collapse(None, None),
-//         ],
-//     };
+const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
+const ROTATION_SPEED: f32 = 0.01;
+const PAN_SENSITIVITY: f32 = 0.0025;
+const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.01;
 
-//     // Start Bevy app
-//     App::new()
-//         .insert_resource(SceneState {
-//             program,
-//             solved_model: None,
-//             selected_operation: None,
-//             needs_solve: true,
-//             error_message: None,
-//             dragging_operation: None,
-//             save_filename: "program.json".to_string(),
-//             runtime_values: HashMap::new(),
-//             use_runtime_mode: false,
-//             stack_items: None,
-//         })
-//         .insert_resource(ProjectionState::default())
-//         .insert_resource(NodeOverrides::default())
-//         .insert_resource(AxisGizmoCache::default())
-//         .insert_resource(AxisMaterialCache::default())
-//         .insert_resource(AxisGizmoHoverState::default())
-//         .insert_resource(AxisGizmoDragState::default())
-//         .insert_resource(DisplaySolvedModel::default())
-//         .insert_resource(OperationHoverState::default())
-//         .insert_resource(ArcballMeshCache::default())
-//         .insert_resource(ArcballMaterialCache::default())
-//         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
-//         .add_plugins((
-//             DefaultPlugins.set(WindowPlugin {
-//                 primary_window: Some(Window {
-//                     title: "Gradient Viewer 2".to_string(),
-//                     resolution: WindowResolution::new(1280, 720),
-//                     resizable: true,
-//                     ..default()
-//                 }),
-//                 ..default()
-//             }),
-//             EguiPlugin::default(),
-//         ))
-//         .add_systems(Startup, setup_scene)
-//         .add_systems(
-//             Update,
-//             (
-//             solve_if_needed,
-//                 refresh_display_model,
-//                 update_axis_gizmos,
-//                 update_operation_hover_state,
-//                 apply_operation_click_selection,
-//                 axis_gizmo_input,
-//                 axis_highlight_system,
-//                 arcball_highlight_system,
-//                 render_solved_model,
-//                 orbit_camera_controls,
-//                 update_arcball_segments,
-//                 sync_projection_state,
-//             ),
-//         )
-//         .add_systems(EguiPrimaryContextPass, draw_ui)
-//         .run();
-// }
+#[derive(Component)]
+struct OrbitCamera {
+    focus: Vec3,
+    radius: f32,
+    yaw: f32,
+    pitch: f32,
+}
 
-// #[derive(Component)]
-// struct OrbitCamera {
-//     focus: Vec3,
-//     radius: f32,
-//     yaw: f32,
-//     pitch: f32,
-// }
+fn setup_scene(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            near: 0.01,
+            fov: CAMERA_FOV,
+            ..default()
+        }),
+        Transform::from_translation(Vec3::new(0.0, 0.0, 5.0)).looking_at(Vec3::ZERO, Vec3::Y),
+        OrbitCamera {
+            focus: Vec3::ZERO,
+            radius: 5.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    ));
 
-// fn setup_scene(mut commands: Commands) {
-//     commands.spawn((
-//         Camera3d::default(),
-//         Projection::Perspective(PerspectiveProjection {
-//             near: 0.01,
-//             fov: CAMERA_FOV,
-//             ..default()
-//         }),
-//         Transform::from_translation(Vec3::new(0.0, 0.0, 5.0)).looking_at(Vec3::ZERO, Vec3::Y),
-//         OrbitCamera {
-//             focus: Vec3::ZERO,
-//             radius: 5.0,
-//             yaw: 0.0,
-//             pitch: 0.0,
-//         },
-//     ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 15_000.0,
+            shadows_enabled: true,
+            ..default()
+        },
+        Transform::from_translation(Vec3::new(2.0, 4.0, 2.0)).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
 
-//     commands.spawn((
-//         DirectionalLight {
-//             illuminance: 15_000.0,
-//             shadows_enabled: true,
-//             ..default()
-//         },
-//         Transform::from_translation(Vec3::new(2.0, 4.0, 2.0)).looking_at(Vec3::ZERO, Vec3::Y),
-//     ));
+    commands.insert_resource(AmbientLight {
+        color: Color::srgb(1.0, 1.0, 1.0),
+        brightness: 1200.0,
+        affects_lightmapped_meshes: true,
+    });
+}
 
-//     commands.insert_resource(AmbientLight {
-//         color: Color::srgb(1.0, 1.0, 1.0),
-//         brightness: 1200.0,
-//         affects_lightmapped_meshes: true,
-//     });
-// }
+fn refresh_display_system(
+    state: Res<SceneState>,
+    mut display: ResMut<DisplaySolvedSystem>,
+) {
+    display.system = state.solved_system.clone();
+}
+
+// Helper to evaluate an operation and get the resulting transform
+fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (Vec3, Quat) {
+    use crate::model::SolvedValue;
+    
+    match op {
+        OperationType::OneDofTrans { axis, dist } => {
+            let dist_val = match dist {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let (nx, ny, nz) = {
+                let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+                if n < 1e-10 {
+                    (1.0, 0.0, 0.0)
+                } else {
+                    (axis[0] / n, axis[1] / n, axis[2] / n)
+                }
+            };
+            let translation = Vec3::new((nx * dist_val) as f32, (ny * dist_val) as f32, (nz * dist_val) as f32);
+            (translation, Quat::IDENTITY)
+        }
+        OperationType::TwoDofTrans { a, b } => {
+            let a_val = match a {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let b_val = match b {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let translation = Vec3::new(a_val as f32, b_val as f32, 0.0);
+            (translation, Quat::IDENTITY)
+        }
+        OperationType::ThreeDofTrans { a, b, c } => {
+            let a_val = match a {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let b_val = match b {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let c_val = match c {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let translation = Vec3::new(a_val as f32, b_val as f32, c_val as f32);
+            (translation, Quat::IDENTITY)
+        }
+        OperationType::OneDofRot { axis, angle } => {
+            let angle_val = match angle {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let (nx, ny, nz) = {
+                let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+                if n < 1e-10 {
+                    (1.0, 0.0, 0.0)
+                } else {
+                    (axis[0] / n, axis[1] / n, axis[2] / n)
+                }
+            };
+            // Simplified rotation - just return identity for now
+            (Vec3::ZERO, Quat::IDENTITY)
+        }
+        OperationType::TwoDofRot { .. } | OperationType::ThreeDofRot { .. } => {
+            // Simplified - return identity
+            (Vec3::ZERO, Quat::IDENTITY)
+        }
+    }
+}
+
+fn render_solved_system(
+    mut gizmos: Gizmos,
+    display: Res<DisplaySolvedSystem>,
+) {
+    let Some(ref system) = display.system else {
+        return;
+    };
+
+    // Build a map of node positions by traversing the graph
+    let mut node_positions = vec![Vec3::ZERO; system.nodes.len()];
+    let mut node_rotations = vec![Quat::IDENTITY; system.nodes.len()];
+    
+    // First pass: extract positions from Position nodes
+    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+        if let Node::Position { pose, .. } = node {
+            node_positions[idx] = Vec3::new(
+                pose.translation.x.value() as f32,
+                pose.translation.y.value() as f32,
+                pose.translation.z.value() as f32,
+            );
+            let rot = &pose.rotation;
+            node_rotations[idx] = Quat::from_xyzw(
+                rot.x.value() as f32,
+                rot.y.value() as f32,
+                rot.z.value() as f32,
+                rot.w.value() as f32,
+            );
+        }
+    }
+    
+    // Second pass: compute operation positions by following chains
+    // We need to process nodes in order, following the previous pointers
+    let mut processed = vec![false; system.nodes.len()];
+    
+    // Process nodes in topological order
+    for idx in 0..system.nodes.len() {
+        if processed[idx] {
+            continue;
+        }
+        
+        if let Node::Operation { op_type, previous } = &system.nodes[idx].0 {
+            let prev_idx = previous.0;
+            if prev_idx < system.nodes.len() && processed[prev_idx] {
+                let (translation, rotation) = eval_operation_transform(op_type);
+                let prev_pos = node_positions[prev_idx];
+                let prev_rot = node_rotations[prev_idx];
+                
+                // Apply operation transform
+                node_positions[idx] = prev_pos + prev_rot * translation;
+                node_rotations[idx] = prev_rot * rotation;
+                processed[idx] = true;
+            }
+        } else if let Node::Position { .. } = &system.nodes[idx].0 {
+            processed[idx] = true;
+        }
+    }
+
+    // Render all nodes
+    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+        let pos = node_positions[idx];
+        
+        match node {
+            Node::Position { .. } => {
+                // Draw position node as a small sphere
+                gizmos.sphere(pos, 0.1, Color::srgb(0.8, 0.8, 0.8));
+            }
+            Node::Operation { op_type, previous } => {
+                // Get previous node position
+                let prev_idx = previous.0;
+                if prev_idx < system.nodes.len() {
+                    let prev_pos = node_positions[prev_idx];
+                    
+                    // Draw line for translation operations
+                    match op_type {
+                        OperationType::OneDofTrans { .. }
+                        | OperationType::TwoDofTrans { .. }
+                        | OperationType::ThreeDofTrans { .. } => {
+                            gizmos.line(prev_pos, pos, Color::srgb_u8(255, 255, 0));
+                        }
+                        OperationType::OneDofRot { .. }
+                        | OperationType::TwoDofRot { .. }
+                        | OperationType::ThreeDofRot { .. } => {
+                            // Draw rotation as a circle (simplified - just draw a line)
+                            gizmos.line(prev_pos, pos, Color::srgb(0.25, 0.8, 1.0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn orbit_camera_controls(
+    mut motion_events: MessageReader<MouseMotion>,
+    mut scroll_events: MessageReader<MouseWheel>,
+    mouse_buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut query: Query<(&mut OrbitCamera, &mut Transform)>,
+) {
+    let mut mouse_delta = Vec2::ZERO;
+    for event in motion_events.read() {
+        mouse_delta += event.delta;
+    }
+
+    let mut scroll_delta = 0.0;
+    for event in scroll_events.read() {
+        scroll_delta += event.y;
+    }
+
+    let shift_held = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+
+    for (mut orbit, mut transform) in &mut query {
+        let mut pan_input = Vec2::ZERO;
+
+        if mouse_buttons.pressed(MouseButton::Right) && mouse_delta.length_squared() > 0.0 {
+            if shift_held {
+                pan_input = mouse_delta;
+            } else {
+                orbit.yaw -= mouse_delta.x * ROTATION_SPEED;
+                orbit.pitch -= mouse_delta.y * ROTATION_SPEED;
+            }
+            orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+        } else if mouse_buttons.pressed(MouseButton::Middle) {
+            pan_input = mouse_delta;
+        }
+
+        if pan_input.length_squared() > 0.0 {
+            let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
+            let pan_speed = orbit.radius.max(0.05) * PAN_SENSITIVITY;
+            let right = rotation * Vec3::X;
+            let up = rotation * Vec3::Y;
+            let world_delta = (-pan_input.x * right + pan_input.y * up) * pan_speed;
+            orbit.focus += world_delta;
+        }
+        orbit.pitch = orbit.pitch.clamp(-MAX_PITCH, MAX_PITCH);
+
+        if scroll_delta.abs() > f32::EPSILON {
+            orbit.radius = (orbit.radius - scroll_delta * orbit.radius * 0.05)
+                .clamp(0.05, 100.0);
+        }
+
+        let rotation = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(orbit.pitch);
+        let offset = rotation * Vec3::new(0.0, 0.0, orbit.radius);
+        transform.translation = orbit.focus + offset;
+        transform.look_at(orbit.focus, Vec3::Y);
+    }
+}
 
 // fn solve_if_needed(mut state: ResMut<SceneState>) {
 //     if state.needs_solve {

@@ -78,6 +78,18 @@ pub struct System<P: Phase> {
     _phase: PhantomData<P>,
 }
 
+impl<P: Phase> Clone for System<P> 
+where
+    Node<OperationType<P::V>, P::Pos>: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            nodes: self.nodes.clone(),
+            _phase: PhantomData,
+        }
+    }
+}
+
 impl System<Unsolved> {
     pub fn new_unsolved(
         nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>

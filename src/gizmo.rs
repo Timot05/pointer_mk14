@@ -1328,7 +1328,7 @@ fn adjust_scale_for_camera(
 }
 
 fn determine_node_mode(
-    solved_node: &pointer_mk14::gradient_solver_2::SolvedNode,
+    solved_node: &pointer_mk14::gradient_solver::SolvedNode,
     solved_model: &SolvedModel,
 ) -> NodeGizmoMode {
     if solved_node.previous.is_empty() {
