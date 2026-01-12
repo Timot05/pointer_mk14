@@ -1,3 +1,4 @@
+pub mod model;
 pub mod constraint;
 pub mod dual;
 pub mod evaluator;
@@ -9,3 +10,4 @@ pub mod translation;
 pub mod dsl_token;
 pub mod dsl_parser;
 pub mod to_loads;
+pub mod function;
