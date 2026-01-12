@@ -1,61 +1,6 @@
 use crate::dsl_token::Token;
+use crate::evaluator::{Program, Item, Expr, Literal, InfixOp, LetBinding, Ident, Span, S, Block};
 use logos::Logos;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Expr {
-    Identifier(String),
-    Number(f64),
-    String(String),
-    Dot,
-    FunctionCall {
-        name: String,
-        args: Vec<Expr>,
-    },
-    DotAccess {
-        object: Box<Expr>,
-        field: String,
-    },
-    BinaryOp {
-        op: BinaryOp,
-        left: Box<Expr>,
-        right: Box<Expr>,
-    },
-    Paren(Box<Expr>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum BinaryOp {
-    Add,
-    Subtract,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Statement {
-    Let {
-        name: String,
-        value: Expr,
-    },
-    Open {
-        name: String,
-    },
-    Publish {
-        name: String,
-        service: String,
-        url: String,
-    },
-    FunctionDef {
-        name: String,
-        params: Vec<String>,
-        body: Module,
-    },
-    Expr(Expr),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Module {
-    pub statements: Vec<Statement>,
-}
 
 #[derive(Debug, Clone)]
 pub struct ParseError {
@@ -127,55 +72,44 @@ impl Parser {
         }
     }
 
-    fn parse_module(&mut self) -> Module {
-        let mut statements = Vec::new();
+    fn parse_module(&mut self) -> Program {
+        let mut items = Vec::new();
         loop {
             // Skip any leading whitespace/newlines
             while matches!(self.peek(), Some(&Token::Semicolon)) {
                 self.next(); // consume ';'
             }
             
-            if let Some(stmt) = self.parse_statement() {
-                statements.push(stmt);
+            if let Some(item) = self.parse_item() {
+                items.push(item);
             } else {
                 break;
             }
         }
         
-        Module { statements }
+        Program { items }
     }
 
-    fn parse_statement(&mut self) -> Option<Statement> {
+    fn parse_item(&mut self) -> Option<Item> {
         match self.peek()? {
             Token::Let => {
+                let start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
                 self.next(); // consume 'let'
-                let name = self.parse_identifier()?;
+                let name_str = self.parse_identifier_string()?;
+                let name_span = self.get_current_span();
+                let name = Ident { name: name_str, span: name_span };
                 self.expect(Token::Equals).ok()?;
-                
-                // Handle special cases: let name = open ... or let name = publish ...
-                if let Some(&Token::Open) = self.peek() {
-                    self.next(); // consume 'open'
-                    let lib_name = self.parse_identifier()?;
-                    // Store the binding name in Open statement
-                    return Some(Statement::Open { name: format!("{}={}", name, lib_name) });
-                }
-                
-                if let Some(&Token::Publish) = self.peek() {
-                    self.next(); // consume 'publish'
-                    let service = self.parse_string()?;
-                    let url = self.parse_string()?;
-                    return Some(Statement::Publish { name, service, url });
-                }
                 
                 // Handle function definition: let name = fun params -> module ->
                 if let Some(&Token::Fun) = self.peek() {
                     self.next(); // consume 'fun'
-                    let params: Vec<_> = std::iter::from_fn(|| {
-                        // Parse parameters until we hit ->
+                    let param_idents: Vec<_> = std::iter::from_fn(|| {
                         if matches!(self.peek(), Some(&Token::Arrow)) {
                             return None;
                         }
-                        self.parse_identifier()
+                        let name_str = self.parse_identifier_string()?;
+                        let span = self.get_current_span();
+                        Some(Ident { name: name_str, span })
                     })
                     .collect();
                     self.expect(Token::Arrow).ok()?;
@@ -184,50 +118,96 @@ impl Parser {
                         self.next(); // consume 'module'
                         self.expect(Token::Arrow).ok()?;
                     }
-                    let module = self.parse_module();
-                    return Some(Statement::FunctionDef { name, params, body: module });
+                    let body_program = self.parse_module();
+                    // For now, we'll create a lambda expression
+                    // This is a simplification - function definitions might need special handling
+                    // For multi-parameter functions, we need nested lambdas
+                    if let Some(first_param) = param_idents.first() {
+                        let body_expr = self.program_to_expr(&body_program);
+                        let body_span = Span { start: 0, end: 0 }; // TODO: track actual span
+                        // Build nested lambdas for multiple parameters
+                        let mut lambda_expr = Expr::Lambda(first_param.clone(), Box::new(S { node: body_expr, span: body_span }));
+                        for param in param_idents.iter().skip(1).rev() {
+                            let inner_span = Span { start: 0, end: 0 };
+                            lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: inner_span }));
+                        }
+                        let value_span = Span { start, end: self.get_current_span().end };
+                        let value = S { node: lambda_expr, span: value_span };
+                        let binding = LetBinding { name, value };
+                        let binding_span = Span { start, end: self.get_current_span().end };
+                        return Some(Item::Let(S { node: binding, span: binding_span }));
+                    }
                 }
                 
-                // Parse the value - use binary_expr directly to avoid collecting args from next statement
-                let value = self.parse_binary_expr()?;
-                Some(Statement::Let { name, value })
+                // Parse the value expression
+                let value_expr = self.parse_expr()?;
+                let value_span = self.get_current_span();
+                let value = S { node: value_expr, span: value_span };
+                let binding = LetBinding { name, value };
+                let binding_span = Span { start, end: self.get_current_span().end };
+                Some(Item::Let(S { node: binding, span: binding_span }))
             }
-            Token::Open => {
-                self.next(); // consume 'open'
-                let name = self.parse_identifier()?;
-                Some(Statement::Open { name })
+            Token::Dup => {
+                let span = self.get_token_span();
+                self.next(); // consume 'dup'
+                Some(Item::Dup(span))
             }
-            Token::Publish => {
-                self.next(); // consume 'publish'
-                let service = self.parse_string()?;
-                let url = self.parse_string()?;
-                // For publish statements, we need to look back for the binding name
-                // This is a simplification - in a real parser you'd handle this differently
-                let name = "".to_string(); // Will be set by the let binding
-                Some(Statement::Publish { name, service, url })
+            Token::Drop => {
+                let span = self.get_token_span();
+                self.next(); // consume 'drop'
+                Some(Item::Drop(span))
             }
-            Token::Fun => {
-                // Function definition: let name = fun params -> module ->
-                // We need to handle this at the let level
-                None
+            Token::Swap => {
+                let span = self.get_token_span();
+                self.next(); // consume 'swap'
+                Some(Item::Swap(span))
             }
-            Token::Module => {
-                self.next(); // consume 'module'
-                self.expect(Token::Arrow).ok()?;
-                let _module = self.parse_module();
-                // Return the module as a statement - we might want a Module statement type
-                Some(Statement::Expr(Expr::Identifier("module".to_string()))) // Placeholder
+            Token::Rotate => {
+                let span = self.get_token_span();
+                self.next(); // consume 'rotate'
+                Some(Item::Rotate(span))
             }
             _ => {
                 // Try to parse as expression statement
-                // Expression statements can be function calls or just expressions
                 let expr = self.parse_expr()?;
+                let expr_span = self.get_current_span();
                 // Consume semicolon if present (but don't require it)
                 if self.peek() == Some(&Token::Semicolon) {
                     self.next(); // consume ';'
                 }
-                Some(Statement::Expr(expr))
+                Some(Item::Expr(S { node: expr, span: expr_span }))
             }
+        }
+    }
+    
+    fn get_current_span(&self) -> Span {
+        if let Some((_, start, end)) = self.tokens.get(self.index.saturating_sub(1)) {
+            Span { start: *start, end: *end }
+        } else {
+            Span { start: 0, end: 0 }
+        }
+    }
+    
+    fn get_token_span(&self) -> Span {
+        if let Some((_, start, end)) = self.tokens.get(self.index) {
+            Span { start: *start, end: *end }
+        } else {
+            Span { start: 0, end: 0 }
+        }
+    }
+    
+    fn program_to_expr(&self, program: &Program) -> Expr {
+        // Convert a program to an expression (for lambda bodies)
+        // This is a simplification - in reality we might want Block(Program)
+        if program.items.is_empty() {
+            Expr::Literal(Literal::Unit)
+        } else if program.items.len() == 1 {
+            match &program.items[0] {
+                Item::Expr(e) => e.node.clone(),
+                _ => Expr::Literal(Literal::Unit),
+            }
+        } else {
+            Expr::Block(Block { items: program.items.clone() })
         }
     }
 
@@ -237,35 +217,27 @@ impl Parser {
     }
     
     // Parse function application: f arg1 arg2 arg3
-    // This handles space-separated function arguments
+    // This handles space-separated function arguments and converts to nested Apply
     fn parse_application(&mut self) -> Option<Expr> {
-        let mut func = self.parse_binary_expr()?;
+        let mut func_expr = self.parse_binary_expr()?;
         
         // Collect space-separated arguments
         // Stop at: semicolon, keywords that start statements, assignment, arrows, or end of input
-        let mut args = Vec::new();
         loop {
             // Check if we should stop collecting arguments
-            // We stop at statement boundaries (keywords, semicolons) or operators that can't be arguments
             let should_stop = match self.peek() {
-                Some(&Token::Semicolon) => {
-                    // Semicolon ends the statement, but we might want to consume it later
-                    // For now, stop here - the semicolon will be consumed by parse_statement
-                    true
-                }
+                Some(&Token::Semicolon) => true,
                 Some(&Token::Let) | 
                 Some(&Token::Module) | 
                 Some(&Token::Fun) |
                 Some(&Token::Open) |
-                Some(&Token::Publish) => {
-                    // These keywords start new statements
-                    true
-                }
+                Some(&Token::Publish) |
+                Some(&Token::Dup) |
+                Some(&Token::Drop) |
+                Some(&Token::Swap) |
+                Some(&Token::Rotate) => true,
                 Some(&Token::Equals) |
-                Some(&Token::Arrow) => {
-                    // These are operators that can't be arguments
-                    true
-                }
+                Some(&Token::Arrow) => true,
                 None => true,
                 _ => false,
             };
@@ -276,8 +248,14 @@ impl Parser {
             
             // Try to parse an argument
             let saved_index = self.index;
-            if let Some(arg) = self.parse_binary_expr() {
-                args.push(arg);
+            if let Some(arg_expr) = self.parse_binary_expr() {
+                // Convert to nested Apply: Apply(Apply(f, arg1), arg2)
+                let func_span = self.get_current_span();
+                let arg_span = self.get_current_span();
+                func_expr = Expr::Apply(
+                    Box::new(S { node: func_expr, span: func_span }),
+                    Box::new(S { node: arg_expr, span: arg_span }),
+                );
             } else {
                 // Can't parse argument, restore and stop
                 self.index = saved_index;
@@ -285,25 +263,7 @@ impl Parser {
             }
         }
         
-        // If we collected arguments, wrap in function call
-        if args.is_empty() {
-            Some(func)
-        } else {
-            // Convert func to function name if it's an identifier or dot access
-            let name = match func {
-                Expr::Identifier(name) => name,
-                Expr::DotAccess { object, field } => {
-                    // For dot access like std.twoAxisGimbal, convert to string
-                    format!("{}.{}", object, field)
-                }
-                _ => {
-                    // If func is not an identifier, we can't make it a function call
-                    // This shouldn't happen in normal parsing, but handle it gracefully
-                    return Some(func);
-                }
-            };
-            Some(Expr::FunctionCall { name, args })
-        }
+        Some(func_expr)
     }
 
     fn parse_binary_expr(&mut self) -> Option<Expr> {
@@ -318,25 +278,31 @@ impl Parser {
         .collect();
         
         Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
-            Expr::BinaryOp {
+            let left_span = self.get_current_span();
+            let right_span = self.get_current_span();
+            Expr::Infix {
                 op,
-                left: Box::new(left),
-                right: Box::new(right),
+                lhs: Box::new(S { node: left, span: left_span }),
+                rhs: Box::new(S { node: right, span: right_span }),
             }
         }))
     }
 
-    fn parse_binary_op(&mut self) -> Option<BinaryOp> {
+    fn parse_binary_op(&mut self) -> Option<InfixOp> {
         match self.peek()? {
             Token::Plus => {
                 self.next();
-                Some(BinaryOp::Add)
+                Some(InfixOp::Add)
             }
             Token::Minus => {
                 self.next();
-                Some(BinaryOp::Subtract)
+                Some(InfixOp::Sub)
             }
-            _ => None,
+            _ => {
+                // Check for * and / - these might be parsed as identifiers or we need to add tokens
+                // For now, just support + and -
+                None
+            }
         }
     }
 
@@ -345,49 +311,57 @@ impl Parser {
         match tok {
             Token::LeftParen => {
                 self.next(); // consume '('
-                let expr = self.parse_expr()?;
-                self.expect(Token::RightParen).ok()?;
-                Some(Expr::Paren(Box::new(expr)))
+                // Check if this is empty parentheses () which means Unit
+                if matches!(self.peek(), Some(&Token::RightParen)) {
+                    self.next(); // consume ')'
+                    Some(Expr::Literal(Literal::Unit))
+                } else {
+                    let expr = self.parse_expr()?;
+                    self.expect(Token::RightParen).ok()?;
+                    // Paren is just grouping, return the inner expr
+                    Some(expr)
+                }
             }
             Token::Dot => {
                 self.next();
-                Some(Expr::Dot)
+                Some(Expr::StackTop)
             }
             Token::Identifier(name) => {
+                let start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
                 self.next(); // consume identifier
+                let end = self.tokens.get(self.index.saturating_sub(1)).map(|(_, _, e)| *e).unwrap_or(0);
+                let ident_span = Span { start, end };
+                let ident = Ident { name, span: ident_span };
                 
-                // Check for dot access: obj.field
+                // Check for dot access: obj.field (becomes Path)
                 if let Some(&Token::Dot) = self.peek() {
                     self.next(); // consume '.'
-                    let field = self.parse_identifier()?;
-                    return Some(Expr::DotAccess {
-                        object: Box::new(Expr::Identifier(name)),
-                        field,
-                    });
+                    let field_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
+                    let field_name = self.parse_identifier_string()?;
+                    let field_end = self.tokens.get(self.index.saturating_sub(1)).map(|(_, _, e)| *e).unwrap_or(0);
+                    let field_ident = Ident { name: field_name, span: Span { start: field_start, end: field_end } };
+                    return Some(Expr::Path(vec![ident, field_ident]));
                 }
                 
-                // Don't parse parentheses here - let parse_application handle space-separated args
-                // Parentheses will be parsed as parenthesized expressions (arguments)
-                // Just return the identifier - parse_application will collect space-separated args
-                Some(Expr::Identifier(name))
+                Some(Expr::Variable(ident))
             }
             Token::Float(n) => {
                 self.next();
-                Some(Expr::Number(n))
+                Some(Expr::Literal(Literal::Number(n)))
             }
             Token::Integer(n) => {
                 self.next();
-                Some(Expr::Number(n as f64))
+                Some(Expr::Literal(Literal::Number(n as f64)))
             }
             Token::String(s) => {
                 self.next();
-                Some(Expr::String(s))
+                Some(Expr::Literal(Literal::String(s)))
             }
             _ => None,
         }
     }
 
-    fn parse_identifier(&mut self) -> Option<String> {
+    fn parse_identifier_string(&mut self) -> Option<String> {
         match self.next()? {
             Token::Identifier(name) => Some(name),
             _ => None,
@@ -402,151 +376,14 @@ impl Parser {
     }
 }
 
-impl fmt::Display for BinaryOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            BinaryOp::Add => write!(f, "+"),
-            BinaryOp::Subtract => write!(f, "-"),
-        }
-    }
-}
+// Display implementations are now in evaluator.rs for the AST types
 
-impl fmt::Display for Expr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fmt_indented(f, 0)
-    }
-}
-
-impl Expr {
-    fn fmt_indented(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
-        let indent_str = "  ".repeat(indent);
-        match self {
-            Expr::Identifier(name) => write!(f, "{}", name),
-            Expr::Number(n) => {
-                if n.fract() == 0.0 {
-                    write!(f, "{}", *n as i64)
-                } else {
-                    write!(f, "{}", n)
-                }
-            }
-            Expr::String(s) => write!(f, "\"{}\"", s),
-            Expr::Dot => write!(f, "."),
-            Expr::FunctionCall { name, args } => {
-                if args.is_empty() {
-                    write!(f, "{}()", name)
-                } else if args.len() == 1 {
-                    write!(f, "{}({})", name, args[0])
-                } else {
-                    write!(f, "{}(\n", name)?;
-                    for (i, arg) in args.iter().enumerate() {
-                        write!(f, "{}  ", indent_str)?;
-                        arg.fmt_indented(f, indent + 1)?;
-                        if i < args.len() - 1 {
-                            write!(f, ",\n")?;
-                        } else {
-                            write!(f, "\n")?;
-                        }
-                    }
-                    write!(f, "{})", indent_str)
-                }
-            }
-            Expr::DotAccess { object, field } => {
-                write!(f, "{}.{}", object, field)
-            }
-            Expr::BinaryOp { op, left, right } => {
-                write!(f, "(\n{}  ", indent_str)?;
-                left.fmt_indented(f, indent + 1)?;
-                write!(f, "\n{}  {} ", indent_str, op)?;
-                right.fmt_indented(f, indent + 1)?;
-                write!(f, "\n{})", indent_str)
-            }
-            Expr::Paren(expr) => {
-                write!(f, "(\n{}  ", indent_str)?;
-                expr.fmt_indented(f, indent + 1)?;
-                write!(f, "\n{})", indent_str)
-            }
-        }
-    }
-}
-
-impl fmt::Display for Statement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fmt_indented(f, 0)
-    }
-}
-
-impl Statement {
-    fn fmt_indented(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
-        let indent_str = "  ".repeat(indent);
-        match self {
-            Statement::Let { name, value } => {
-                write!(f, "let {} = ", name)?;
-                value.fmt_indented(f, indent)?;
-                Ok(())
-            }
-            Statement::Open { name } => {
-                // Handle both "open lib" and "let name = open lib" formats
-                if name.contains('=') {
-                    let parts: Vec<&str> = name.split('=').collect();
-                    if parts.len() == 2 {
-                        write!(f, "let {} = open {}", parts[0], parts[1])
-                    } else {
-                        write!(f, "open {}", name)
-                    }
-                } else {
-                    write!(f, "open {}", name)
-                }
-            }
-            Statement::Publish { name, service, url } => {
-                if name.is_empty() {
-                    write!(f, "publish \"{}\" \"{}\"", service, url)
-                } else {
-                    write!(f, "let {} = publish \"{}\" \"{}\"", name, service, url)
-                }
-            }
-            Statement::FunctionDef { name, params, body } => {
-                write!(f, "let {} = fun ", name)?;
-                for (i, param) in params.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, " ")?;
-                    }
-                    write!(f, "{}", param)?;
-                }
-                write!(f, " ->\n{}  module ->\n", indent_str)?;
-                body.fmt_indented(f, indent + 1)?;
-                Ok(())
-            }
-            Statement::Expr(expr) => expr.fmt_indented(f, indent),
-        }
-    }
-}
-
-impl fmt::Display for Module {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fmt_indented(f, 0)
-    }
-}
-
-impl Module {
-    fn fmt_indented(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
-        let indent_str = "  ".repeat(indent);
-        for (i, stmt) in self.statements.iter().enumerate() {
-            if i > 0 {
-                write!(f, "\n")?;
-            }
-            write!(f, "{}", indent_str)?;
-            stmt.fmt_indented(f, indent)?;
-        }
-        Ok(())
-    }
-}
-
-pub fn parse(input: &str) -> Result<Module, Vec<ParseError>> {
+pub fn parse(input: &str) -> Result<Program, Vec<ParseError>> {
     let mut parser = Parser::new(input);
-    let module = parser.parse_module();
+    let program = parser.parse_module();
     
     if parser.errors.is_empty() {
-        Ok(module)
+        Ok(program)
     } else {
         Err(parser.errors)
     }

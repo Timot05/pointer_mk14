@@ -1,25 +1,14 @@
 // Import modules from the library
 use pointer_mk14::model::{System, Node, OperationType, Value, NodeId, VarId};
+use pointer_mk14::dsl_parser;
+use pointer_mk14::evaluator::eval_to_unsolved;
 use pointer_mk14::gradient_solver::solve_system;
 use pointer_mk14::frontend;
 
-// use crate::dual::Dual;
-// use crate::loads::{LoadSystemBuilder, RotationConstraintType, TranslationConstraintType};
-// use crate::rigid_transform::RigidTransform;
-// use crate::translation::Translation;
-// use crate::dual::Dual;
-// use crate::loads::{LoadSystemBuilder, RotationConstraintType, TranslationConstraintType};
-// use crate::model::Model;
-// use crate::model_to_loads::build_operation_graph;
-// use crate::rigid_transform::RigidTransform;
-// use crate::translation::Translation;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-
-
-    // Create a simple hard-coded system to test
-    println!("Creating test system...");
+    // Create hard-coded system for comparison
+    println!("Creating hard-coded system...");
     
     let origin = (
         Node::Position {
@@ -51,7 +40,6 @@ async fn main() -> anyhow::Result<()> {
         Some("op2".to_string()),
     );
 
-    // Fixed secondary operation to position the end node
     let op3 = (
         Node::Operation {
             op_type: OperationType::TwoDofTrans {
@@ -63,7 +51,6 @@ async fn main() -> anyhow::Result<()> {
         Some("op3".to_string()),
     );
 
-    // End position where chains converge
     let end = (
         Node::Position {
             pose: (),
@@ -72,32 +59,79 @@ async fn main() -> anyhow::Result<()> {
         Some("end".to_string()),
     );
 
-    let system = System::new_unsolved(vec![origin, op1, op2, op3, end]);
+    let hardcoded_system = System::new_unsolved(vec![origin, op1, op2, op3, end]);
     
-    println!("Solving system...");
+    // Create DSL system
+    println!("\nCreating DSL system...");
+    let dsl_program = r#"
+        let d = free ()
+        let moveX = linear_translation 1 0 0 d
+        let moveY = linear_translation 0 1 0 0.5
+        let moveXY = two_dof_translation 1.5 0.5
+        
+        let p1 = moveX origin
+        let p2 = moveY p1
+        let p3 = moveXY origin
+        
+        let end = collapse p2 p3
+    "#;
+
+    let program = dsl_parser::parse(dsl_program)
+        .map_err(|errors| {
+            anyhow::anyhow!(
+                "Parse errors: {}",
+                errors.iter()
+                    .map(|e| format!("{}: {}", e.position, e.message))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
     
-    // Initial values: 1 variable + 5 nodes * 6 DOF = 31 total
+    println!("Program has {} items", program.items.len());
+    for (i, item) in program.items.iter().enumerate() {
+        println!("  Item {}: {:?}", i, item);
+    }
+    let dsl_system = eval_to_unsolved(&program)
+        .map_err(|e| anyhow::anyhow!("Evaluation error: {}", e))?;
+    
+    // Compare the two systems
+    println!("\n=== COMPARISON ===");
+    println!("Hard-coded system: {} nodes", hardcoded_system.nodes.len());
+    println!("DSL system: {} nodes", dsl_system.nodes.len());
+    
+    println!("\nHard-coded nodes:");
+    for (i, (node, name)) in hardcoded_system.nodes.iter().enumerate() {
+        println!("  Node {} ({:?}): {:?}", i, name, node);
+    }
+    
+    println!("\nDSL nodes:");
+    for (i, (node, name)) in dsl_system.nodes.iter().enumerate() {
+        println!("  Node {} ({:?}): {:?}", i, name, node);
+    }
+    
+    // Use the DSL system
+    let system = dsl_system;
+    
+    println!("\nSolving system...");
+    
     let num_vars = 1;
-    let num_nodes = 5;
+    let num_nodes = system.nodes.len();
     let num_node_vars = num_nodes * 6;
     let total_vars = num_vars + num_node_vars;
     
     let mut initial_values = vec![0.0; total_vars];
     initial_values[0] = 1.0; // Initial guess for variable
     
-    // Solve mask: solve for variable and all node positions except origin
     let mut solve_mask = vec![true; total_vars];
-    // Fix origin node (first 6 DOF)
     for i in 0..6 {
         solve_mask[num_vars + i] = false;
     }
     
     let solved_system = solve_system(&system, &initial_values, &solve_mask, None)
-        .expect("Failed to solve system");
+        .map_err(|e| anyhow::anyhow!("Solver error: {}", e))?;
     
     println!("System solved! Launching frontend...");
     
-    // Launch the frontend
     frontend::run_frontend(solved_system);
 
     Ok(())

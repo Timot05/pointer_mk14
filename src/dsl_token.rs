@@ -16,6 +16,14 @@ pub enum Token {
     Fun,
     #[token("module")]
     Module,
+    #[token("dup")]
+    Dup,
+    #[token("drop")]
+    Drop,
+    #[token("swap")]
+    Swap,
+    #[token("rotate")]
+    Rotate,
 
     // Operators
     #[token("->")]

@@ -176,6 +176,46 @@ fn builtin_linear_translation() -> RtValue {
     }))
 }
 
+fn builtin_two_dof_translation() -> RtValue {
+    use std::rc::Rc;
+
+    RtValue::Func(Rc::new(|_ctx, a| {
+        match as_scalar(a, "a") {
+            Ok(a_val) => {
+                let a_val_captured = a_val.clone();
+                Ok(RtValue::Func(Rc::new(move |_ctx, b| {
+                    match as_scalar(b, "b") {
+                        Ok(b_val) => {
+                            let a_val_final = a_val_captured.clone();
+                            let b_val_captured = b_val.clone();
+                            Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                                let base = match base {
+                                    RtValue::Pose(id) => id,
+                                    _ => return Err("two_dof_translation expects a pose".into()),
+                                };
+
+                                let op = OperationType::TwoDofTrans {
+                                    a: a_val_final.clone(),
+                                    b: b_val_captured.clone(),
+                                };
+
+                                let nid = ctx.builder.push_named(
+                                    None,
+                                    Node::Operation { op_type: op, previous: base },
+                                );
+
+                                Ok(RtValue::Pose(nid))
+                            })))
+                        }
+                        Err(e) => Err(e),
+                    }
+                })))
+            }
+            Err(e) => Err(e),
+        }
+    }))
+}
+
 fn builtin_compose() -> RtValue {
     RtValue::Func(Rc::new(|_ctx, f| {
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, p| {
@@ -183,6 +223,52 @@ fn builtin_compose() -> RtValue {
                 RtValue::Func(fun) => fun(ctx, p),
                 _ => Err("compose expects a function as first argument".into()),
             }
+        })))
+    }))
+}
+
+fn builtin_position() -> RtValue {
+    // Creates a position node that references the given pose
+    // This is used to mark convergence points in the system
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, pose| {
+        let pose_id = match pose {
+            RtValue::Pose(id) => id,
+            _ => return Err("position expects a pose".into()),
+        };
+        
+        // Create a position node that references the previous operation/position node
+        let pos_node = Node::Position {
+            pose: (),
+            previous: vec![pose_id],
+        };
+        
+        let nid = ctx.builder.push_named(None, pos_node);
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_collapse() -> RtValue {
+    // Creates a position node where multiple chains converge
+    // collapse pose1 pose2 creates a position node with both poses as previous nodes
+    RtValue::Func(Rc::new(|_ctx, pose1| {
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, pose2| {
+            let pose1_id = match pose1 {
+                RtValue::Pose(id) => id,
+                _ => return Err("collapse expects poses".into()),
+            };
+            let pose2_id = match pose2 {
+                RtValue::Pose(id) => id,
+                _ => return Err("collapse expects poses".into()),
+            };
+            
+            // Create a position node where both chains converge
+            let pos_node = Node::Position {
+                pose: (),
+                previous: vec![pose1_id, pose2_id],
+            };
+            
+            let nid = ctx.builder.push_named(None, pos_node);
+            Ok(RtValue::Pose(nid))
         })))
     }))
 }
@@ -200,7 +286,10 @@ pub fn initial_ctx() -> Ctx {
 
     ctx.env.insert("free".into(), builtin_free());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
+    ctx.env.insert("two_dof_translation".into(), builtin_two_dof_translation());
     ctx.env.insert("compose".into(), builtin_compose());
+    ctx.env.insert("position".into(), builtin_position());
+    ctx.env.insert("collapse".into(), builtin_collapse());
 
     ctx
 }

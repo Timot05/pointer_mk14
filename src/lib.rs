@@ -9,7 +9,6 @@ pub mod rigid_transform;
 pub mod translation;
 pub mod dsl_token;
 pub mod dsl_parser;
-pub mod to_loads;
 pub mod function;
 pub mod frontend;
 // pub mod arcball;  // Commented out - not used in simplified frontend
