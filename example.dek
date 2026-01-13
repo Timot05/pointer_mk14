@@ -7,57 +7,65 @@ let footPitch = free ()
 let kneePitch = free ()
 
 // Pitch roll origin
-let pitchRollTemp = tie footOrigin (tz 0.08)
-let pitchRollOrigin = compose pitchRollTemp (ax footRoll)
+let pitchRollTemp = tie (tz 0.08) footOrigin
+// let pitchRollOrigin = compose (ax footRoll) pitchRollTemp
 
 // Calf piston arrival
-let calfPistonTemp1 = compose pitchRollOrigin (one_dof_rotation 1.0 1.0 0.0 0.3490658504)
-let calfPistonTemp2 = compose calfPistonTemp1 (tx -0.05)
-let calfPistonArrival = compose calfPistonTemp2 (ty 0.02)
-let calfPistonArrivalRight = compose calfPistonTemp2 (ty -0.02)
+let calfPistonTemp1 = compose (ay 0.3490658504) pitchRollTemp
+let calfPistonTemp2 = compose (tx -0.05) calfPistonTemp1
+let calfPistonArrival = compose (ty 0.02) calfPistonTemp2
+let calfPistonArrivalRight = compose (ty -0.02) calfPistonTemp2
+
+let trans1 = free ()
+let trans2 = free ()
+let trans3 = free ()
+
+let test = compose (three_dof_translation trans1 trans2 trans3) origin
+
+let collapseTest = collapse test calfPistonArrival
 
 // // calf origin
-// let calfOrigin = compose pitchRollOrigin (tz 0.02)
-// let calfOrigin2 = compose calfOrigin (ay footPitch)
+// let calfOrigin = compose (tz 0.02) pitchRollOrigin
+// let calfOrigin2 = compose (ay footPitch) calfOrigin
 
 // // Knee origin
-// let knee = compose calfOrigin2 (ay 0.1745329252)
-// let knee2 = compose knee (tz 0.5)
+// let knee = compose (ay 0.1745329252) calfOrigin2
+// let knee2 = compose (tz 0.5) knee
 
 // // Calf piston start
-// let pistonStart1 = compose knee2 (ay 0.1745329252)
-// let pistonStart2 = compose pistonStart1 (tz -0.1)
-// let pistonRef = compose pistonStart2 (ty 0.02)
-// let pistonRefRight = compose pistonStart2 (ty -0.02)
+// let pistonStart1 = compose (ay 0.1745329252) knee2
+// let pistonStart2 = compose (tz -0.1) pistonStart1
+// let pistonRef = compose (ty 0.02) pistonStart2
+// let pistonRefRight = compose (ty -0.02) pistonStart2
 
 // // patella tibia attach point
-// let patellaAttach1 = compose knee2 (ay 40.0)
-// let patellaAttachPoint = compose patellaAttach1 (tx 0.08)
+// let patellaAttach1 = compose (ay 40.0) knee2
+// let patellaAttachPoint = compose (tx 0.08) patellaAttach1
 
 // // patella transfer origin
-// let transfer1 = compose knee2 (ay kneePitch)
-// let transfer2 = compose transfer1 (ay -0.1745329252)
-// let transfer3 = compose transfer2 (tz 0.05)
+// let transfer1 = compose (ay kneePitch) knee2
+// let transfer2 = compose (ay -0.1745329252) transfer1
+// let transfer3 = compose (tz 0.05) transfer2
 // let transferAngle = free ()
-// let transferOrigin = compose transfer3 (ay transferAngle)
+// let transferOrigin = compose (ay transferAngle) transfer3
 
 // // patella origin
-// let patella1 = compose transferOrigin (tx 0.1)
+// let patella1 = compose (tx 0.1) transferOrigin
 // let patellaAngle = free ()
-// let patellaOrigin = compose patella1 (ay patellaAngle)
-// let patellaCollapse1 = compose patellaOrigin (tz -0.12)
+// let patellaOrigin = compose (ay patellaAngle) patella1
+// let patellaCollapse1 = compose (tz -0.12) patellaOrigin
 // let patellaEnd = collapse patellaAttachPoint patellaCollapse1
 
 // // thigh origin
-// let thigh1 = compose knee2 (ay kneePitch)
-// let thigh2 = compose thigh1 (ay -0.3490658504)
-// let thighOrigin = compose thigh2 (tz 0.5)
+// let thigh1 = compose (ay kneePitch) knee2
+// let thigh2 = compose (ay -0.3490658504) thigh1
+// let thighOrigin = compose (tz 0.5) thigh2
 
 // // Thigh piston
-// let thighPiston1 = compose thighOrigin (tz -0.1)
-// let thighPiston2 = compose thighPiston1 (tx 0.08)
+// let thighPiston1 = compose (tz -0.1) thighOrigin
+// let thighPiston2 = compose (tx 0.08) thighPiston1
 // let thighPistonAngle = free ()
-// let thighPistonOrigin = compose thighPiston2 (ay thighPistonAngle)
+// let thighPistonOrigin = compose (ay thighPistonAngle) thighPiston2
 // let thighPistonLength = free ()
-// let thighPistonRod = compose thighPistonOrigin (tz thighPistonLength)
+// let thighPistonRod = compose (tz thighPistonLength) thighPistonOrigin
 // let thighPistonEnd = collapse patellaOrigin thighPistonRod

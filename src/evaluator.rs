@@ -176,6 +176,43 @@ fn builtin_linear_translation() -> RtValue {
     }))
 }
 
+fn builtin_one_dof_rotation() -> RtValue {
+    use std::rc::Rc;
+
+    RtValue::Func(Rc::new(|_ctx, x| {
+        let x = as_const(x, "x")?;
+        Ok(RtValue::Func(Rc::new(move |_ctx, y| {
+            let y = as_const(y, "y")?;
+            Ok(RtValue::Func(Rc::new(move |_ctx, z| {
+                let z = as_const(z, "z")?;
+                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, value| {
+                    let angle = as_scalar(value, "angle")?;
+
+                    // return: pose -> pose
+                    Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                        let base = match base {
+                            RtValue::Pose(id) => id,
+                            _ => return Err("one_dof_rotation expects a pose".into()),
+                        };
+
+                        let op = OperationType::OneDofRot {
+                            axis: [x, y, z],
+                            angle: angle.clone(), // Const or Var allowed here
+                        };
+
+                        let nid = ctx.builder.push_named(
+                            None,
+                            Node::Operation { op_type: op, previous: base },
+                        );
+
+                        Ok(RtValue::Pose(nid))
+                    })))
+                })))
+            })))
+        })))
+    }))
+}
+
 fn builtin_two_dof_translation() -> RtValue {
     use std::rc::Rc;
 
@@ -205,6 +242,57 @@ fn builtin_two_dof_translation() -> RtValue {
                                 );
 
                                 Ok(RtValue::Pose(nid))
+                            })))
+                        }
+                        Err(e) => Err(e),
+                    }
+                })))
+            }
+            Err(e) => Err(e),
+        }
+    }))
+}
+
+fn builtin_three_dof_translation() -> RtValue {
+    use std::rc::Rc;
+
+    RtValue::Func(Rc::new(|_ctx, a| {
+        match as_scalar(a, "a") {
+            Ok(a_val) => {
+                let a_val_captured = a_val.clone();
+                Ok(RtValue::Func(Rc::new(move |_ctx, b| {
+                    match as_scalar(b, "b") {
+                        Ok(b_val) => {
+                            let a_val_final = a_val_captured.clone();
+                            let b_val_captured = b_val.clone();
+                            Ok(RtValue::Func(Rc::new(move |_ctx, c| {
+                                match as_scalar(c, "c") {
+                                    Ok(c_val) => {
+                                        let a_val_outer = a_val_final.clone();
+                                        let b_val_outer = b_val_captured.clone();
+                                        let c_val_captured = c_val.clone();
+                                        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                                            let base = match base {
+                                                RtValue::Pose(id) => id,
+                                                _ => return Err("three_dof_translation expects a pose".into()),
+                                            };
+
+                                            let op = OperationType::ThreeDofTrans {
+                                                a: a_val_outer.clone(),
+                                                b: b_val_outer.clone(),
+                                                c: c_val_captured.clone(),
+                                            };
+
+                                            let nid = ctx.builder.push_named(
+                                                None,
+                                                Node::Operation { op_type: op, previous: base },
+                                            );
+
+                                            Ok(RtValue::Pose(nid))
+                                        })))
+                                    }
+                                    Err(e) => Err(e),
+                                }
                             })))
                         }
                         Err(e) => Err(e),
@@ -337,42 +425,44 @@ fn builtin_az() -> RtValue {
 }
 
 fn builtin_tie() -> RtValue {
-    // tie(position, operation) - position is the previous node to the operation
-    // Takes a position (pose) and an operation (function), applies the operation
-    RtValue::Func(Rc::new(|_ctx, position| {
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, operation| {
-            let position_id = match position {
-                RtValue::Pose(id) => id,
-                _ => return Err("tie expects a position as first argument".into()),
-            };
-            match operation {
-                RtValue::Func(fun) => {
+    // tie(operation, position) - position is the previous node to the operation
+    // Takes an operation (function) and a position (pose), applies the operation to the position
+    RtValue::Func(Rc::new(|_ctx, operation| {
+        match operation {
+            RtValue::Func(fun) => {
+                let fun_clone = fun.clone();
+                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, position| {
+                    let position_id = match position {
+                        RtValue::Pose(id) => id,
+                        _ => return Err("tie expects a position as second argument".into()),
+                    };
                     // Apply the operation function to the position
-                    fun(ctx, RtValue::Pose(position_id))
-                }
-                _ => Err("tie expects an operation (function) as second argument".into()),
+                    fun_clone(ctx, RtValue::Pose(position_id))
+                })))
             }
-        })))
+            _ => Err("tie expects an operation (function) as first argument".into()),
+        }
     }))
 }
 
 fn builtin_compose() -> RtValue {
-    // compose(operation1, operation2) - operation1 is the previous node to operation2
-    // Takes an operation (pose) and another operation (function), applies the second to the first
-    RtValue::Func(Rc::new(|_ctx, op1| {
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op2| {
-            let op1_id = match op1 {
-                RtValue::Pose(id) => id,
-                _ => return Err("compose expects an operation (pose) as first argument".into()),
-            };
-            match op2 {
-                RtValue::Func(fun) => {
-                    // Apply the second operation to the first operation's result
-                    fun(ctx, RtValue::Pose(op1_id))
-                }
-                _ => Err("compose expects an operation (function) as second argument".into()),
+    // compose(operation2, operation1) - operation1 is the previous node to operation2
+    // Takes an operation (function) and another operation (pose), applies the first to the second
+    RtValue::Func(Rc::new(|_ctx, op2| {
+        match op2 {
+            RtValue::Func(fun) => {
+                let fun_clone = fun.clone();
+                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op1| {
+                    let op1_id = match op1 {
+                        RtValue::Pose(id) => id,
+                        _ => return Err("compose expects an operation (pose) as second argument".into()),
+                    };
+                    // Apply the first operation to the second operation's result
+                    fun_clone(ctx, RtValue::Pose(op1_id))
+                })))
             }
-        })))
+            _ => Err("compose expects an operation (function) as first argument".into()),
+        }
     }))
 }
 
@@ -415,7 +505,9 @@ pub fn initial_ctx() -> Ctx {
 
     ctx.env.insert("free".into(), builtin_free());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
+    ctx.env.insert("one_dof_rotation".into(), builtin_one_dof_rotation());
     ctx.env.insert("two_dof_translation".into(), builtin_two_dof_translation());
+    ctx.env.insert("three_dof_translation".into(), builtin_three_dof_translation());
     ctx.env.insert("tx".into(), builtin_tx());
     ctx.env.insert("ty".into(), builtin_ty());
     ctx.env.insert("tz".into(), builtin_tz());

@@ -904,4 +904,316 @@ mod tests {
         
         println!("Test passed! Converging chains solved successfully.");
     }
+
+    #[test]
+    fn test_eval_op_rotations() {
+        use std::f64::consts::PI;
+        use crate::dual::Dual;
+        
+        // Create a var_map (empty since we'll use constants)
+        let var_map = HashMap::new();
+        
+        // Create a dummy x vector (not used for constant values)
+        let x: Vec<Dual> = vec![];
+        
+        // Test 1: OneDofRot - 90 degree rotation around Z-axis
+        let rot_90_z = eval_op(
+            &OperationType::OneDofRot {
+                axis: [0.0, 0.0, 1.0], // Z-axis
+                angle: Value::Const(PI / 2.0), // 90 degrees
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Verify translation is zero (rotation only)
+        assert!(
+            rot_90_z.translation.x.value().abs() < 1e-10,
+            "OneDofRot should have zero translation in x"
+        );
+        assert!(
+            rot_90_z.translation.y.value().abs() < 1e-10,
+            "OneDofRot should have zero translation in y"
+        );
+        assert!(
+            rot_90_z.translation.z.value().abs() < 1e-10,
+            "OneDofRot should have zero translation in z"
+        );
+        
+        // Verify rotation: apply to unit vector [1, 0, 0] should give [0, 1, 0]
+        let test_vec = [
+            Dual::constant(1.0),
+            Dual::constant(0.0),
+            Dual::constant(0.0),
+        ];
+        let rotated = rot_90_z.rotation.rotate(&test_vec);
+        assert!(
+            rotated[0].value().abs() < 1e-6,
+            "X component should be ~0 after 90° Z rotation, got {}",
+            rotated[0].value()
+        );
+        assert!(
+            (rotated[1].value() - 1.0).abs() < 1e-6,
+            "Y component should be ~1.0 after 90° Z rotation, got {}",
+            rotated[1].value()
+        );
+        assert!(
+            rotated[2].value().abs() < 1e-6,
+            "Z component should be ~0 after 90° Z rotation, got {}",
+            rotated[2].value()
+        );
+        
+        // Check rotation log - should be approximately [0, 0, π/2]
+        let rot_log = rot_90_z.rotation.log();
+        assert!(
+            rot_log[0].value().abs() < 1e-6,
+            "Rotation log x should be ~0, got {}",
+            rot_log[0].value()
+        );
+        assert!(
+            rot_log[1].value().abs() < 1e-6,
+            "Rotation log y should be ~0, got {}",
+            rot_log[1].value()
+        );
+        assert!(
+            (rot_log[2].value() - PI / 2.0).abs() < 1e-5,
+            "Rotation log z should be ~π/2, got {}",
+            rot_log[2].value()
+        );
+        
+        println!("✓ OneDofRot test passed: 90° rotation around Z-axis");
+        
+        // Test 2: OneDofRot - 180 degree rotation around X-axis
+        let rot_180_x = eval_op(
+            &OperationType::OneDofRot {
+                axis: [1.0, 0.0, 0.0], // X-axis
+                angle: Value::Const(PI), // 180 degrees
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Apply to unit vector [0, 1, 0] should give [0, -1, 0]
+        let test_vec2 = [
+            Dual::constant(0.0),
+            Dual::constant(1.0),
+            Dual::constant(0.0),
+        ];
+        let rotated2 = rot_180_x.rotation.rotate(&test_vec2);
+        assert!(
+            rotated2[0].value().abs() < 1e-6,
+            "X component should be ~0 after 180° X rotation"
+        );
+        assert!(
+            (rotated2[1].value() + 1.0).abs() < 1e-6,
+            "Y component should be ~-1.0 after 180° X rotation, got {}",
+            rotated2[1].value()
+        );
+        assert!(
+            rotated2[2].value().abs() < 1e-6,
+            "Z component should be ~0 after 180° X rotation"
+        );
+        
+        println!("✓ OneDofRot test passed: 180° rotation around X-axis");
+        
+        // Test 2b: OneDofRot - 45 degree rotation around Z-axis
+        let rot_45_z = eval_op(
+            &OperationType::OneDofRot {
+                axis: [0.0, 0.0, 1.0], // Z-axis
+                angle: Value::Const(PI / 4.0), // 45 degrees
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Verify translation is zero (rotation only)
+        assert!(
+            rot_45_z.translation.x.value().abs() < 1e-10,
+            "OneDofRot should have zero translation in x"
+        );
+        assert!(
+            rot_45_z.translation.y.value().abs() < 1e-10,
+            "OneDofRot should have zero translation in y"
+        );
+        assert!(
+            rot_45_z.translation.z.value().abs() < 1e-10,
+            "OneDofRot should have zero translation in z"
+        );
+        
+        // Verify rotation: apply to unit vector [1, 0, 0] should give [cos(45°), sin(45°), 0] ≈ [0.707, 0.707, 0]
+        let test_vec_45 = [
+            Dual::constant(1.0),
+            Dual::constant(0.0),
+            Dual::constant(0.0),
+        ];
+        let rotated_45 = rot_45_z.rotation.rotate(&test_vec_45);
+        let cos_45 = (PI / 4.0).cos();
+        let sin_45 = (PI / 4.0).sin();
+        assert!(
+            (rotated_45[0].value() - cos_45).abs() < 1e-6,
+            "X component should be ~cos(45°) ≈ 0.707 after 45° Z rotation, got {}",
+            rotated_45[0].value()
+        );
+        assert!(
+            (rotated_45[1].value() - sin_45).abs() < 1e-6,
+            "Y component should be ~sin(45°) ≈ 0.707 after 45° Z rotation, got {}",
+            rotated_45[1].value()
+        );
+        assert!(
+            rotated_45[2].value().abs() < 1e-6,
+            "Z component should be ~0 after 45° Z rotation, got {}",
+            rotated_45[2].value()
+        );
+        
+        // Check rotation log - should be approximately [0, 0, π/4]
+        let rot_log_45 = rot_45_z.rotation.log();
+        assert!(
+            rot_log_45[0].value().abs() < 1e-6,
+            "Rotation log x should be ~0, got {}",
+            rot_log_45[0].value()
+        );
+        assert!(
+            rot_log_45[1].value().abs() < 1e-6,
+            "Rotation log y should be ~0, got {}",
+            rot_log_45[1].value()
+        );
+        assert!(
+            (rot_log_45[2].value() - PI / 4.0).abs() < 1e-5,
+            "Rotation log z should be ~π/4, got {}",
+            rot_log_45[2].value()
+        );
+        
+        println!("✓ OneDofRot test passed: 45° rotation around Z-axis");
+        
+        // Test 3: TwoDofRot - rotation in XY plane
+        let rot_xy = eval_op(
+            &OperationType::TwoDofRot {
+                a: Value::Const(PI / 4.0), // 45 degrees in first component
+                b: Value::Const(PI / 4.0), // 45 degrees in second component
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Verify it's a rotation (no translation)
+        assert!(
+            rot_xy.translation.x.value().abs() < 1e-10,
+            "TwoDofRot should have zero translation"
+        );
+        
+        // The rotation should be non-identity
+        let rot_log_xy = rot_xy.rotation.log();
+        let rot_magnitude = (rot_log_xy[0].value() * rot_log_xy[0].value()
+            + rot_log_xy[1].value() * rot_log_xy[1].value()
+            + rot_log_xy[2].value() * rot_log_xy[2].value()).sqrt();
+        assert!(
+            rot_magnitude > 0.1,
+            "TwoDofRot should produce a non-zero rotation, magnitude: {}",
+            rot_magnitude
+        );
+        
+        println!("✓ TwoDofRot test passed: rotation in XY plane");
+        
+        // Test 4: ThreeDofRot - full 3D rotation
+        let rot_3d = eval_op(
+            &OperationType::ThreeDofRot {
+                a: Value::Const(PI / 6.0), // 30 degrees
+                b: Value::Const(PI / 4.0), // 45 degrees
+                c: Value::Const(PI / 3.0), // 60 degrees
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Verify it's a rotation (no translation)
+        assert!(
+            rot_3d.translation.x.value().abs() < 1e-10,
+            "ThreeDofRot should have zero translation"
+        );
+        
+        // The rotation should be non-identity
+        let rot_log_3d = rot_3d.rotation.log();
+        let rot_magnitude_3d = (rot_log_3d[0].value() * rot_log_3d[0].value()
+            + rot_log_3d[1].value() * rot_log_3d[1].value()
+            + rot_log_3d[2].value() * rot_log_3d[2].value()).sqrt();
+        assert!(
+            rot_magnitude_3d > 0.1,
+            "ThreeDofRot should produce a non-zero rotation, magnitude: {}",
+            rot_magnitude_3d
+        );
+        
+        // Verify quaternion is normalized (unit quaternion)
+        let q = &rot_3d.rotation;
+        let q_norm_sq = q.w.value() * q.w.value()
+            + q.x.value() * q.x.value()
+            + q.y.value() * q.y.value()
+            + q.z.value() * q.z.value();
+        assert!(
+            (q_norm_sq - 1.0).abs() < 1e-6,
+            "Quaternion should be normalized, norm² = {}",
+            q_norm_sq
+        );
+        
+        println!("✓ ThreeDofRot test passed: full 3D rotation");
+        
+        // Test 5: OneDofRot with zero angle should give identity
+        let rot_zero = eval_op(
+            &OperationType::OneDofRot {
+                axis: [1.0, 0.0, 0.0],
+                angle: Value::Const(0.0),
+            },
+            &var_map,
+            &x,
+        );
+        
+        let rot_log_zero = rot_zero.rotation.log();
+        let rot_magnitude_zero = (rot_log_zero[0].value() * rot_log_zero[0].value()
+            + rot_log_zero[1].value() * rot_log_zero[1].value()
+            + rot_log_zero[2].value() * rot_log_zero[2].value()).sqrt();
+        assert!(
+            rot_magnitude_zero < 1e-6,
+            "Zero rotation should produce identity, magnitude: {}",
+            rot_magnitude_zero
+        );
+        
+        println!("✓ Zero rotation test passed: produces identity");
+        
+        // Test 6: OneDofRot with normalized axis - verify axis normalization works
+        // Use a non-normalized axis [2, 0, 0] which should be normalized to [1, 0, 0]
+        let rot_normalized = eval_op(
+            &OperationType::OneDofRot {
+                axis: [2.0, 0.0, 0.0], // Non-normalized, should be normalized internally
+                angle: Value::Const(PI / 2.0), // 90 degrees
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Should produce same result as normalized axis [1, 0, 0]
+        let rot_normalized_expected = eval_op(
+            &OperationType::OneDofRot {
+                axis: [1.0, 0.0, 0.0],
+                angle: Value::Const(PI / 2.0),
+            },
+            &var_map,
+            &x,
+        );
+        
+        // Compare rotation logs
+        let log1 = rot_normalized.rotation.log();
+        let log2 = rot_normalized_expected.rotation.log();
+        for i in 0..3 {
+            assert!(
+                (log1[i].value() - log2[i].value()).abs() < 1e-6,
+                "Normalized and non-normalized axes should produce same rotation, component {}: {} vs {}",
+                i,
+                log1[i].value(),
+                log2[i].value()
+            );
+        }
+        
+        println!("✓ Axis normalization test passed: non-normalized axis is correctly normalized");
+        
+        println!("\nAll eval_op() rotation tests passed! ✓");
+    }
 }

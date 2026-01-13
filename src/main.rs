@@ -30,14 +30,48 @@ fn load_and_solve_file(file_path: &str) -> anyhow::Result<pointer_mk14::model::S
     
     println!("System created with {} nodes", system.nodes.len());
     
-    // Count variables by scanning the system
-    let num_vars = 1; // For now, assume 1 variable (we could count them properly)
+    // Count variables by scanning the system (same logic as build_var_map)
+    use pointer_mk14::model::{Node, OperationType, Value};
+    use std::collections::HashSet;
+    let mut var_ids = HashSet::new();
+    for (node, _) in &system.nodes {
+        match node {
+            Node::Position { .. } => {}
+            Node::Operation { op_type, .. } => {
+                match op_type {
+                    OperationType::OneDofRot { angle, .. } | OperationType::OneDofTrans { dist: angle, .. } => {
+                        if let Value::Var(var_id) = angle {
+                            var_ids.insert(*var_id);
+                        }
+                    }
+                    OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
+                        if let Value::Var(var_id) = a {
+                            var_ids.insert(*var_id);
+                        }
+                        if let Value::Var(var_id) = b {
+                            var_ids.insert(*var_id);
+                        }
+                    }
+                    OperationType::ThreeDofRot { a, b, c } | OperationType::ThreeDofTrans { a, b, c } => {
+                        for val in [a, b, c] {
+                            if let Value::Var(var_id) = val {
+                                var_ids.insert(*var_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let num_vars = var_ids.len();
+    println!("System has {} variables", num_vars);
+    
     let num_nodes = system.nodes.len();
     let num_node_vars = num_nodes * 6;
     let total_vars = num_vars + num_node_vars;
     
     let mut initial_values = vec![0.0; total_vars];
-    initial_values[0] = 1.0; // Initial guess for variable
+    // Initialize all variables to 0.0 (they can be adjusted via solve_mask if needed)
     
     let mut solve_mask = vec![true; total_vars];
     for i in 0..6 {

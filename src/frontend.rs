@@ -6,6 +6,7 @@ use crate::model::{System, Solved, Node, OperationType};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
+use crate::dual::Dual;
 
 // use arcball::{
 //     arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
@@ -204,24 +205,30 @@ fn refresh_display_system(
 }
 
 // Helper to evaluate an operation and get the resulting transform
+fn normalize(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let n = (x * x + y * y + z * z).sqrt();
+    if n < 1e-10 {
+        (1.0, 0.0, 0.0)
+    } else {
+        (x / n, y / n, z / n)
+    }
+}
+
 fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (Vec3, Quat) {
     use crate::model::SolvedValue;
     
-    match op {
+    // Convert the operation to a RigidTransform using the same logic as eval_op in gradient_solver
+    let transform = match op {
         OperationType::OneDofTrans { axis, dist } => {
             let dist_val = match dist {
                 SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
             };
-            let (nx, ny, nz) = {
-                let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-                if n < 1e-10 {
-                    (1.0, 0.0, 0.0)
-                } else {
-                    (axis[0] / n, axis[1] / n, axis[2] / n)
-                }
-            };
-            let translation = Vec3::new((nx * dist_val) as f32, (ny * dist_val) as f32, (nz * dist_val) as f32);
-            (translation, Quat::IDENTITY)
+            let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
+            RigidTransform::from_translation(Translation::new(
+                Dual::constant(nx * dist_val),
+                Dual::constant(ny * dist_val),
+                Dual::constant(nz * dist_val),
+            ))
         }
         OperationType::TwoDofTrans { a, b } => {
             let a_val = match a {
@@ -230,8 +237,11 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
             let b_val = match b {
                 SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
             };
-            let translation = Vec3::new(a_val as f32, b_val as f32, 0.0);
-            (translation, Quat::IDENTITY)
+            RigidTransform::from_translation(Translation::new(
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(0.0),
+            ))
         }
         OperationType::ThreeDofTrans { a, b, c } => {
             let a_val = match a {
@@ -243,29 +253,69 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
             let c_val = match c {
                 SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
             };
-            let translation = Vec3::new(a_val as f32, b_val as f32, c_val as f32);
-            (translation, Quat::IDENTITY)
+            RigidTransform::from_translation(Translation::new(
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(c_val),
+            ))
         }
         OperationType::OneDofRot { axis, angle } => {
             let angle_val = match angle {
                 SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
             };
-            let (nx, ny, nz) = {
-                let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-                if n < 1e-10 {
-                    (1.0, 0.0, 0.0)
-                } else {
-                    (axis[0] / n, axis[1] / n, axis[2] / n)
-                }
+            let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
+            RigidTransform::from_rotation(Quaternion::exp(&[
+                Dual::constant(nx) * Dual::constant(angle_val),
+                Dual::constant(ny) * Dual::constant(angle_val),
+                Dual::constant(nz) * Dual::constant(angle_val),
+            ]))
+        }
+        OperationType::TwoDofRot { a, b } => {
+            let a_val = match a {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
             };
-            // Simplified rotation - just return identity for now
-            (Vec3::ZERO, Quat::IDENTITY)
+            let b_val = match b {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            RigidTransform::from_rotation(Quaternion::exp(&[
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(0.0),
+            ]))
         }
-        OperationType::TwoDofRot { .. } | OperationType::ThreeDofRot { .. } => {
-            // Simplified - return identity
-            (Vec3::ZERO, Quat::IDENTITY)
+        OperationType::ThreeDofRot { a, b, c } => {
+            let a_val = match a {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let b_val = match b {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            let c_val = match c {
+                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+            };
+            RigidTransform::from_rotation(Quaternion::exp(&[
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(c_val),
+            ]))
         }
-    }
+    };
+    
+    // Extract translation and rotation from RigidTransform
+    let translation = Vec3::new(
+        transform.translation.x.value() as f32,
+        transform.translation.y.value() as f32,
+        transform.translation.z.value() as f32,
+    );
+    
+    let quat = Quat::from_xyzw(
+        transform.rotation.x.value() as f32,
+        transform.rotation.y.value() as f32,
+        transform.rotation.z.value() as f32,
+        transform.rotation.w.value() as f32,
+    );
+    
+    (translation, quat)
 }
 
 fn render_solved_system(

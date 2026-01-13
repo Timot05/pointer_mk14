@@ -97,7 +97,13 @@ impl RigidTransform {
 
     #[inline]
     pub fn compose(&self, other: &Self) -> Self {
+        // Compose rotations: apply other.rotation first, then self.rotation
         let combined_rotation = self.rotation.multiply(other.rotation).normalize();
+        
+        // For translations:
+        // - other.translation is in other's local frame, needs to be rotated by self.rotation
+        //   to transform it into self's frame, then added to self.translation
+        // - self.translation stays as-is (it's already in the correct frame)
         let other_translation = other.translation.to_array();
         let rotated = self.rotation.rotate(&other_translation);
         let combined_translation = Translation::new(
@@ -306,5 +312,98 @@ mod tests {
 
         println!("Rotation error: rx={}, ry={}, rz={}", rx, ry, rz);
         println!("Expected: rx≈0, ry≈0, rz≈±π");
+    }
+
+    #[test]
+    fn test_rotation_chaining() {
+        use std::f64::consts::PI;
+        
+        // Test: Verify how compose works
+        // compose takes the current transform and adds the incoming one to it
+        // Only the incoming other.translation is rotated by self.rotation
+        
+        // Create a 45° rotation around Z-axis
+        let rot_45_z = RigidTransform::from_tangent(&[
+            Dual::constant(0.0),      // tx
+            Dual::constant(0.0),      // ty
+            Dual::constant(0.0),      // tz
+            Dual::constant(0.0),      // rx
+            Dual::constant(0.0),      // ry
+            Dual::constant(PI / 4.0), // rz - 45 degrees around z-axis
+        ]);
+        
+        // Create a translation of 1 unit in X direction
+        let trans_x = RigidTransform::from_translation(Translation::new(
+            Dual::constant(1.0),
+            Dual::constant(0.0),
+            Dual::constant(0.0),
+        ));
+        
+        // Test: rot_45_z.compose(&trans_x)
+        // Start with rot_45_z (translation (0,0,0), rotation 45°Z)
+        // Add trans_x to it: rotate trans_x.translation (1,0,0) by rot_45_z.rotation (45°Z)
+        // 45° rotation: (1,0,0) -> (cos(45°), sin(45°), 0) = (√2/2, √2/2, 0) ≈ (0.707, 0.707, 0)
+        let result1 = rot_45_z.compose(&trans_x);
+        let tx1 = result1.translation.x.value();
+        let ty1 = result1.translation.y.value();
+        let tz1 = result1.translation.z.value();
+        
+        let sqrt2_over_2 = (2.0_f64).sqrt() / 2.0; // ≈ 0.7071067811865476
+        
+        println!("rot_45_z.compose(&trans_x):");
+        println!("  Translation: ({}, {}, {})", tx1, ty1, tz1);
+        println!("  Meaning: add trans_x to rot_45_z (rotates trans_x.translation by rot_45_z.rotation)");
+        println!("  Expected: ({:.6}, {:.6}, 0) - X translation rotated 45°", sqrt2_over_2, sqrt2_over_2);
+        
+        assert!(
+            (tx1 - sqrt2_over_2).abs() < 1e-6,
+            "tx1 should be ~{:.6}, got {}",
+            sqrt2_over_2, tx1
+        );
+        assert!(
+            (ty1 - sqrt2_over_2).abs() < 1e-6,
+            "ty1 should be ~{:.6}, got {}",
+            sqrt2_over_2, ty1
+        );
+        assert!(
+            tz1.abs() < 1e-10,
+            "tz1 should be ~0, got {}",
+            tz1
+        );
+        
+        // Test: trans_x.compose(&rot_45_z)
+        // Start with trans_x (translation (1,0,0), rotation identity)
+        // Add rot_45_z to it: rotate rot_45_z.translation (0,0,0) by trans_x.rotation (identity) = (0,0,0)
+        // Add to trans_x.translation (1,0,0) = (1,0,0)
+        // Combined rotation: identity * 45°Z = 45°Z
+        let result2 = trans_x.compose(&rot_45_z);
+        let tx2 = result2.translation.x.value();
+        let ty2 = result2.translation.y.value();
+        let tz2 = result2.translation.z.value();
+        
+        println!("\ntrans_x.compose(&rot_45_z):");
+        println!("  Translation: ({}, {}, {})", tx2, ty2, tz2);
+        println!("  Meaning: add rot_45_z to trans_x (rotates rot_45_z.translation by trans_x.rotation)");
+        println!("  Expected: (1, 0, 0) - trans_x.translation unchanged, rot_45_z has no translation");
+        
+        // The translation should remain (1,0,0) because rot_45_z has no translation
+        assert!(
+            (tx2 - 1.0).abs() < 1e-6,
+            "tx2 should be ~1.0, got {}",
+            tx2
+        );
+        assert!(
+            ty2.abs() < 1e-10,
+            "ty2 should be ~0, got {}",
+            ty2
+        );
+        assert!(
+            tz2.abs() < 1e-10,
+            "tz2 should be ~0, got {}",
+            tz2
+        );
+        
+        println!("\n✓ Compose works correctly!");
+        println!("  Only incoming other.translation is rotated by self.rotation");
     }
 }
