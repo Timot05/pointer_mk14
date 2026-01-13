@@ -8,35 +8,27 @@ let kneePitch = free ()
 
 // Pitch roll origin
 let pitchRollTemp = tie (tz 0.08) footOrigin
-// let pitchRollOrigin = compose (ax footRoll) pitchRollTemp
+let pitchRollOrigin = compose (ax footRoll) pitchRollTemp
 
 // Calf piston arrival
-let calfPistonTemp1 = compose (ay 0.3490658504) pitchRollTemp
+let calfPistonTemp1 = compose (ay 0.3490658504) pitchRollOrigin
 let calfPistonTemp2 = compose (tx -0.05) calfPistonTemp1
 let calfPistonArrival = compose (ty 0.02) calfPistonTemp2
 let calfPistonArrivalRight = compose (ty -0.02) calfPistonTemp2
 
-let trans1 = free ()
-let trans2 = free ()
-let trans3 = free ()
+// calf origin
+let calfOrigin = compose (tz 0.02) pitchRollOrigin
+let calfOrigin2 = compose (ay footPitch) calfOrigin
 
-let test = compose (three_dof_translation trans1 trans2 trans3) origin
+// Knee origin
+let knee = compose (ay 0.1745329252) calfOrigin2
+let knee2 = compose (tz 0.5) knee
 
-let collapseTest = collapse test calfPistonArrival
-
-// // calf origin
-// let calfOrigin = compose (tz 0.02) pitchRollOrigin
-// let calfOrigin2 = compose (ay footPitch) calfOrigin
-
-// // Knee origin
-// let knee = compose (ay 0.1745329252) calfOrigin2
-// let knee2 = compose (tz 0.5) knee
-
-// // Calf piston start
-// let pistonStart1 = compose (ay 0.1745329252) knee2
-// let pistonStart2 = compose (tz -0.1) pistonStart1
-// let pistonRef = compose (ty 0.02) pistonStart2
-// let pistonRefRight = compose (ty -0.02) pistonStart2
+// Calf piston start
+let pistonStart1 = compose (ay 0.1745329252) knee2
+let pistonStart2 = compose (tz -0.1) pistonStart1
+let pistonRef = compose (ty 0.02) pistonStart2
+let pistonRefRight = compose (ty -0.02) pistonStart2
 
 // // patella tibia attach point
 // let patellaAttach1 = compose (ay 40.0) knee2
