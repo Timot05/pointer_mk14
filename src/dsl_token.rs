@@ -24,6 +24,8 @@ pub enum Token {
     Swap,
     #[token("rotate")]
     Rotate,
+    #[token("end")]
+    End,
 
     // Operators
     #[token("->")]

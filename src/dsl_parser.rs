@@ -100,7 +100,7 @@ impl Parser {
                 let name = Ident { name: name_str, span: name_span };
                 self.expect(Token::Equals).ok()?;
                 
-                // Handle function definition: let name = fun params -> module ->
+                // Handle function definition: let name = fun params -> body end
                 if let Some(&Token::Fun) = self.peek() {
                     self.next(); // consume 'fun'
                     let param_idents: Vec<_> = std::iter::from_fn(|| {
@@ -113,24 +113,64 @@ impl Parser {
                     })
                     .collect();
                     self.expect(Token::Arrow).ok()?;
-                    // After fun params ->, we expect "module ->" followed by the module body
-                    if matches!(self.peek(), Some(&Token::Module)) {
-                        self.next(); // consume 'module'
-                        self.expect(Token::Arrow).ok()?;
-                    }
-                    let body_program = self.parse_module();
-                    // For now, we'll create a lambda expression
-                    // This is a simplification - function definitions might need special handling
-                    // For multi-parameter functions, we need nested lambdas
+                    
+                    // Parse function body - can be a single expression or a block
+                    // Try to parse as a block first (multiple statements), then fall back to expression
+                    let body_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
+                    let body_expr = if matches!(self.peek(), Some(&Token::LeftBrace)) {
+                        // Block: { ... }
+                        self.next(); // consume '{'
+                        let mut block_items = Vec::new();
+                        while !matches!(self.peek(), Some(&Token::RightBrace)) && !matches!(self.peek(), Some(&Token::End)) {
+                            if let Some(item) = self.parse_item() {
+                                block_items.push(item);
+                            } else {
+                                break;
+                            }
+                        }
+                        if matches!(self.peek(), Some(&Token::RightBrace)) {
+                            self.next(); // consume '}'
+                        }
+                        // Convert block items to expression
+                        if block_items.is_empty() {
+                            Expr::Literal(Literal::Unit)
+                        } else if block_items.len() == 1 {
+                            match &block_items[0] {
+                                Item::Expr(e) => e.node.clone(),
+                                _ => Expr::Block(Block { items: block_items }),
+                            }
+                        } else {
+                            Expr::Block(Block { items: block_items })
+                        }
+                    } else {
+                        // Single expression - parse until we hit 'end'
+                        // We need to collect tokens until 'end', then parse them as an expression
+                        // For now, parse a single expression (this works for the user's example)
+                        self.parse_expr()?
+                    };
+                    
+                    // Expect 'end' keyword
+                    self.expect(Token::End).ok()?;
+                    
+                    // Build nested lambdas for multiple parameters
                     if let Some(first_param) = param_idents.first() {
-                        let body_expr = self.program_to_expr(&body_program);
-                        let body_span = Span { start: 0, end: 0 }; // TODO: track actual span
-                        // Build nested lambdas for multiple parameters
+                        let body_span = Span { start: body_start, end: self.get_current_span().end };
+                        // Build nested lambdas for multiple parameters (curried)
                         let mut lambda_expr = Expr::Lambda(first_param.clone(), Box::new(S { node: body_expr, span: body_span }));
                         for param in param_idents.iter().skip(1).rev() {
                             let inner_span = Span { start: 0, end: 0 };
                             lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: inner_span }));
                         }
+                        let value_span = Span { start, end: self.get_current_span().end };
+                        let value = S { node: lambda_expr, span: value_span };
+                        let binding = LetBinding { name, value };
+                        let binding_span = Span { start, end: self.get_current_span().end };
+                        return Some(Item::Let(S { node: binding, span: binding_span }));
+                    } else {
+                        // No parameters - just return the body as a function that takes unit
+                        let body_span = Span { start: body_start, end: self.get_current_span().end };
+                        let unit_param = Ident { name: "_".to_string(), span: body_span };
+                        let lambda_expr = Expr::Lambda(unit_param, Box::new(S { node: body_expr, span: body_span }));
                         let value_span = Span { start, end: self.get_current_span().end };
                         let value = S { node: lambda_expr, span: value_span };
                         let binding = LetBinding { name, value };
@@ -235,7 +275,8 @@ impl Parser {
                 Some(&Token::Dup) |
                 Some(&Token::Drop) |
                 Some(&Token::Swap) |
-                Some(&Token::Rotate) => true,
+                Some(&Token::Rotate) |
+                Some(&Token::End) => true,
                 Some(&Token::Equals) |
                 Some(&Token::Arrow) => true,
                 None => true,

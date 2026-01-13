@@ -1,3 +1,11 @@
+let twoAxisGimbal = fun atPos ->
+    compose (ax (free ())) (compose (ay (free ())) atPos)
+end
+
+let threeAxisGimbal = fun atPos ->
+    compose (ax (free ())) (compose (ay (free ())) (compose (az (free ())) atPos))
+end
+
 // Leg model converted to new conventions
 let footOrigin = origin
 
@@ -13,7 +21,7 @@ let pitchRollOrigin = compose (ax footRoll) pitchRollTemp
 // Calf piston arrival
 let calfPistonTemp1 = compose (ay 0.3490658504) pitchRollOrigin
 let calfPistonTemp2 = compose (tx -0.05) calfPistonTemp1
-let calfPistonArrival = compose (ty 0.02) calfPistonTemp2
+let calfPistonArrivalLeft = compose (ty 0.02) calfPistonTemp2
 let calfPistonArrivalRight = compose (ty -0.02) calfPistonTemp2
 
 // calf origin
@@ -29,6 +37,18 @@ let pistonStart1 = compose (ay 0.1745329252) knee2
 let pistonStart2 = compose (tz -0.1) pistonStart1
 let pistonRef = compose (ty 0.02) pistonStart2
 let pistonRefRight = compose (ty -0.02) pistonStart2
+
+let gimbalRight = threeAxisGimbal pistonRefRight
+let pistonRight = compose (tz (free ())) gimbalRight
+let arrivalRight = twoAxisGimbal pistonRight
+
+let connectedRight = collapse calfPistonArrivalRight arrivalRight
+
+let gimbalLeft = threeAxisGimbal pistonRef
+let pistonLeft = compose (tz (free ())) gimbalLeft
+let arrivalLeft = twoAxisGimbal pistonLeft
+
+let connectedLeft = collapse calfPistonArrivalLeft arrivalLeft
 
 // // patella tibia attach point
 // let patellaAttach1 = compose (ay 40.0) knee2
