@@ -34,10 +34,6 @@ name = "pointer_mk14"
 path = "src/main.rs"
 
 [[bin]]
-name = "gradient_viewer_2"
-path = "src/frontend.rs"
-
-[[bin]]
 name = "direction_selector"
 path = "src/direction_selector.rs"
 
