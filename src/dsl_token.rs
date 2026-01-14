@@ -46,6 +46,8 @@ pub enum Token {
     Semicolon,
     #[token(",")]
     Comma,
+    #[token("?")]
+    Question,
 
     // Identifiers (must come after keywords to avoid conflicts)
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]

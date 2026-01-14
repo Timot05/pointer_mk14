@@ -64,18 +64,24 @@ fn load_and_solve_file(file_path: &str) -> anyhow::Result<pointer_mk14::model::S
         }
     }
     let num_vars = var_ids.len();
-    println!("System has {} variables", num_vars);
-    
-    let num_nodes = system.nodes.len();
-    let num_node_vars = num_nodes * 6;
-    let total_vars = num_vars + num_node_vars;
-    
+
+    // Count Position nodes (only these have position variables)
+    let num_position_nodes = system.nodes.iter()
+        .filter(|(node, _)| matches!(node, Node::Position { .. }))
+        .count();
+
+    println!("System has {} free variables and {} position nodes", num_vars, num_position_nodes);
+
+    let num_position_vars = num_position_nodes * 6;
+    let total_vars = num_vars + num_position_vars;
+
     let mut initial_values = vec![0.0; total_vars];
     // Initialize all variables to 0.0 (they can be adjusted via solve_mask if needed)
-    
+
     let mut solve_mask = vec![true; total_vars];
+    // Fix origin (first Position node, which should be at index 0)
     for i in 0..6 {
-        solve_mask[num_vars + i] = false; // Fix origin
+        solve_mask[num_vars + i] = false; // Fix first position node (origin)
     }
     
     let solved_system = solve_system(&system, &initial_values, &solve_mask, None)

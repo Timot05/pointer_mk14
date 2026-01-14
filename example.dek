@@ -1,18 +1,18 @@
 let twoAxisGimbal = fun atPos ->
-    ax (free ()) (ay (free ()) atPos)
+    ax ? (ay ? atPos)
 end
 
 let threeAxisGimbal = fun atPos ->
-    ax (free ()) (ay (free ()) (az (free ()) atPos))
+    ax ? (ay ? (az ? atPos))
 end
 
 // Leg model converted to new conventions
 let footOrigin = origin
 
 // Define free variables
-let footRoll = free ()
-let footPitch = free ()
-let kneePitch = 0
+let footRoll = ?
+let footPitch = ?
+let kneePitch = ?
 
 // Pitch roll origin
 let pitchRollTemp = tz 0.08 footOrigin
@@ -39,13 +39,13 @@ let pistonRef = ty 0.02 pistonStart2
 let pistonRefRight = ty -0.02 pistonStart2
 
 let gimbalRight = threeAxisGimbal pistonRefRight
-let pistonRight = tz (free ()) gimbalRight
+let pistonRight = tz ? gimbalRight
 let arrivalRight = twoAxisGimbal pistonRight
 
 let connectedRight = collapse calfPistonArrivalRight arrivalRight
 
 let gimbalLeft = threeAxisGimbal pistonRef
-let pistonLeft = tz (free ()) gimbalLeft
+let pistonLeft = tz ? gimbalLeft
 let arrivalLeft = twoAxisGimbal pistonLeft
 
 let connectedLeft = collapse calfPistonArrivalLeft arrivalLeft
@@ -58,14 +58,14 @@ let patellaAttachPoint = tx 0.08 patellaAttach1
 let transfer1 = ay kneePitch knee2
 let transfer2 = ay -0.1745329252 transfer1
 let transfer3 = tz 0.05 transfer2
-let transferAngle = free ()
+let transferAngle = ?
 let transferOrigin = ay transferAngle transfer3
 
 // patella origin
 let patella1 = tx 0.1 transferOrigin
-let patellaAngle = free ()
+let patellaAngle = ?
 let patellaOrigin = ay patellaAngle patella1
-let patellaCollapse1 = ay (free ()) (tz -0.12 patellaOrigin)
+let patellaCollapse1 = ay ? (tz -0.12 patellaOrigin)
 let patellaEnd = collapse patellaAttachPoint patellaCollapse1
 
 // thigh origin
@@ -76,7 +76,7 @@ let thighOrigin = tz 0.5 thigh2
 // Thigh piston
 let thighPiston1 = ay -0.3 thighOrigin
 let thighPiston2 = tz -0.08 thighPiston1
-let thighPistonOrigin = ay (free ()) thighPiston2
-let thighPistonRod = tz (free ()) thighPistonOrigin
-let thighPistonEnd = ay (free ()) thighPistonRod
+let thighPistonOrigin = ay ? thighPiston2
+let thighPistonRod = tz ? thighPistonOrigin
+let thighPistonEnd = ay ? thighPistonRod
 let thighPiston = collapse patellaOrigin thighPistonEnd

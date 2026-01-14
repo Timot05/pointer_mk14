@@ -3,7 +3,7 @@ use crate::quaternion::Quaternion;
 use crate::rigid_transform::{RigidTransform, error_between, mean_rigid_transform};
 use crate::translation::Translation as DualTranslation;
 use crate::model::{System, Unsolved, Solved, Node, OperationType, Value, NodeId, VarId, SolvedValue, SolvedPosition};
-use nalgebra::linalg::LU;
+use nalgebra::linalg::{LU, Cholesky};
 use nalgebra::{DMatrix, DVector};
 use std::collections::{HashMap, HashSet};
 
@@ -83,8 +83,11 @@ fn eval_op(op: &OperationType<Value>, var_map: &HashMap<VarId, usize>, x: &[Dual
     }
 }
 
-fn get_node_position(node_id: NodeId, num_vars: usize, x: &[Dual]) -> RigidTransform {
-    let offset = num_vars + node_id.0 * 6;
+fn get_node_position(node_id: NodeId, num_vars: usize, position_node_map: &HashMap<usize, usize>, x: &[Dual]) -> RigidTransform {
+    // Only Position nodes have position variables allocated
+    let position_idx = position_node_map.get(&node_id.0)
+        .expect("Node should be a Position node with allocated variables");
+    let offset = num_vars + position_idx * 6;
     let translation = DualTranslation::new(x[offset], x[offset + 1], x[offset + 2]);
     let rotation = Quaternion::exp(&[x[offset + 3], x[offset + 4], x[offset + 5]]);
     RigidTransform::new(rotation, translation)
@@ -153,9 +156,10 @@ fn apply_operation_chain(
     system: &System<Unsolved>,
     var_map: &HashMap<VarId, usize>,
     num_vars: usize,
+    position_node_map: &HashMap<usize, usize>,
     x: &[Dual],
 ) -> RigidTransform {
-    let start_pos = get_node_position(chain.start_node, num_vars, x);
+    let start_pos = get_node_position(chain.start_node, num_vars, position_node_map, x);
     chain.operation_nodes.iter().fold(start_pos, |acc, &op_node_id| {
         let node = &system.nodes[op_node_id.0].0;
         if let Node::Operation { op_type, .. } = node {
@@ -165,6 +169,22 @@ fn apply_operation_chain(
             acc // Should not happen, but handle gracefully
         }
     })
+}
+
+/// Builds a map from Position node ID to position variable index in the solver state vector
+/// Only Position nodes get position variables allocated
+fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
+    let mut position_map = HashMap::new();
+    let mut position_idx = 0;
+
+    for (node_id, (node, _)) in system.nodes.iter().enumerate() {
+        if matches!(node, Node::Position { .. }) {
+            position_map.insert(node_id, position_idx);
+            position_idx += 1;
+        }
+    }
+
+    position_map
 }
 
 /// Builds a map from VarId to variable index in the solver state vector
@@ -221,6 +241,7 @@ fn make_residual_fn(
     system: System<Unsolved>,
     var_map: HashMap<VarId, usize>,
     num_vars: usize,
+    position_node_map: HashMap<usize, usize>,
 ) -> Result<impl Fn(&[Dual]) -> Vec<Dual> + 'static, String> {
     let chain_cache = build_operation_chain_map(&system)?;
 
@@ -237,7 +258,7 @@ fn make_residual_fn(
                         .iter()
                         .filter_map(|&prev_node_id| {
                             if let Some(chain) = chain_cache.get(&prev_node_id.0) {
-                                Some(apply_operation_chain(chain, &system, &var_map, num_vars, x))
+                                Some(apply_operation_chain(chain, &system, &var_map, num_vars, &position_node_map, x))
                             } else {
                                 eprintln!(
                                     "Node {} referenced by position node {} missing from chain cache",
@@ -247,7 +268,7 @@ fn make_residual_fn(
                                 None
                             }
                         })
-                        .chain(Some(get_node_position(NodeId(idx), num_vars, x)))
+                        .chain(Some(get_node_position(NodeId(idx), num_vars, &position_node_map, x)))
                         .collect();
 
                     if transforms.len() <= 1 {
@@ -319,7 +340,14 @@ fn solve_linear_system(matrix: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVec
     if matrix.nrows() == 0 || matrix.ncols() == 0 {
         return Some(DVector::from_element(rhs.len(), 0.0));
     }
-    LU::new(matrix.clone()).solve(rhs)
+    // Use Cholesky decomposition since J^T*J + λI is symmetric positive definite
+    // This is ~2x faster than LU decomposition
+    if let Some(chol) = Cholesky::new(matrix.clone()) {
+        Some(chol.solve(rhs))
+    } else {
+        // Fallback to LU if Cholesky fails (shouldn't happen with proper λ)
+        LU::new(matrix.clone()).solve(rhs)
+    }
 }
 
 /// Helper to convert Value to SolvedValue
@@ -342,7 +370,9 @@ pub fn build_solved_system(
 ) -> Result<System<Solved>, String> {
     let var_map = build_var_map(system);
     let num_vars = var_map.len();
-    
+
+    let position_node_map = build_position_node_map(system);
+
     // Convert f64 values to Dual for evaluation
     let solved_values_dual: Vec<Dual> = solver_result
         .values
@@ -350,13 +380,29 @@ pub fn build_solved_system(
         .map(|&v| Dual::constant(v))
         .collect();
 
+    // Build chain cache to compute Operation node positions
+    let chain_cache = build_operation_chain_map(system)?;
+
     // Compute positions for all nodes
     let solved_nodes: Vec<(Node<OperationType<SolvedValue>, SolvedPosition>, Option<String>)> = system
         .nodes
         .iter()
         .enumerate()
         .map(|(idx, (node, name))| {
-            let position = get_node_position(NodeId(idx), num_vars, &solved_values_dual);
+            let position = match node {
+                Node::Position { .. } => {
+                    // Position nodes have their own variables
+                    get_node_position(NodeId(idx), num_vars, &position_node_map, &solved_values_dual)
+                }
+                Node::Operation { .. } => {
+                    // Operation nodes compute position from their chain
+                    if let Some(chain) = chain_cache.get(&idx) {
+                        apply_operation_chain(chain, system, &var_map, num_vars, &position_node_map, &solved_values_dual)
+                    } else {
+                        panic!("Operation node {} not found in chain cache", idx);
+                    }
+                }
+            };
             
             let solved_node = match node {
                 Node::Position { previous, .. } => {
@@ -452,12 +498,17 @@ pub fn build_gauss_newton_solver(
 ) -> Result<impl Fn(&[f64], &[bool]) -> Result<SolverResult, String> + 'static, String> {
     let var_map = build_var_map(system);
     let num_vars = var_map.len();
-    
+
+    let position_node_map = build_position_node_map(system);
+    let num_position_nodes = position_node_map.len();
+
+    println!("System has {} free variables and {} position nodes", num_vars, num_position_nodes);
+
     // Clone system for the residual function (it needs to own it)
     let system_clone = System::new_unsolved(system.nodes.clone());
-    
+
     // we precompute the residual function to avoid recomputing it for each solve
-    let residual_fn = make_residual_fn(system_clone, var_map, num_vars)?;
+    let residual_fn = make_residual_fn(system_clone, var_map, num_vars, position_node_map)?;
     let config_clone = config.clone();
 
     // this function should run at 60 fps bascially.
@@ -562,10 +613,14 @@ fn inner_gauss_newton_solve(
         let mut step_converged = false;
 
         for _ in 0..config.max_retries {
-            let mut h = jtj.clone();
-            h += DMatrix::identity(n, n) * lam_try;
-
             let linear_solve_start = std::time::Instant::now();
+            // Compute H = J^T*J + λI efficiently
+            // Add damping to diagonal directly instead of creating identity matrix
+            let mut h = jtj.clone();
+            for i in 0..n {
+                h[(i, i)] += lam_try;
+            }
+
             let delta_opt = solve_linear_system(&h, &jtr);
             total_linear_solve_time += linear_solve_start.elapsed();
 
@@ -740,20 +795,20 @@ mod tests {
         );
 
         let system = System::new_unsolved(vec![origin, op1, op2, op3, end]);
-        
-        // Initial values: variable = 1.0, and node positions (6 DOF per node)
-        // We have 1 variable + 5 nodes * 6 DOF = 31 total
+
+        // Initial values: variable = 1.0, and position node variables (6 DOF per Position node)
+        // We have 1 free variable + 2 Position nodes (origin, end) * 6 DOF = 13 total
         let num_vars = 1;
-        let num_nodes = 5;
-        let num_node_vars = num_nodes * 6;
-        let total_vars = num_vars + num_node_vars;
-        
+        let num_position_nodes = 2; // origin and end
+        let num_position_vars = num_position_nodes * 6;
+        let total_vars = num_vars + num_position_vars;
+
         let mut initial_values = vec![0.0; total_vars];
         initial_values[0] = 1.0; // Initial guess for variable
-        
-        // Solve mask: solve for the variable and all node positions except origin (which is fixed)
+
+        // Solve mask: solve for the variable and all position node variables except origin (which is fixed)
         let mut solve_mask = vec![true; total_vars];
-        // Fix origin node (first 6 DOF)
+        // Fix origin position node (first position node, first 6 DOF after free vars)
         for i in 0..6 {
             solve_mask[num_vars + i] = false;
         }
@@ -864,17 +919,18 @@ mod tests {
         );
 
         let system = System::new_unsolved(vec![origin, op1, op2, end]);
-        
+
+        // We have 1 free variable + 2 Position nodes (origin, end) * 6 DOF = 13 total
         let num_vars = 1;
-        let num_nodes = 4;
-        let num_node_vars = num_nodes * 6;
-        let total_vars = num_vars + num_node_vars;
-        
+        let num_position_nodes = 2; // origin and end
+        let num_position_vars = num_position_nodes * 6;
+        let total_vars = num_vars + num_position_vars;
+
         let mut initial_values = vec![0.0; total_vars];
         initial_values[0] = 0.5; // Initial guess
-        
+
         let mut solve_mask = vec![true; total_vars];
-        // Fix origin
+        // Fix origin position node
         for i in 0..6 {
             solve_mask[num_vars + i] = false;
         }
