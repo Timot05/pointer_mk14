@@ -13,6 +13,7 @@ fn main() {
         ("Stack top", "."),
         ("Parentheses", "(x + y)"),
         ("Multiple statements", "let a = 1\nlet b = 2\nlet c = a + b"),
+        ("Multiline with top-level expression", "let footOrigin = origin\nlet prev = tx 0.1 footOrigin\ntz 0.2 prev"),
     ];
 
     for (name, input) in test_cases {

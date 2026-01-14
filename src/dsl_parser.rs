@@ -72,14 +72,22 @@ impl Parser {
         }
     }
 
+    fn skip_newlines(&mut self) {
+        while matches!(self.peek(), Some(&Token::Newline)) {
+            self.next();
+        }
+    }
+
+    fn skip_separators(&mut self) {
+        while matches!(self.peek(), Some(&Token::Newline) | Some(&Token::Semicolon)) {
+            self.next();
+        }
+    }
+
     fn parse_module(&mut self) -> Program {
         let mut items = Vec::new();
         loop {
-            // Skip any leading whitespace/newlines
-            while matches!(self.peek(), Some(&Token::Semicolon)) {
-                self.next(); // consume ';'
-            }
-            
+            self.skip_separators();
             if let Some(item) = self.parse_item() {
                 items.push(item);
             } else {
@@ -99,6 +107,7 @@ impl Parser {
                 let name_span = self.get_current_span();
                 let name = Ident { name: name_str, span: name_span };
                 self.expect(Token::Equals).ok()?;
+                self.skip_newlines();
                 
                 // Handle function definition: let name = fun params -> body end
                 if let Some(&Token::Fun) = self.peek() {
@@ -113,24 +122,32 @@ impl Parser {
                     })
                     .collect();
                     self.expect(Token::Arrow).ok()?;
+                    self.skip_newlines();
                     
-                    // Parse function body - can be a single expression or a block
-                    // Try to parse as a block first (multiple statements), then fall back to expression
+                    // Parse function body - can be a brace block or a soft block until 'end'
                     let body_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
                     let body_expr = if matches!(self.peek(), Some(&Token::LeftBrace)) {
                         // Block: { ... }
                         self.next(); // consume '{'
                         let mut block_items = Vec::new();
-                        while !matches!(self.peek(), Some(&Token::RightBrace)) && !matches!(self.peek(), Some(&Token::End)) {
+
+                        // IMPORTANT: skip separators inside blocks
+                        self.skip_separators();
+                        while !matches!(self.peek(), Some(&Token::RightBrace)) {
+                            if self.peek().is_none() {
+                                break; // avoid infinite loop at EOF
+                            }
                             if let Some(item) = self.parse_item() {
                                 block_items.push(item);
                             } else {
                                 break;
                             }
+                            self.skip_separators();
                         }
-                        if matches!(self.peek(), Some(&Token::RightBrace)) {
-                            self.next(); // consume '}'
-                        }
+
+                        // Require closing brace
+                        self.expect(Token::RightBrace).ok()?;
+
                         // Convert block items to expression
                         if block_items.is_empty() {
                             Expr::Literal(Literal::Unit)
@@ -143,23 +160,43 @@ impl Parser {
                             Expr::Block(Block { items: block_items })
                         }
                     } else {
-                        // Single expression - parse until we hit 'end'
-                        // We need to collect tokens until 'end', then parse them as an expression
-                        // For now, parse a single expression (this works for the user's example)
-                        self.parse_expr()?
+                        // Soft block: parse items until `end`
+                        let mut block_items = Vec::new();
+
+                        self.skip_separators();
+                        while !matches!(self.peek(), Some(&Token::End)) {
+                            if let Some(item) = self.parse_item() {
+                                block_items.push(item);
+                            } else {
+                                break;
+                            }
+                            self.skip_separators();
+                        }
+
+                        // Convert block items to expression
+                        if block_items.is_empty() {
+                            Expr::Literal(Literal::Unit)
+                        } else if block_items.len() == 1 {
+                            match &block_items[0] {
+                                Item::Expr(e) => e.node.clone(),
+                                _ => Expr::Block(Block { items: block_items }),
+                            }
+                        } else {
+                            Expr::Block(Block { items: block_items })
+                        }
                     };
                     
                     // Expect 'end' keyword
                     self.expect(Token::End).ok()?;
                     
-                    // Build nested lambdas for multiple parameters
-                    if let Some(first_param) = param_idents.first() {
+                    // Build nested lambdas for multiple parameters (curried)
+                    // For `fun x y z -> body`, we want: Lambda(x, Lambda(y, Lambda(z, body)))
+                    if !param_idents.is_empty() {
                         let body_span = Span { start: body_start, end: self.get_current_span().end };
-                        // Build nested lambdas for multiple parameters (curried)
-                        let mut lambda_expr = Expr::Lambda(first_param.clone(), Box::new(S { node: body_expr, span: body_span }));
-                        for param in param_idents.iter().skip(1).rev() {
-                            let inner_span = Span { start: 0, end: 0 };
-                            lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: inner_span }));
+                        // Build from innermost to outermost
+                        let mut lambda_expr = body_expr;
+                        for param in param_idents.iter().rev() {
+                            lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: body_span }));
                         }
                         let value_span = Span { start, end: self.get_current_span().end };
                         let value = S { node: lambda_expr, span: value_span };
@@ -211,10 +248,6 @@ impl Parser {
                 // Try to parse as expression statement
                 let expr = self.parse_expr()?;
                 let expr_span = self.get_current_span();
-                // Consume semicolon if present (but don't require it)
-                if self.peek() == Some(&Token::Semicolon) {
-                    self.next(); // consume ';'
-                }
                 Some(Item::Expr(S { node: expr, span: expr_span }))
             }
         }
@@ -256,35 +289,49 @@ impl Parser {
         self.parse_application()
     }
     
+    // Helper: check if a token can start an expression atom
+    fn can_start_expr_atom(tok: Option<&Token>) -> bool {
+        matches!(tok,
+            Some(Token::Identifier(_)) |
+            Some(Token::Float(_)) |
+            Some(Token::Integer(_)) |
+            Some(Token::String(_)) |
+            Some(Token::LeftParen) |
+            Some(Token::Dot)
+        )
+    }
+    
     // Parse function application: f arg1 arg2 arg3
     // This handles space-separated function arguments and converts to nested Apply
     fn parse_application(&mut self) -> Option<Expr> {
         let mut func_expr = self.parse_binary_expr()?;
-        
+
         // Collect space-separated arguments
-        // Stop at: semicolon, keywords that start statements, assignment, arrows, or end of input
+        // IMPORTANT: Stop at newlines to prevent multi-line function applications
         loop {
-            // Check if we should stop collecting arguments
-            let should_stop = match self.peek() {
-                Some(&Token::Semicolon) => true,
-                Some(&Token::Let) | 
-                Some(&Token::Module) | 
+            match self.peek() {
+                Some(&Token::Semicolon) |
+                Some(&Token::End) |
+                Some(&Token::RightParen) |
+                Some(&Token::RightBrace) |
+                Some(&Token::RightBracket) |
+                Some(&Token::Equals) |
+                Some(&Token::Arrow) |
+                Some(&Token::Newline) => break,  // Stop at newlines
+                
+                // Stop at item-starters at top-level
+                Some(&Token::Let) |
+                Some(&Token::Module) |
                 Some(&Token::Fun) |
                 Some(&Token::Open) |
                 Some(&Token::Publish) |
                 Some(&Token::Dup) |
                 Some(&Token::Drop) |
                 Some(&Token::Swap) |
-                Some(&Token::Rotate) |
-                Some(&Token::End) => true,
-                Some(&Token::Equals) |
-                Some(&Token::Arrow) => true,
-                None => true,
-                _ => false,
-            };
-            
-            if should_stop {
-                break;
+                Some(&Token::Rotate) => break,
+                
+                None => break,
+                _ => {}
             }
             
             // Try to parse an argument
@@ -348,6 +395,11 @@ impl Parser {
     }
 
     fn parse_unary_expr(&mut self) -> Option<Expr> {
+        // Don't parse 'end' as an expression - it's a keyword
+        if matches!(self.peek(), Some(&Token::End)) {
+            return None;
+        }
+        
         let tok = self.peek()?.clone();
         match tok {
             Token::LeftParen => {
@@ -422,11 +474,167 @@ impl Parser {
 pub fn parse(input: &str) -> Result<Program, Vec<ParseError>> {
     let mut parser = Parser::new(input);
     let program = parser.parse_module();
-    
+
     if parser.errors.is_empty() {
         Ok(program)
     } else {
         Err(parser.errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_simple_let() {
+        let input = "let x = 42";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+        assert_eq!(program.items.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_function_single_param() {
+        let input = "let f = fun x -> x end";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+        assert_eq!(program.items.len(), 1);
+
+        // Check that it's a let binding
+        if let Item::Let(binding) = &program.items[0] {
+            // Check that value is a lambda
+            if let Expr::Lambda(param, body) = &binding.node.value.node {
+                assert_eq!(param.name, "x");
+                // Body should be Variable(x)
+                if let Expr::Variable(var) = &body.node {
+                    assert_eq!(var.name, "x");
+                } else {
+                    panic!("Expected body to be Variable, got {:?}", body.node);
+                }
+            } else {
+                panic!("Expected Lambda expression");
+            }
+        } else {
+            panic!("Expected Let item");
+        }
+    }
+
+    #[test]
+    fn test_parse_function_multi_param() {
+        let input = "let add = fun x y -> x end";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        // Should parse as: Lambda(x, Lambda(y, Variable(x)))
+        if let Item::Let(binding) = &program.items[0] {
+            if let Expr::Lambda(param1, body1) = &binding.node.value.node {
+                assert_eq!(param1.name, "x");
+                // body1 should be Lambda(y, ...)
+                if let Expr::Lambda(param2, body2) = &body1.node {
+                    assert_eq!(param2.name, "y");
+                    // body2 should be Variable(x)
+                    if let Expr::Variable(var) = &body2.node {
+                        assert_eq!(var.name, "x");
+                    } else {
+                        panic!("Expected Variable(x), got {:?}", body2.node);
+                    }
+                } else {
+                    panic!("Expected Lambda(y, ...), got {:?}", body1.node);
+                }
+            } else {
+                panic!("Expected Lambda(x, ...)");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_function_application() {
+        let input = "let result = f 10";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        if let Item::Let(binding) = &program.items[0] {
+            // Value should be Apply(f, 10)
+            if let Expr::Apply(func, arg) = &binding.node.value.node {
+                if let Expr::Variable(var) = &func.node {
+                    assert_eq!(var.name, "f");
+                }
+                if let Expr::Literal(Literal::Number(n)) = &arg.node {
+                    assert_eq!(*n, 10.0);
+                }
+            } else {
+                panic!("Expected Apply expression");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_nested_application() {
+        let input = "let result = f 10 20";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        // Should parse as Apply(Apply(f, 10), 20)
+        if let Item::Let(binding) = &program.items[0] {
+            if let Expr::Apply(outer_func, arg2) = &binding.node.value.node {
+                // outer_func should be Apply(f, 10)
+                if let Expr::Apply(inner_func, arg1) = &outer_func.node {
+                    if let Expr::Variable(var) = &inner_func.node {
+                        assert_eq!(var.name, "f");
+                    }
+                    if let Expr::Literal(Literal::Number(n)) = &arg1.node {
+                        assert_eq!(*n, 10.0);
+                    }
+                }
+                if let Expr::Literal(Literal::Number(n)) = &arg2.node {
+                    assert_eq!(*n, 20.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_stack_top() {
+        let input = "let x = .";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        if let Item::Let(binding) = &program.items[0] {
+            if let Expr::StackTop = &binding.node.value.node {
+                // Success
+            } else {
+                panic!("Expected StackTop expression");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_binary_ops() {
+        let input = "let result = x + y";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        if let Item::Let(binding) = &program.items[0] {
+            if let Expr::Infix { lhs, rhs, op } = &binding.node.value.node {
+                assert!(matches!(op, InfixOp::Add));
+                if let Expr::Variable(var) = &lhs.node {
+                    assert_eq!(var.name, "x");
+                }
+                if let Expr::Variable(var) = &rhs.node {
+                    assert_eq!(var.name, "y");
+                }
+            } else {
+                panic!("Expected Infix expression");
+            }
+        }
     }
 }
 

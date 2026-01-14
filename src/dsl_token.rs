@@ -1,10 +1,14 @@
 use logos::Logos;
 
 #[derive(Logos, Debug, PartialEq, Clone)]
-#[logos(skip r"[ \t\n\r\f]+")] // Skip whitespace
-#[logos(skip r"//[^\n]*")] // Skip single-line comments
+#[logos(skip r"[ \t\f]+")] // Skip horizontal whitespace (spaces, tabs, form-feed)
+#[logos(skip r"\r")] // Skip CR by itself
+#[logos(skip r"//[^\n]*")] // Skip single-line comments (stops at newline, which we'll tokenize)
 #[logos(skip r"/\*([^*]|\*[^/])*\*/")] // Skip multi-line comments
 pub enum Token {
+    // Newline token - matches one or more newlines as a single token
+    #[regex(r"\n+")]
+    Newline,
     // Keywords
     #[token("let")]
     Let,
@@ -187,6 +191,7 @@ mod tests {
             tokens,
             vec![
                 Token::Let,
+                Token::Newline,
                 Token::Identifier("x".to_string()),
                 Token::Equals,
                 Token::Integer(42),
@@ -204,6 +209,7 @@ mod tests {
                 Token::Identifier("x".to_string()),
                 Token::Equals,
                 Token::Integer(42),
+                Token::Newline,
                 Token::Let,
                 Token::Identifier("y".to_string()),
                 Token::Equals,
@@ -287,6 +293,30 @@ mod tests {
                 Token::Arrow,
             ]
         );
+    }
+
+    #[test]
+    fn test_negative_numbers_in_application() {
+        // Test that negative numbers are parsed correctly in function applications
+        let tokens = tokenize("tx -0.05 .");
+        // Should be: Identifier("tx"), Float(-0.05), Dot
+        // NOT: Identifier("tx"), Minus, Float(0.05), Dot
+        println!("Tokens for 'tx -0.05 .': {:?}", tokens);
+        assert_eq!(tokens.len(), 3);
+        assert!(matches!(tokens[0], Token::Identifier(_)));
+        // Check if second token is a negative float or minus + positive float
+        match &tokens[1] {
+            Token::Float(n) => {
+                println!("  Got Float({})", n);
+                assert_eq!(*n, -0.05, "Expected -0.05 as single Float token");
+            }
+            Token::Minus => {
+                panic!("ERROR: '-0.05' was tokenized as Minus + Float instead of single Float(-0.05)");
+            }
+            other => {
+                panic!("Unexpected token: {:?}", other);
+            }
+        }
     }
 }
 

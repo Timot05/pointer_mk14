@@ -424,48 +424,6 @@ fn builtin_az() -> RtValue {
     }))
 }
 
-fn builtin_tie() -> RtValue {
-    // tie(operation, position) - position is the previous node to the operation
-    // Takes an operation (function) and a position (pose), applies the operation to the position
-    RtValue::Func(Rc::new(|_ctx, operation| {
-        match operation {
-            RtValue::Func(fun) => {
-                let fun_clone = fun.clone();
-                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, position| {
-                    let position_id = match position {
-                        RtValue::Pose(id) => id,
-                        _ => return Err("tie expects a position as second argument".into()),
-                    };
-                    // Apply the operation function to the position
-                    fun_clone(ctx, RtValue::Pose(position_id))
-                })))
-            }
-            _ => Err("tie expects an operation (function) as first argument".into()),
-        }
-    }))
-}
-
-fn builtin_compose() -> RtValue {
-    // compose(operation2, operation1) - operation1 is the previous node to operation2
-    // Takes an operation (function) and another operation (pose), applies the first to the second
-    RtValue::Func(Rc::new(|_ctx, op2| {
-        match op2 {
-            RtValue::Func(fun) => {
-                let fun_clone = fun.clone();
-                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op1| {
-                    let op1_id = match op1 {
-                        RtValue::Pose(id) => id,
-                        _ => return Err("compose expects an operation (pose) as second argument".into()),
-                    };
-                    // Apply the first operation to the second operation's result
-                    fun_clone(ctx, RtValue::Pose(op1_id))
-                })))
-            }
-            _ => Err("compose expects an operation (function) as first argument".into()),
-        }
-    }))
-}
-
 fn builtin_collapse() -> RtValue {
     // collapse(operation1, operation2) - creates a position node with both operations as previous nodes
     // Takes two operations (poses) and creates a position node where they converge
@@ -514,8 +472,6 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("ax".into(), builtin_ax());
     ctx.env.insert("ay".into(), builtin_ay());
     ctx.env.insert("az".into(), builtin_az());
-    ctx.env.insert("tie".into(), builtin_tie());
-    ctx.env.insert("compose".into(), builtin_compose());
     ctx.env.insert("collapse".into(), builtin_collapse());
 
     ctx
