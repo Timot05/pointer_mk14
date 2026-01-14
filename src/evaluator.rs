@@ -101,10 +101,16 @@ impl Ctx {
 
 pub struct ModelBuilder {
     nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>,
+    var_names: HashMap<VarId, String>,
 }
 
 impl ModelBuilder {
-    pub fn new() -> Self { Self { nodes: vec![] } }
+    pub fn new() -> Self {
+        Self {
+            nodes: vec![],
+            var_names: HashMap::new(),
+        }
+    }
 
     pub fn push_named(&mut self, name: Option<String>, node: Node<OperationType<Value>, ()>) -> NodeId {
         let id = NodeId(self.nodes.len());
@@ -112,8 +118,18 @@ impl ModelBuilder {
         id
     }
 
+    pub fn name_var(&mut self, var_id: VarId, name: String) {
+        self.var_names.insert(var_id, name);
+    }
+
+    pub fn name_node(&mut self, node_id: NodeId, name: String) {
+        if let Some((_, node_name)) = self.nodes.get_mut(node_id.0) {
+            *node_name = Some(name);
+        }
+    }
+
     pub fn finish(self) -> System<Unsolved> {
-        System::new_unsolved(self.nodes)
+        System::new_unsolved(self.nodes, self.var_names)
     }
 }
 
@@ -496,7 +512,20 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
     match item {
         Item::Let(lb) => {
             let val = eval_expr(ctx, &lb.node.value)?;
-            ctx.env.insert(lb.node.name.name.clone(), val);
+            let name = lb.node.name.name.clone();
+
+            // Name variables and nodes based on what's being bound
+            match &val {
+                RtValue::Scalar(Value::Var(var_id)) => {
+                    ctx.builder.name_var(*var_id, name.clone());
+                }
+                RtValue::Pose(node_id) => {
+                    ctx.builder.name_node(*node_id, name.clone());
+                }
+                _ => {}
+            }
+
+            ctx.env.insert(name, val);
             Ok(())
         }
         Item::Expr(e) => {
@@ -649,6 +678,34 @@ mod tests {
 
     fn apply(func: S<Expr>, arg: S<Expr>) -> S<Expr> {
         sp(Expr::Apply(Box::new(func), Box::new(arg)))
+    }
+
+    #[test]
+    fn test_variable_and_node_naming() {
+        use crate::dsl_parser;
+
+        let source = r#"
+let myVar = ?
+let myNode = tx ? origin
+"#;
+        let program = dsl_parser::parse(source).expect("parse should succeed");
+        let system = eval_to_unsolved(&program).expect("eval should succeed");
+
+        // Check variable naming - myVar should be named
+        assert!(system.var_names.values().any(|name| name == "myVar"),
+                "myVar should be in var_names");
+
+        // Check node naming - myNode should be named
+        let my_node_found = system.nodes.iter().any(|(_, name)| {
+            name.as_ref().map(|n| n.as_str()) == Some("myNode")
+        });
+        assert!(my_node_found, "myNode should be named in the system");
+
+        // Origin should also be named
+        let origin_found = system.nodes.iter().any(|(_, name)| {
+            name.as_ref().map(|n| n.as_str()) == Some("origin")
+        });
+        assert!(origin_found, "origin should be named in the system");
     }
 
     #[test]

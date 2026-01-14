@@ -464,7 +464,7 @@ pub fn build_solved_system(
         })
         .collect();
 
-    Ok(System::new_solved(solved_nodes))
+    Ok(System::new_solved(solved_nodes, system.var_names.clone()))
 }
 
 /// Convenience function to solve a system and return the solved system
@@ -505,7 +505,7 @@ pub fn build_gauss_newton_solver(
     println!("System has {} free variables and {} position nodes", num_vars, num_position_nodes);
 
     // Clone system for the residual function (it needs to own it)
-    let system_clone = System::new_unsolved(system.nodes.clone());
+    let system_clone = System::new_unsolved(system.nodes.clone(), system.var_names.clone());
 
     // we precompute the residual function to avoid recomputing it for each solve
     let residual_fn = make_residual_fn(system_clone, var_map, num_vars, position_node_map)?;
@@ -794,7 +794,7 @@ mod tests {
             Some("end".to_string()),
         );
 
-        let system = System::new_unsolved(vec![origin, op1, op2, op3, end]);
+        let system = System::new_unsolved(vec![origin, op1, op2, op3, end], HashMap::new());
 
         // Initial values: variable = 1.0, and position node variables (6 DOF per Position node)
         // We have 1 free variable + 2 Position nodes (origin, end) * 6 DOF = 13 total
@@ -918,7 +918,7 @@ mod tests {
             Some("end".to_string()),
         );
 
-        let system = System::new_unsolved(vec![origin, op1, op2, end]);
+        let system = System::new_unsolved(vec![origin, op1, op2, end], HashMap::new());
 
         // We have 1 free variable + 2 Position nodes (origin, end) * 6 DOF = 13 total
         let num_vars = 1;

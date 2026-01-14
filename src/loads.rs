@@ -4,6 +4,7 @@ use crate::rigid_transform::{self, RigidTransform};
 use crate::translation::Translation as DualTranslation;
 use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
+use std::collections::HashMap;
 
 use crate::model::{Node, NodeId, System, Solved, SolvedValue, ConstraintType, OperationType, LockedConstraintNode};
 
@@ -572,7 +573,7 @@ mod tests {
             Some("cap".to_string()),
         );
 
-        let system = System::new_solved(vec![origin, op1, opfixed, op2, cap]);
+        let system = System::new_solved(vec![origin, op1, opfixed, op2, cap], HashMap::new());
 
         // Test the disturbance functions
         let disturbed_tfms_fn = |node_id: NodeId| -> RigidTransform {

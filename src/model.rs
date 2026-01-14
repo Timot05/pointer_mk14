@@ -1,4 +1,5 @@
 use std::marker::PhantomData;
+use std::collections::HashMap;
 use crate::rigid_transform::RigidTransform;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -75,16 +76,18 @@ impl Phase for Solved {
 
 pub struct System<P: Phase> {
     pub nodes: Vec<(Node<OperationType<P::V>, P::Pos>, Option<String>)>,
+    pub var_names: HashMap<VarId, String>,
     _phase: PhantomData<P>,
 }
 
-impl<P: Phase> Clone for System<P> 
+impl<P: Phase> Clone for System<P>
 where
     Node<OperationType<P::V>, P::Pos>: Clone,
 {
     fn clone(&self) -> Self {
         Self {
             nodes: self.nodes.clone(),
+            var_names: self.var_names.clone(),
             _phase: PhantomData,
         }
     }
@@ -92,9 +95,10 @@ where
 
 impl System<Unsolved> {
     pub fn new_unsolved(
-        nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>
+        nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>,
+        var_names: HashMap<VarId, String>,
     ) -> Self {
-        Self { nodes, _phase: PhantomData }
+        Self { nodes, var_names, _phase: PhantomData }
     }
 
     /// Optional: validate DAG, ids, arity, etc.
@@ -104,11 +108,24 @@ impl System<Unsolved> {
     }
 }
 
+impl<P: Phase> System<P> {
+    /// Get the name of a node by its ID
+    pub fn get_node_name(&self, node_id: NodeId) -> Option<&str> {
+        self.nodes.get(node_id.0).and_then(|(_, name)| name.as_deref())
+    }
+
+    /// Get the name of a variable by its ID
+    pub fn get_var_name(&self, var_id: VarId) -> Option<&str> {
+        self.var_names.get(&var_id).map(|s| s.as_str())
+    }
+}
+
 impl System<Solved> {
     pub fn new_solved(
-        nodes: Vec<(Node<OperationType<SolvedValue>, SolvedPosition>, Option<String>)>
+        nodes: Vec<(Node<OperationType<SolvedValue>, SolvedPosition>, Option<String>)>,
+        var_names: HashMap<VarId, String>,
     ) -> Self {
-        Self { nodes, _phase: PhantomData }
+        Self { nodes, var_names, _phase: PhantomData }
     }
 }
 
