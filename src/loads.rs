@@ -7,7 +7,7 @@ use nalgebra::{DMatrix, DVector};
 
 use crate::model::{
     ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue,
-    System,
+    System, VarId,
 };
 
 // -------------------------
@@ -141,7 +141,7 @@ pub fn error_between_constrained(
 
 fn get_value(value: &SolvedValue) -> f64 {
     match value {
-        SolvedValue::Free(f) | SolvedValue::Set(f) => *f,
+        SolvedValue::Free(_, f) | SolvedValue::Set(f) => *f,
     }
 }
 
@@ -203,23 +203,23 @@ pub fn op_to_rigid_transform(op: &OperationType<SolvedValue>) -> RigidTransform 
 
 pub fn is_op_free(op: &OperationType<SolvedValue>) -> bool {
     match op {
-        OperationType::OneDofRot { angle, .. } => matches!(angle, SolvedValue::Free(_)),
+        OperationType::OneDofRot { angle, .. } => matches!(angle, SolvedValue::Free(_, _)),
         OperationType::TwoDofRot { a, b } => {
-            matches!(a, SolvedValue::Free(_)) && matches!(b, SolvedValue::Free(_))
+            matches!(a, SolvedValue::Free(_, _)) && matches!(b, SolvedValue::Free(_, _))
         }
         OperationType::ThreeDofRot { a, b, c } => {
-            matches!(a, SolvedValue::Free(_))
-                && matches!(b, SolvedValue::Free(_))
-                && matches!(c, SolvedValue::Free(_))
+            matches!(a, SolvedValue::Free(_, _))
+                && matches!(b, SolvedValue::Free(_, _))
+                && matches!(c, SolvedValue::Free(_, _))
         }
-        OperationType::OneDofTrans { dist, .. } => matches!(dist, SolvedValue::Free(_)),
+        OperationType::OneDofTrans { dist, .. } => matches!(dist, SolvedValue::Free(_, _)),
         OperationType::TwoDofTrans { a, b } => {
-            matches!(a, SolvedValue::Free(_)) && matches!(b, SolvedValue::Free(_))
+            matches!(a, SolvedValue::Free(_, _)) && matches!(b, SolvedValue::Free(_, _))
         }
         OperationType::ThreeDofTrans { a, b, c } => {
-            matches!(a, SolvedValue::Free(_))
-                && matches!(b, SolvedValue::Free(_))
-                && matches!(c, SolvedValue::Free(_))
+            matches!(a, SolvedValue::Free(_, _))
+                && matches!(b, SolvedValue::Free(_, _))
+                && matches!(c, SolvedValue::Free(_, _))
         }
     }
 }
@@ -658,7 +658,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
                     axis: [1.0, 0.0, 0.0],
-                    dist: SolvedValue::Free(1.0),
+                    dist: SolvedValue::Free(VarId(0), 1.0),
                 },
                 previous: NodeId(0),
             },
@@ -682,7 +682,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 0.0, 1.0],
-                    dist: SolvedValue::Free(1.0),
+                    dist: SolvedValue::Free(VarId(0), 1.0),
                 },
                 previous: NodeId(2),
             },
@@ -779,7 +779,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 0.0, 1.0],  // Translation along Z
-                    dist: SolvedValue::Free(2.0),  // 2 units along Z
+                    dist: SolvedValue::Free(VarId(0), 2.0),  // 2 units along Z
                 },
                 previous: NodeId(0),
             },
@@ -844,7 +844,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofRot {
                     axis: [0.0, 0.0, 1.0],  // Rotation about Z
-                    angle: SolvedValue::Free(0.5),  // ~28 degrees
+                    angle: SolvedValue::Free(VarId(0), 0.5),  // ~28 degrees
                 },
                 previous: NodeId(0),
             },

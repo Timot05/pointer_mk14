@@ -269,7 +269,7 @@ mod tests {
             Dual::constant(0.0),      // tz
             Dual::constant(0.0),      // rx
             Dual::constant(0.0),      // ry
-            Dual::constant(PI + 0.1), // rz - 180 degrees around z-axis
+            Dual::constant(PI), // rz - 180 degrees around z-axis
         ]);
 
         // Compute error

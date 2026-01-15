@@ -23,7 +23,7 @@ pub enum Value {
 /// Your "solved" scalar
 #[derive(Clone, Debug)]
 pub enum SolvedValue {
-    Free(f64),
+    Free(VarId, f64),
     Set(f64),
 }
 

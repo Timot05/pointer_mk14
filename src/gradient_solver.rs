@@ -358,7 +358,7 @@ fn value_to_solved(value: &Value, var_map: &HashMap<VarId, usize>, solver_values
             let idx = var_map.get(var_id)
                 .copied()
                 .expect("Variable should be in var_map");
-            SolvedValue::Free(solver_values[idx])
+            SolvedValue::Free(*var_id, solver_values[idx])
         }
     }
 }
@@ -826,7 +826,7 @@ mod tests {
                 match op_type {
                     OperationType::OneDofTrans { dist, .. } => {
                         match dist {
-                            SolvedValue::Free(v) => {
+                            SolvedValue::Free(_, v) => {
                                 println!("Solved variable value: {}", v);
                                 // The value should be close to 1.5 (to match op3's X translation)
                                 // since op2 only moves in Y, the variable must match op3's X
@@ -933,7 +933,7 @@ mod tests {
                 match op_type {
                     OperationType::OneDofTrans { dist, .. } => {
                         match dist {
-                            SolvedValue::Free(v) => {
+                            SolvedValue::Free(_, v) => {
                                 println!("Converging chains - solved variable: {}", v);
                                 // Should be close to 1.0 (matching the constant chain)
                                 assert!((v - 1.0).abs() < 0.0001, "variable should be close to 1.0, got {}", v);

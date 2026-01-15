@@ -1,55 +1,20 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
+use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value};
 
 pub struct RuntimeConfig {
     pub free_vars: Vec<String>,
     pub vars_offset: HashMap<String, f64>,
 }
 
-fn count_free_values(system: &System<Solved>) -> usize {
-    system
-        .nodes
-        .iter()
-        .map(|(node, _)| {
-            if let Node::Operation { op_type, .. } = node {
-                match op_type {
-                    OperationType::OneDofRot { angle, .. }
-                    | OperationType::OneDofTrans { dist: angle, .. } => {
-                        matches!(angle, SolvedValue::Free(_)) as usize
-                    }
-                    OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
-                        matches!(a, SolvedValue::Free(_)) as usize
-                            + matches!(b, SolvedValue::Free(_)) as usize
-                    }
-                    OperationType::ThreeDofRot { a, b, c }
-                    | OperationType::ThreeDofTrans { a, b, c } => {
-                        matches!(a, SolvedValue::Free(_)) as usize
-                            + matches!(b, SolvedValue::Free(_)) as usize
-                            + matches!(c, SolvedValue::Free(_)) as usize
-                    }
-                }
-            } else {
-                0
-            }
-        })
-        .sum()
-}
-
 pub fn prepare_runtime_solve(
     system: &System<Solved>,
     runtime_config: &RuntimeConfig,
 ) -> Result<System<Unsolved>, String> {
-    let mut ordered_vars: Vec<(VarId, String)> = system
+    let all_names: HashSet<&str> = system
         .var_names
-        .iter()
-        .map(|(var_id, name)| (*var_id, name.clone()))
-        .collect();
-    ordered_vars.sort_by_key(|(var_id, _)| var_id.0);
-
-    let all_names: HashSet<&str> = ordered_vars
-        .iter()
-        .map(|(_, name)| name.as_str())
+        .values()
+        .map(|name| name.as_str())
         .collect();
     for name in &runtime_config.free_vars {
         if !all_names.contains(name.as_str()) {
@@ -64,36 +29,23 @@ pub fn prepare_runtime_solve(
         }
     }
 
-    let free_value_count = count_free_values(system);
-    if free_value_count != ordered_vars.len() {
-        return Err(format!(
-            "cannot map solved free values to var names: found {free_value_count} free values, but {} named vars",
-            ordered_vars.len()
-        ));
-    }
-
     let free_name_set: HashSet<&str> = runtime_config
         .free_vars
         .iter()
         .map(|name| name.as_str())
         .collect();
 
-    let mut var_iter = ordered_vars.into_iter();
-    let mut next_var = || -> Result<(VarId, String), String> {
-        var_iter.next().ok_or_else(|| {
-            "ran out of var names while mapping solved free values".to_string()
-        })
-    };
-
     let mut map_value = |value: &SolvedValue| -> Result<Value, String> {
         match value {
             SolvedValue::Set(v) => Ok(Value::Const(*v)),
-            SolvedValue::Free(v) => {
-                let (var_id, name) = next_var()?;
+            SolvedValue::Free(var_id, v) => {
+                let name = system.var_names.get(var_id).ok_or_else(|| {
+                    format!("var id {:?} missing from var_names in solved system", var_id)
+                })?;
                 if free_name_set.contains(name.as_str()) {
-                    Ok(Value::Var(var_id))
+                    Ok(Value::Var(*var_id))
                 } else {
-                    let offset = runtime_config.vars_offset.get(&name).copied().unwrap_or(0.0);
+                    let offset = runtime_config.vars_offset.get(name).copied().unwrap_or(0.0);
                     Ok(Value::Const(v + offset))
                 }
             }
@@ -143,10 +95,6 @@ pub fn prepare_runtime_solve(
             }
         };
         nodes.push((new_node, name.clone()));
-    }
-
-    if var_iter.next().is_some() {
-        return Err("unused var names remain after mapping solved free values".to_string());
     }
 
     let var_names = system

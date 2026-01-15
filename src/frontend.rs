@@ -221,7 +221,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
     let transform = match op {
         OperationType::OneDofTrans { axis, dist } => {
             let dist_val = match dist {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
             RigidTransform::from_translation(Translation::new(
@@ -232,10 +232,10 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::TwoDofTrans { a, b } => {
             let a_val = match a {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             RigidTransform::from_translation(Translation::new(
                 Dual::constant(a_val),
@@ -245,13 +245,13 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::ThreeDofTrans { a, b, c } => {
             let a_val = match a {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let c_val = match c {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             RigidTransform::from_translation(Translation::new(
                 Dual::constant(a_val),
@@ -261,7 +261,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::OneDofRot { axis, angle } => {
             let angle_val = match angle {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
             RigidTransform::from_rotation(Quaternion::exp(&[
@@ -272,10 +272,10 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::TwoDofRot { a, b } => {
             let a_val = match a {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(a_val),
@@ -285,13 +285,13 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::ThreeDofRot { a, b, c } => {
             let a_val = match a {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             let c_val = match c {
-                SolvedValue::Free(v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
             };
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(a_val),
@@ -1901,4 +1901,3 @@ fn orbit_camera_controls(
 //             });
 //         });
 // }
-
