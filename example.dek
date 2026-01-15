@@ -10,9 +10,9 @@ end
 let footOrigin = origin
 
 // Define free variables
-let footRoll = ?
-let footPitch = ?
-let kneePitch = ?
+let footRoll = 0
+let footPitch = 0
+let kneePitch = 0
 
 // Pitch roll origin
 let pitchRollTemp = tz 0.08 footOrigin

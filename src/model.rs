@@ -42,13 +42,25 @@ pub enum OperationType<V> {
 
 #[derive(Clone, Debug)]
 pub enum ConstraintType {
-    Fixed,
+    FixedPosition,
     OneDofRot { axis: [f64; 3] },
     TwoDofRot,
     ThreeDofRot,
     OneDofTrans { axis: [f64; 3] },
     TwoDofTrans,
     ThreeDofTrans,
+}
+
+pub enum ConstraintStatus {
+    Fixed,
+    Passive,
+    Active(InputType),
+}
+
+pub enum InputType {
+    OneDofInput(f64),
+    TwoDofInput(f64, f64),
+    ThreeDofInput(f64, f64, f64),
 }
 
 /// Node is generic over Op + Pos payloads
