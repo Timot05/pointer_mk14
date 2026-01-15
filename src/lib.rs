@@ -10,4 +10,4 @@ pub mod dsl_token;
 pub mod dsl_parser;
 pub mod function;
 pub mod frontend;
-// pub mod gizmo;    // Commented out - not used in simplified frontend
+pub mod runtime;

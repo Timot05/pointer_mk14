@@ -51,12 +51,14 @@ pub enum ConstraintType {
     ThreeDofTrans,
 }
 
+#[derive(Clone, Debug)]
 pub enum ConstraintStatus {
     Fixed,
     Passive,
     Active(InputType),
 }
 
+#[derive(Clone, Debug)]
 pub enum InputType {
     OneDofInput(f64),
     TwoDofInput(f64, f64),
@@ -140,7 +142,3 @@ impl System<Solved> {
         Self { nodes, var_names, _phase: PhantomData }
     }
 }
-
-
-pub type IsLocked = bool;
-pub type LockedConstraintNode = Vec<NodeId>;

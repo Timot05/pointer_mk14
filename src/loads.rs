@@ -4,14 +4,17 @@ use crate::rigid_transform::{self, RigidTransform};
 use crate::translation::Translation as DualTranslation;
 use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
-use std::collections::HashMap;
 
-use crate::model::{Node, NodeId, System, Solved, SolvedValue, ConstraintType, OperationType, LockedConstraintNode};
+use crate::model::{
+    ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue,
+    System,
+};
 
 // -------------------------
 // float vec helpers
 // -------------------------
 
+#[allow(dead_code)]
 fn dot3f(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> f64 {
     ax * bx + ay * by + az * bz
 }
@@ -86,7 +89,7 @@ fn error6_in_frame(
 pub fn error_between_constrained(
     frame: &RigidTransform,
     ct: &ConstraintType,
-    is_locked: bool,
+    cs: &ConstraintStatus,
     a: &RigidTransform,
     b: &RigidTransform,
 ) -> Vec<Dual> {
@@ -94,15 +97,15 @@ pub fn error_between_constrained(
     let dt = [e6[0], e6[1], e6[2]];
     let dr = [e6[3], e6[4], e6[5]];
 
-    // If locked, constrain all DOFs (use Fixed)
-    let effective_ct = if is_locked {
-        &ConstraintType::Fixed
-    } else {
-        ct
+    // If Fixed, constrain all DOFs (use FixedPosition)
+    // Active and Passive use the actual constraint type
+    let effective_ct = match cs {
+        ConstraintStatus::Fixed => &ConstraintType::FixedPosition,
+        ConstraintStatus::Passive | ConstraintStatus::Active(_) => ct,
     };
 
     match effective_ct {
-        ConstraintType::Fixed => vec![dt[0], dt[1], dt[2], dr[0], dr[1], dr[2]],
+        ConstraintType::FixedPosition => vec![dt[0], dt[1], dt[2], dr[0], dr[1], dr[2]],
         ConstraintType::ThreeDofRot => {
             // rotation free => constrain translation only
             vec![dt[0], dt[1], dt[2]]
@@ -266,7 +269,7 @@ pub fn prepare_residual(
     // Get constraint type for a node
     let get_constraint_type = |node_id: NodeId| -> ConstraintType {
         match &system.nodes[node_id.0].0 {
-            Node::Position { .. } => ConstraintType::Fixed,
+            Node::Position { .. } => ConstraintType::FixedPosition,
             Node::Operation { op_type, .. } => match op_type {
                 OperationType::OneDofRot { axis, .. } => {
                     ConstraintType::OneDofRot { axis: *axis }
@@ -297,7 +300,7 @@ pub fn prepare_residual(
 
 pub fn constraint_component_labels(ct: &ConstraintType) -> Vec<String> {
     match ct {
-        ConstraintType::Fixed => vec!["x".to_string(), "y".to_string(), "z".to_string(), "rx".to_string(), "ry".to_string(), "rz".to_string()],
+        ConstraintType::FixedPosition => vec!["x".to_string(), "y".to_string(), "z".to_string(), "rx".to_string(), "ry".to_string(), "rz".to_string()],
         ConstraintType::ThreeDofRot => vec!["x".to_string(), "y".to_string(), "z".to_string()],
         ConstraintType::TwoDofRot => vec!["x".to_string(), "y".to_string(), "z".to_string(), "rz".to_string()],
         ConstraintType::OneDofRot { .. } => vec!["x".to_string(), "y".to_string(), "z".to_string(), "r_perp1".to_string(), "r_perp2".to_string()],
@@ -428,19 +431,24 @@ pub fn get_zero_vector(input_vector_ids: &[NodeId]) -> Vec<Dual> {
 }
 
 /// Build residual function
-pub fn build_residual<'a>(
+///
+/// `node_statuses` is a function that returns the ConstraintStatus for each node:
+/// - Fixed: node is grounded/locked, reacts against loads (all 6 DOFs constrained)
+/// - Passive: node is free to move within its joint constraints
+/// - Active(input): node has an external load applied to it
+pub fn build_residual<'a, F>(
     system: &'a System<Solved>,
     input_vector_ids: &'a [NodeId],
     constraints: &'a [(NodeId, NodeId, ConstraintType)],
-    locked_nodes: &'a LockedConstraintNode,
-) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a {
+    node_statuses: F,
+) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a
+where
+    F: Fn(NodeId) -> ConstraintStatus + 'a,
+{
     move |q: &[Dual]| -> Vec<Dual> {
         let get_tangent_fn = |id: NodeId| get_tangent(input_vector_ids, q, id);
         let get_tail = |node_id| get_pos_disturbed_tail(system, &get_tangent_fn, node_id);
         let get_disturbed = |node_id| get_pos_disturbed(system, &get_tangent_fn, node_id);
-
-        // Check if a node is locked
-        let is_locked = |node_id: NodeId| -> bool { locked_nodes.contains(&node_id) };
 
         constraints
             .iter()
@@ -448,11 +456,122 @@ pub fn build_residual<'a>(
                 // Pick a frame where the constraint axes live.
                 // Usually: the ancestor/joint frame. Here: use the ancestor pose.
                 let frame = get_disturbed(*second);
-                // Check if the first node (the one being constrained) is locked
-                let locked = is_locked(*first);
-                error_between_constrained(&frame, ctype, locked, &get_tail(*first), &get_disturbed(*second))
+                // Get the status of the first node (the one being constrained)
+                let status = node_statuses(*first);
+                error_between_constrained(&frame, ctype, &status, &get_tail(*first), &get_disturbed(*second))
             })
             .collect()
+    }
+}
+
+/// Validate that node statuses are consistent with node types.
+/// Position nodes must have Fixed status (they represent fixed points in space).
+/// Operation nodes can have any status.
+pub fn validate_node_statuses<F>(
+    system: &System<Solved>,
+    input_vector_ids: &[NodeId],
+    node_statuses: &F,
+) -> Result<(), String>
+where
+    F: Fn(NodeId) -> ConstraintStatus,
+{
+    for &node_id in input_vector_ids {
+        let status = node_statuses(node_id);
+        match &system.nodes[node_id.0].0 {
+            Node::Position { .. } => {
+                if !matches!(status, ConstraintStatus::Fixed) {
+                    let name = system.get_node_name(node_id).unwrap_or("?");
+                    return Err(format!(
+                        "Position node '{}' (id={}) must have Fixed status, not {:?}",
+                        name, node_id.0, status
+                    ));
+                }
+            }
+            Node::Operation { .. } => {
+                // Operations can have any status
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Build generalized forces vector from node statuses
+///
+/// For each input node, extracts the load from Active status or returns zeros for Passive/Fixed.
+/// The output is a 6-DOF vector per node [fx, fy, fz, mx, my, mz] in the tangent space.
+///
+/// # Panics
+/// Panics if a Position node has a status other than Fixed.
+pub fn build_generalized_forces<F>(
+    system: &System<Solved>,
+    input_vector_ids: &[NodeId],
+    node_statuses: &F,
+) -> Vec<f64>
+where
+    F: Fn(NodeId) -> ConstraintStatus,
+{
+    input_vector_ids
+        .iter()
+        .flat_map(|&node_id| {
+            match node_statuses(node_id) {
+                ConstraintStatus::Active(input) => {
+                    // Get the operation type to understand how to map the input to 6-DOF
+                    match &system.nodes[node_id.0].0 {
+                        Node::Operation { op_type, .. } => {
+                            input_to_generalized_force(op_type, &input)
+                        }
+                        Node::Position { .. } => {
+                            // Position nodes cannot have Active status
+                            panic!(
+                                "Position node {} cannot have Active status. Use validate_node_statuses() to check before calling.",
+                                node_id.0
+                            );
+                        }
+                    }
+                }
+                ConstraintStatus::Passive => {
+                    // Check that Position nodes don't have Passive status
+                    if matches!(&system.nodes[node_id.0].0, Node::Position { .. }) {
+                        panic!(
+                            "Position node {} cannot have Passive status. Use validate_node_statuses() to check before calling.",
+                            node_id.0
+                        );
+                    }
+                    vec![0.0; 6]
+                }
+                ConstraintStatus::Fixed => vec![0.0; 6],
+            }
+        })
+        .collect()
+}
+
+/// Convert an InputType to a 6-DOF generalized force vector based on operation type
+fn input_to_generalized_force(op: &OperationType<SolvedValue>, input: &InputType) -> Vec<f64> {
+    match (op, input) {
+        // Rotation operations -> torques in rotation DOFs
+        (OperationType::OneDofRot { axis, .. }, InputType::OneDofInput(torque)) => {
+            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            vec![0.0, 0.0, 0.0, axis_norm.0 * torque, axis_norm.1 * torque, axis_norm.2 * torque]
+        }
+        (OperationType::TwoDofRot { .. }, InputType::TwoDofInput(a, b)) => {
+            vec![0.0, 0.0, 0.0, *a, *b, 0.0]
+        }
+        (OperationType::ThreeDofRot { .. }, InputType::ThreeDofInput(a, b, c)) => {
+            vec![0.0, 0.0, 0.0, *a, *b, *c]
+        }
+        // Translation operations -> forces in translation DOFs
+        (OperationType::OneDofTrans { axis, .. }, InputType::OneDofInput(force)) => {
+            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            vec![axis_norm.0 * force, axis_norm.1 * force, axis_norm.2 * force, 0.0, 0.0, 0.0]
+        }
+        (OperationType::TwoDofTrans { .. }, InputType::TwoDofInput(a, b)) => {
+            vec![*a, *b, 0.0, 0.0, 0.0, 0.0]
+        }
+        (OperationType::ThreeDofTrans { .. }, InputType::ThreeDofInput(a, b, c)) => {
+            vec![*a, *b, *c, 0.0, 0.0, 0.0]
+        }
+        // Mismatched input type for operation - return zeros
+        _ => vec![0.0; 6],
     }
 }
 
@@ -517,9 +636,15 @@ pub fn solve_lagrange_multipliers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
-    fn test_disturbances_functions() {
-        // Build the system
+    /// Test basic load analysis with Fixed/Passive/Active nodes
+    ///
+    /// System structure:
+    /// origin (fixed) -> op1 (1DOF trans X, fixed) -> opfixed (1DOF trans Y, set) -> op2 (1DOF trans Z, passive) -> cap (position, active with force)
+    #[test]
+    fn test_load_analysis_with_constraint_status() {
+        // Build the system: a simple chain with translations in X, Y, Z
         let origin = (
             Node::Position {
                 pose: RigidTransform::identity(),
@@ -528,6 +653,7 @@ mod tests {
             Some("origin".to_string()),
         );
 
+        // op1: free translation along X axis
         let op1 = (
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
@@ -539,6 +665,7 @@ mod tests {
             Some("op1".to_string()),
         );
 
+        // opfixed: fixed translation along Y axis (not a solver DOF)
         let opfixed = (
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
@@ -550,6 +677,7 @@ mod tests {
             Some("opfixed".to_string()),
         );
 
+        // op2: free translation along Z axis
         let op2 = (
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
@@ -561,6 +689,7 @@ mod tests {
             Some("op2".to_string()),
         );
 
+        // cap: position node at end of chain
         let cap = (
             Node::Position {
                 pose: RigidTransform::from_translation(DualTranslation::new(
@@ -575,139 +704,56 @@ mod tests {
 
         let system = System::new_solved(vec![origin, op1, opfixed, op2, cap], HashMap::new());
 
-        // Test the disturbance functions
-        let disturbed_tfms_fn = |node_id: NodeId| -> RigidTransform {
-            match node_id.0 {
-                4 => RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(0.0),
-                    Dual::constant(0.0),
-                    Dual::constant(-1.0),
-                )),
-                3 => RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(0.0),
-                    Dual::constant(-1.0),
-                    Dual::constant(0.0),
-                )),
-                1 => RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(0.0),
-                    Dual::constant(1.0),
-                    Dual::constant(0.0),
-                )),
-                0 => RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(0.0),
-                    Dual::constant(0.0),
-                    Dual::constant(1.0),
-                )),
-                _ => panic!("Unexpected node, got: {}", node_id.0),
-            }
-        };
-
-        let actual_tfm = get_pos_exact(&system, NodeId(3));
-        let disturbed_tfm = get_pos_disturbed(&system, &disturbed_tfms_fn, NodeId(3));
-        let disturbed_tfm_tail = get_pos_disturbed_tail(&system, &disturbed_tfms_fn, NodeId(3));
-
-        println!("actual_tfm: {:?}", actual_tfm.translation);
-        println!("disturbed_tfm: {:?}", disturbed_tfm.translation);
-        println!("disturbed_tfm_tail: {:?}", disturbed_tfm_tail.translation);
-
-        let cap_tfm = get_pos_exact(&system, NodeId(4));
-        let cap_disturbed_tfm = get_pos_disturbed(&system, &disturbed_tfms_fn, NodeId(4));
-
-        println!("cap_tfm: {:?}", cap_tfm.translation);
-        println!("cap_disturbed_tfm: {:?}", cap_disturbed_tfm.translation);
-
-        // Build the input vector
+        // Prepare the residual
         let (input_vector_ids, constraints) = prepare_residual(&system);
         let (input_names, output_names) = name_vectors(&system, &(input_vector_ids.clone(), constraints.clone()));
 
-        let input_vector = build_disturbance_vector(&input_vector_ids, &disturbed_tfms_fn);
+        println!("Input nodes: {:?}", input_names);
+        println!("Constraints: {:?}", output_names);
 
-        // Build the residual
-        let locked_nodes: LockedConstraintNode = vec![NodeId(1), NodeId(3)]; // Lock nodes 1 and 3
-        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &locked_nodes);
-        let res = residual_fn(&input_vector);
-
-        // Print the residual
-        let mut output_idx = 0;
-        for (_, _, ct) in constraints.iter() {
-            let labels = constraint_component_labels(ct);
-            print!("constraint for {}", output_names[output_idx].split('_').next().unwrap_or(""));
-            for (j, _label) in labels.iter().enumerate() {
-                if output_idx + j < res.len() {
-                    print!(" {:8.4}", res[output_idx + j].value());
-                }
-            }
-            println!();
-            output_idx += labels.len();
-        }
-
-        // Build the jacobian
-        println!("Testing jacobian...");
-        let zero_vector = get_zero_vector(&input_vector_ids);
-        let res = residual_fn(&zero_vector);
-        let jacobian = dual::jacobian(&residual_fn, &zero_vector)
-            .expect("Failed to compute jacobian");
-
-        output_idx = 0;
-        for (_, _, ct) in constraints.iter() {
-            let labels = constraint_component_labels(ct);
-            print!("constraint for {}", output_names[output_idx].split('_').next().unwrap_or(""));
-            for (j, _label) in labels.iter().enumerate() {
-                if output_idx + j < res.len() {
-                    print!(" {:8.4}", res[output_idx + j].value());
-                }
-            }
-            println!();
-            output_idx += labels.len();
-        }
-
-        // Generate column labels (input DOFs)
-        let dof_names = ["x", "y", "z", "rx", "ry", "rz"];
-        let column_labels: Vec<String> = input_names
-            .iter()
-            .flat_map(|name| {
-                dof_names
-                    .iter()
-                    .map(move |dof| format!("{}_{}", name, dof))
-            })
-            .collect();
-
-        // Generate row labels (constraint DOFs)
-        let row_labels = output_names.clone();
-
-        println!("Jacobian shape: {}x{}", jacobian.len(), jacobian[0].len());
-        println!("Column labels: {:?}", column_labels);
-        println!("Row labels: {:?}", row_labels);
-
-        // Finally, test the lagrange solver
-        let disturbed_tfms_fn2 = |node_id: NodeId| -> RigidTransform {
+        // Define node statuses:
+        // - op1 (node 1): Fixed - grounded, reacts against loads
+        // - op2 (node 3): Active - has a force applied (1.0 in Z direction along its axis)
+        // - cap (node 4): Fixed - Position nodes must be Fixed
+        let node_status = |node_id: NodeId| -> ConstraintStatus {
             match node_id.0 {
-                4 => RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(0.0),
-                    Dual::constant(0.0),
-                    Dual::constant(1.0),
-                )),
-                _ => RigidTransform::identity(),
+                1 => ConstraintStatus::Fixed,  // op1 is grounded
+                3 => ConstraintStatus::Active(InputType::OneDofInput(1.0)), // Force along Z axis
+                4 => ConstraintStatus::Fixed,  // cap is fixed (Position nodes must be Fixed)
+                _ => ConstraintStatus::Passive,
             }
         };
 
-        let generalized_forces: Vec<f64> = build_disturbance_vector(&input_vector_ids, &disturbed_tfms_fn2)
-            .iter()
-            .map(|d| d.value())
-            .collect();
+        // Build the residual function
+        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &node_status);
 
+        // Compute jacobian at zero
+        let zero_vector = get_zero_vector(&input_vector_ids);
+        let jacobian = dual::jacobian(&residual_fn, &zero_vector)
+            .expect("Failed to compute jacobian");
+
+        println!("Jacobian shape: {}x{}", jacobian.len(), jacobian[0].len());
+
+        // Build generalized forces from node statuses
+        let generalized_forces = build_generalized_forces(&system, &input_vector_ids, &node_status);
+        println!("Generalized forces: {:?}", generalized_forces);
+
+        // Solve for reaction loads (Lagrange multipliers)
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
             .expect("Failed to solve for Lagrange multipliers");
-        
-        println!("solution: {:?}", solution);
 
-        output_idx = 0;
-        for (_, _, ct) in constraints.iter() {
+        println!("Reaction loads (Lagrange multipliers): {:?}", solution);
+
+        // Print results by constraint
+        let mut output_idx = 0;
+        for (first, second, ct) in constraints.iter() {
             let labels = constraint_component_labels(ct);
-            print!("constraint for {}", output_names[output_idx].split('_').next().unwrap_or(""));
-            for (j, _label) in labels.iter().enumerate() {
+            let first_name = system.get_node_name(*first).unwrap_or("?");
+            let second_name = system.get_node_name(*second).unwrap_or("?");
+            print!("Constraint {} - {}: ", first_name, second_name);
+            for (j, label) in labels.iter().enumerate() {
                 if output_idx + j < solution.len() {
-                    print!(" {:8.4}", solution[output_idx + j]);
+                    print!("{}={:.4} ", label, solution[output_idx + j]);
                 }
             }
             println!();
@@ -715,8 +761,135 @@ mod tests {
         }
     }
 
+    /// Test a simple cantilever-like structure with a single force
     #[test]
-    fn test_disturbances() {
-        test_disturbances_functions();
+    fn test_simple_cantilever() {
+        // Simple system: origin -> op1 (1DOF trans Z) -> end_point
+        // Apply force at end_point, ground at op1
+
+        let origin = (
+            Node::Position {
+                pose: RigidTransform::identity(),
+                previous: vec![],
+            },
+            Some("origin".to_string()),
+        );
+
+        let op1 = (
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 0.0, 1.0],  // Translation along Z
+                    dist: SolvedValue::Free(2.0),  // 2 units along Z
+                },
+                previous: NodeId(0),
+            },
+            Some("slider".to_string()),
+        );
+
+        let end_point = (
+            Node::Position {
+                pose: RigidTransform::from_translation(DualTranslation::new(
+                    Dual::constant(0.0),
+                    Dual::constant(0.0),
+                    Dual::constant(2.0),
+                )),
+                previous: vec![NodeId(1)],
+            },
+            Some("end".to_string()),
+        );
+
+        let system = System::new_solved(vec![origin, op1, end_point], HashMap::new());
+
+        let (input_vector_ids, constraints) = prepare_residual(&system);
+
+        // slider has Active force (10N along Z axis), end is Fixed (Position nodes must be Fixed)
+        let node_status = |node_id: NodeId| -> ConstraintStatus {
+            match node_id.0 {
+                1 => ConstraintStatus::Active(InputType::OneDofInput(10.0)), // 10N along Z axis
+                2 => ConstraintStatus::Fixed,  // end is fixed (Position nodes must be Fixed)
+                _ => ConstraintStatus::Passive,
+            }
+        };
+
+        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &node_status);
+        let zero_vector = get_zero_vector(&input_vector_ids);
+        let jacobian = dual::jacobian(&residual_fn, &zero_vector)
+            .expect("Failed to compute jacobian");
+
+        let generalized_forces = build_generalized_forces(&system, &input_vector_ids, &node_status);
+        println!("Simple cantilever - Generalized forces: {:?}", generalized_forces);
+
+        let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
+            .expect("Failed to solve");
+
+        println!("Simple cantilever - Reactions: {:?}", solution);
+
+        // The force should flow through the structure
+        // With a 10N force in Z at the end, we should see reactions at the slider
+    }
+
+    /// Test with rotation joint and torque
+    #[test]
+    fn test_rotation_with_torque() {
+        let origin = (
+            Node::Position {
+                pose: RigidTransform::identity(),
+                previous: vec![],
+            },
+            Some("origin".to_string()),
+        );
+
+        // Rotation joint about Z axis
+        let hinge = (
+            Node::Operation {
+                op_type: OperationType::OneDofRot {
+                    axis: [0.0, 0.0, 1.0],  // Rotation about Z
+                    angle: SolvedValue::Free(0.5),  // ~28 degrees
+                },
+                previous: NodeId(0),
+            },
+            Some("hinge".to_string()),
+        );
+
+        // Create rotation quaternion using exp map (axis-angle representation)
+        let half_angle = Dual::constant(0.25); // half of 0.5
+        let end_point = (
+            Node::Position {
+                pose: RigidTransform::from_rotation(Quaternion::new(
+                    half_angle.cos(),
+                    Dual::constant(0.0),
+                    Dual::constant(0.0),
+                    half_angle.sin(),  // sin(half_angle) * axis_z
+                )),
+                previous: vec![NodeId(1)],
+            },
+            Some("end".to_string()),
+        );
+
+        let system = System::new_solved(vec![origin, hinge, end_point], HashMap::new());
+
+        let (input_vector_ids, constraints) = prepare_residual(&system);
+
+        // hinge has Active torque (5 Nm about Z axis), end is Fixed (Position nodes must be Fixed)
+        let node_status = |node_id: NodeId| -> ConstraintStatus {
+            match node_id.0 {
+                1 => ConstraintStatus::Active(InputType::OneDofInput(5.0)), // 5 Nm torque about Z axis
+                2 => ConstraintStatus::Fixed,  // end is fixed (Position nodes must be Fixed)
+                _ => ConstraintStatus::Passive,
+            }
+        };
+
+        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &node_status);
+        let zero_vector = get_zero_vector(&input_vector_ids);
+        let jacobian = dual::jacobian(&residual_fn, &zero_vector)
+            .expect("Failed to compute jacobian");
+
+        let generalized_forces = build_generalized_forces(&system, &input_vector_ids, &node_status);
+        println!("Rotation test - Generalized forces: {:?}", generalized_forces);
+
+        let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
+            .expect("Failed to solve");
+
+        println!("Rotation test - Reactions: {:?}", solution);
     }
 }

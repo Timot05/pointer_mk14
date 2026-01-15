@@ -480,17 +480,6 @@ pub fn solve_system(
     build_solved_system(system, &result)
 }
 
-// pub fn gauss_newton_solve(
-//     node_store: NodeStore,
-//     operation_store: OperationStore,
-//     num_vars: usize,
-//     initial_values: &[f64],
-//     solve_mask: &[bool],
-//     config: &SolverConfig,
-// ) -> Result<SolverResult, String> {
-//     let residual_fn = make_residual_fn(node_store, operation_store, num_vars)?;
-//     inner_gauss_newton_solve(&residual_fn, initial_values, solve_mask, config)
-// }
 
 pub fn build_gauss_newton_solver(
     system: &System<Unsolved>,

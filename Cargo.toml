@@ -38,9 +38,5 @@ name = "direction_selector"
 path = "src/direction_selector.rs"
 
 [[bin]]
-name = "test_app"
-path = "src/test_app.rs"
-
-[[bin]]
 name = "dsl_frontend"
 path = "src/dsl_frontend.rs"
