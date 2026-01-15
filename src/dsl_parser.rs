@@ -404,17 +404,17 @@ impl Parser {
         let tok = self.peek()?.clone();
         match tok {
             Token::Question => {
-                // ? is syntactic sugar for free ()
+                // ? is syntactic sugar for unknown ()
                 self.next(); // consume '?'
-                let free_ident = Ident {
-                    name: "free".to_string(),
+                let unknown_ident = Ident {
+                    name: "unknown".to_string(),
                     span: self.get_current_span(),
                 };
                 let unit_literal = Expr::Literal(Literal::Unit);
                 let unit_span = self.get_current_span();
-                // Build: Apply(free, ())
+                // Build: Apply(unknown, ())
                 Some(Expr::Apply(
-                    Box::new(S { node: Expr::Variable(free_ident.clone()), span: free_ident.span }),
+                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
                     Box::new(S { node: unit_literal, span: unit_span }),
                 ))
             }
@@ -655,20 +655,20 @@ mod tests {
 
     #[test]
     fn test_parse_question_mark_sugar() {
-        // Test that ? is syntactic sugar for free ()
+        // Test that ? is syntactic sugar for unknown ()
         let input = "let x = ?";
         let result = parse(input);
         assert!(result.is_ok());
         let program = result.unwrap();
 
         if let Item::Let(binding) = &program.items[0] {
-            // Should be Apply(free, ())
+            // Should be Apply(unknown, ())
             if let Expr::Apply(func, arg) = &binding.node.value.node {
-                // func should be Variable("free")
+                // func should be Variable("unknown")
                 if let Expr::Variable(var) = &func.node {
-                    assert_eq!(var.name, "free");
+                    assert_eq!(var.name, "unknown");
                 } else {
-                    panic!("Expected Variable(free), got {:?}", func.node);
+                    panic!("Expected Variable(unknown), got {:?}", func.node);
                 }
                 // arg should be Unit
                 if let Expr::Literal(Literal::Unit) = &arg.node {
@@ -693,23 +693,23 @@ mod tests {
         let program = result.unwrap();
 
         if let Item::Let(binding) = &program.items[0] {
-            // Should be Apply(Apply(ax, free()), origin)
+            // Should be Apply(Apply(ax, unknown()), origin)
             if let Expr::Apply(outer_func, origin_arg) = &binding.node.value.node {
-                // outer_func should be Apply(ax, free())
-                if let Expr::Apply(ax_func, free_arg) = &outer_func.node {
+                // outer_func should be Apply(ax, unknown())
+                if let Expr::Apply(ax_func, unknown_arg) = &outer_func.node {
                     // ax_func should be Variable("ax")
                     if let Expr::Variable(var) = &ax_func.node {
                         assert_eq!(var.name, "ax");
                     } else {
                         panic!("Expected Variable(ax)");
                     }
-                    // free_arg should be Apply(free, ())
-                    if let Expr::Apply(free_var, unit) = &free_arg.node {
-                        if let Expr::Variable(var) = &free_var.node {
-                            assert_eq!(var.name, "free");
+                    // unknown_arg should be Apply(unknown, ())
+                    if let Expr::Apply(unknown_var, unit) = &unknown_arg.node {
+                        if let Expr::Variable(var) = &unknown_var.node {
+                            assert_eq!(var.name, "unknown");
                         }
                     } else {
-                        panic!("Expected Apply(free, ())");
+                        panic!("Expected Apply(unknown, ())");
                     }
                 } else {
                     panic!("Expected Apply(ax, ?)");

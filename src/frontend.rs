@@ -2,11 +2,15 @@ use bevy::prelude::*;
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::MessageReader;
 use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
-use crate::model::{System, Solved, Node, OperationType};
+use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
+use std::collections::{HashMap, HashSet};
+use crate::gradient_solver::solve_system;
+use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
 use crate::dual::Dual;
+use crate::runtime::{prepare_runtime_solve, RuntimeConfig};
 
 // use arcball::{
 //     arcball_highlight_system, update_arcball_segments, ArcballMaterialCache, ArcballMeshCache,
@@ -53,6 +57,11 @@ use crate::dual::Dual;
 #[derive(Resource)]
 pub(crate) struct SceneState {
     pub solved_system: Option<System<Solved>>,
+    pub compile_solved_system: Option<System<Solved>>,
+    pub use_runtime_mode: bool,
+    pub runtime_free_vars: HashSet<String>,
+    pub runtime_offsets: HashMap<String, f64>,
+    pub runtime_error: Option<String>,
 }
 
 // #[derive(Clone, Copy)]
@@ -70,7 +79,12 @@ pub(crate) struct SceneState {
 pub fn run_frontend(solved_system: System<Solved>) {
     App::new()
         .insert_resource(SceneState {
-            solved_system: Some(solved_system),
+            solved_system: Some(solved_system.clone()),
+            compile_solved_system: Some(solved_system),
+            use_runtime_mode: false,
+            runtime_free_vars: HashSet::new(),
+            runtime_offsets: HashMap::new(),
+            runtime_error: None,
         })
         .insert_resource(DisplaySolvedSystem::default())
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
@@ -83,6 +97,7 @@ pub fn run_frontend(solved_system: System<Solved>) {
             }),
             ..default()
         }))
+        .add_plugins(EguiPlugin::default())
         .add_systems(Startup, setup_scene)
         .add_systems(
             Update,
@@ -92,6 +107,7 @@ pub fn run_frontend(solved_system: System<Solved>) {
                 orbit_camera_controls,
             ),
         )
+        .add_systems(EguiPrimaryContextPass, draw_ui)
         .run();
 }
 
@@ -101,7 +117,12 @@ pub fn run_frontend_with_updates(
 ) {
     App::new()
         .insert_resource(SceneState {
-            solved_system: Some(initial_system),
+            solved_system: Some(initial_system.clone()),
+            compile_solved_system: Some(initial_system),
+            use_runtime_mode: false,
+            runtime_free_vars: HashSet::new(),
+            runtime_offsets: HashMap::new(),
+            runtime_error: None,
         })
         .insert_resource(UpdateReceiver(update_receiver))
         .insert_resource(DisplaySolvedSystem::default())
@@ -115,6 +136,7 @@ pub fn run_frontend_with_updates(
             }),
             ..default()
         }))
+        .add_plugins(EguiPlugin::default())
         .add_systems(Startup, setup_scene)
         .add_systems(
             Update,
@@ -125,6 +147,7 @@ pub fn run_frontend_with_updates(
                 orbit_camera_controls,
             ),
         )
+        .add_systems(EguiPrimaryContextPass, draw_ui)
         .run();
 }
 
@@ -142,8 +165,253 @@ fn handle_file_updates(
     }
     if let Some(update) = latest_update {
         println!("Updating system from file change...");
-        state.solved_system = Some(update);
+        state.compile_solved_system = Some(update);
+        apply_runtime_mode(&mut state);
     }
+}
+
+fn apply_runtime_mode(state: &mut SceneState) {
+    if !state.use_runtime_mode {
+        state.solved_system = state.compile_solved_system.clone();
+        state.runtime_error = None;
+        return;
+    }
+
+    let Some(compile_solved) = state.compile_solved_system.as_ref() else {
+        state.runtime_error = Some("No compile-time system loaded".to_string());
+        return;
+    };
+
+    match build_runtime_solved(
+        compile_solved,
+        &state.runtime_free_vars,
+        &state.runtime_offsets,
+    ) {
+        Ok(runtime_solved) => {
+            state.solved_system = Some(runtime_solved);
+            state.runtime_error = None;
+        }
+        Err(err) => {
+            state.runtime_error = Some(err);
+            state.solved_system = state.compile_solved_system.clone();
+        }
+    }
+}
+
+fn build_runtime_solved(
+    compile_solved: &System<Solved>,
+    runtime_free_vars: &HashSet<String>,
+    runtime_offsets: &HashMap<String, f64>,
+) -> Result<System<Solved>, String> {
+    let runtime_config = RuntimeConfig {
+        free_vars: runtime_free_vars.iter().cloned().collect(),
+        vars_offset: runtime_offsets.clone(),
+    };
+
+    let runtime_unsolved = prepare_runtime_solve(compile_solved, &runtime_config)?;
+    let var_map = build_var_map(&runtime_unsolved);
+    let position_node_map = build_position_node_map(&runtime_unsolved);
+    let num_vars = var_map.len();
+    let num_position_nodes = position_node_map.len();
+    let total_vars = num_vars + num_position_nodes * 6;
+
+    let mut initial_values = vec![0.0; total_vars];
+
+    let mut solved_var_values = HashMap::new();
+    for (node, _) in &compile_solved.nodes {
+        if let Node::Operation { op_type, .. } = node {
+            match op_type {
+                OperationType::OneDofRot { angle, .. }
+                | OperationType::OneDofTrans { dist: angle, .. } => {
+                    if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = angle {
+                        solved_var_values.insert(*var_id, *value);
+                    }
+                }
+                OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
+                    if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = a {
+                        solved_var_values.insert(*var_id, *value);
+                    }
+                    if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = b {
+                        solved_var_values.insert(*var_id, *value);
+                    }
+                }
+                OperationType::ThreeDofRot { a, b, c }
+                | OperationType::ThreeDofTrans { a, b, c } => {
+                    for val in [a, b, c] {
+                        if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = val {
+                            solved_var_values.insert(*var_id, *value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (var_id, idx) in &var_map {
+        if let Some(value) = solved_var_values.get(var_id) {
+            initial_values[*idx] = *value;
+        }
+    }
+
+    for (idx, (node, _)) in compile_solved.nodes.iter().enumerate() {
+        if let Node::Position { pose, .. } = node {
+            if let Some(position_idx) = position_node_map.get(&idx) {
+                let log = pose.log();
+                let offset = num_vars + position_idx * 6;
+                for i in 0..6 {
+                    initial_values[offset + i] = log[i].value();
+                }
+            }
+        }
+    }
+
+    let mut solve_mask = vec![true; total_vars];
+    if num_position_nodes > 0 {
+        for i in 0..6 {
+            solve_mask[num_vars + i] = false;
+        }
+    }
+
+    solve_system(&runtime_unsolved, &initial_values, &solve_mask, None)
+}
+
+fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
+    let mut var_map = HashMap::new();
+    let mut var_idx = 0;
+
+    for (node, _) in &system.nodes {
+        if let Node::Operation { op_type, .. } = node {
+            match op_type {
+                OperationType::OneDofRot { angle, .. }
+                | OperationType::OneDofTrans { dist: angle, .. } => {
+                    if let Value::Var(var_id) = angle {
+                        if !var_map.contains_key(var_id) {
+                            var_map.insert(*var_id, var_idx);
+                            var_idx += 1;
+                        }
+                    }
+                }
+                OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
+                    if let Value::Var(var_id) = a {
+                        if !var_map.contains_key(var_id) {
+                            var_map.insert(*var_id, var_idx);
+                            var_idx += 1;
+                        }
+                    }
+                    if let Value::Var(var_id) = b {
+                        if !var_map.contains_key(var_id) {
+                            var_map.insert(*var_id, var_idx);
+                            var_idx += 1;
+                        }
+                    }
+                }
+                OperationType::ThreeDofRot { a, b, c }
+                | OperationType::ThreeDofTrans { a, b, c } => {
+                    for val in [a, b, c] {
+                        if let Value::Var(var_id) = val {
+                            if !var_map.contains_key(var_id) {
+                                var_map.insert(*var_id, var_idx);
+                                var_idx += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    var_map
+}
+
+fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
+    let mut position_map = HashMap::new();
+    let mut position_idx = 0;
+
+    for (node_id, (node, _)) in system.nodes.iter().enumerate() {
+        if matches!(node, Node::Position { .. }) {
+            position_map.insert(node_id, position_idx);
+            position_idx += 1;
+        }
+    }
+
+    position_map
+}
+
+fn draw_ui(
+    mut contexts: EguiContexts,
+    mut state: ResMut<SceneState>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+
+    egui::SidePanel::left("runtime_config_panel")
+        .resizable(true)
+        .default_width(320.0)
+        .show(ctx, |ui| {
+            let mut runtime_dirty = false;
+
+            ui.heading("Solve Mode");
+            let mut use_runtime = state.use_runtime_mode;
+            if ui.checkbox(&mut use_runtime, "Runtime mode").changed() {
+                state.use_runtime_mode = use_runtime;
+                runtime_dirty = true;
+            }
+
+            ui.separator();
+            ui.heading("Runtime Config");
+
+            let Some(system) = state.compile_solved_system.as_ref() else {
+                ui.label("No solved system loaded.");
+                return;
+            };
+
+            let mut var_names: Vec<String> = system.var_names.values().cloned().collect();
+            var_names.sort();
+
+            if var_names.is_empty() {
+                ui.label("No named variables found.");
+                return;
+            }
+
+            for name in var_names {
+                let mut is_free = state.runtime_free_vars.contains(&name);
+                let mut offset = *state.runtime_offsets.get(&name).unwrap_or(&0.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(&name);
+
+                    if ui.checkbox(&mut is_free, "free").changed() {
+                        if is_free {
+                            state.runtime_free_vars.insert(name.clone());
+                        } else {
+                            state.runtime_free_vars.remove(&name);
+                        }
+                        runtime_dirty = true;
+                    }
+
+                    let offset_response = ui.add_enabled(
+                        !is_free,
+                        egui::DragValue::new(&mut offset)
+                            .speed(0.01)
+                            .prefix("offset "),
+                    );
+                    if offset_response.changed() {
+                        state.runtime_offsets.insert(name.clone(), offset);
+                        runtime_dirty = true;
+                    }
+                });
+            }
+
+            if let Some(err) = state.runtime_error.as_ref() {
+                ui.separator();
+                ui.label(egui::RichText::new(err).color(egui::Color32::RED));
+            }
+
+            if runtime_dirty {
+                apply_runtime_mode(&mut state);
+            }
+        });
 }
 
 #[derive(Resource, Default)]
@@ -221,7 +489,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
     let transform = match op {
         OperationType::OneDofTrans { axis, dist } => {
             let dist_val = match dist {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
             RigidTransform::from_translation(Translation::new(
@@ -232,10 +500,10 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::TwoDofTrans { a, b } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             RigidTransform::from_translation(Translation::new(
                 Dual::constant(a_val),
@@ -245,13 +513,13 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::ThreeDofTrans { a, b, c } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let c_val = match c {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             RigidTransform::from_translation(Translation::new(
                 Dual::constant(a_val),
@@ -261,7 +529,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::OneDofRot { axis, angle } => {
             let angle_val = match angle {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
             RigidTransform::from_rotation(Quaternion::exp(&[
@@ -272,10 +540,10 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::TwoDofRot { a, b } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(a_val),
@@ -285,13 +553,13 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::ThreeDofRot { a, b, c } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             let c_val = match c {
-                SolvedValue::Free(_, v) | SolvedValue::Set(v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
             };
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(a_val),

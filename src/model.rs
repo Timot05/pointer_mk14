@@ -14,17 +14,20 @@ pub enum Solved {}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// This one stays free wathever happens
+    Free(VarId),
     /// Solver unknown
     Var(VarId),
     /// DSL constant
-    Const(f64),
+    Const(VarId, f64),
 }
 
 /// Your "solved" scalar
 #[derive(Clone, Debug)]
 pub enum SolvedValue {
     Free(VarId, f64),
-    Set(f64),
+    Solved(VarId, f64),
+    Const(VarId, f64),
 }
 
 pub type SolvedPosition = RigidTransform;

@@ -19,7 +19,7 @@ struct OperationChainCache {
 
 fn get_value(value: &Value, var_map: &HashMap<VarId, usize>, x: &[Dual]) -> Dual {
     match value {
-        Value::Const(v) => Dual::constant(*v),
+        Value::Const(_, v) => Dual::constant(*v),
         Value::Var(var_id) => {
             let idx = var_map.get(var_id)
                 .copied()
@@ -139,12 +139,10 @@ fn build_operation_chain_map(
     let mut memo = HashMap::new();
     let mut visiting = HashSet::new();
 
-    // For each position node, resolve all chains that lead to it
-    for (node, _) in &system.nodes {
-        if let Node::Position { previous, .. } = node {
-            for &prev_node_id in previous {
-                resolve_chain(prev_node_id, system, &mut memo, &mut visiting)?;
-            }
+    // Resolve chains for all operation nodes so standalone ops also get cached
+    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+        if matches!(node, Node::Operation { .. }) {
+            resolve_chain(NodeId(idx), system, &mut memo, &mut visiting)?;
         }
     }
 
@@ -353,7 +351,7 @@ fn solve_linear_system(matrix: &DMatrix<f64>, rhs: &DVector<f64>) -> Option<DVec
 /// Helper to convert Value to SolvedValue
 fn value_to_solved(value: &Value, var_map: &HashMap<VarId, usize>, solver_values: &[f64]) -> SolvedValue {
     match value {
-        Value::Const(v) => SolvedValue::Set(*v),
+        Value::Const(var_id, v) => SolvedValue::Set(*var_id, *v),
         Value::Var(var_id) => {
             let idx = var_map.get(var_id)
                 .copied()
@@ -384,85 +382,73 @@ pub fn build_solved_system(
     let chain_cache = build_operation_chain_map(system)?;
 
     // Compute positions for all nodes
-    let solved_nodes: Vec<(Node<OperationType<SolvedValue>, SolvedPosition>, Option<String>)> = system
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(idx, (node, name))| {
-            let position = match node {
-                Node::Position { .. } => {
-                    // Position nodes have their own variables
-                    get_node_position(NodeId(idx), num_vars, &position_node_map, &solved_values_dual)
+    let mut solved_nodes = Vec::with_capacity(system.nodes.len());
+    for (idx, (node, name)) in system.nodes.iter().enumerate() {
+        let position = match node {
+            Node::Position { .. } => {
+                // Position nodes have their own variables
+                get_node_position(NodeId(idx), num_vars, &position_node_map, &solved_values_dual)
+            }
+            Node::Operation { .. } => {
+                // Operation nodes compute position from their chain
+                let chain = chain_cache
+                    .get(&idx)
+                    .ok_or_else(|| format!("Operation node {} not found in chain cache", idx))?;
+                apply_operation_chain(
+                    chain,
+                    system,
+                    &var_map,
+                    num_vars,
+                    &position_node_map,
+                    &solved_values_dual,
+                )
+            }
+        };
+
+        let solved_node = match node {
+            Node::Position { previous, .. } => Node::Position {
+                pose: position,
+                previous: previous.clone(),
+            },
+            Node::Operation { op_type, previous } => {
+                // Convert OperationType<Value> to OperationType<SolvedValue>
+                let solved_op = match op_type {
+                    OperationType::OneDofRot { axis, angle } => OperationType::OneDofRot {
+                        axis: *axis,
+                        angle: value_to_solved(angle, &var_map, &solver_result.values),
+                    },
+                    OperationType::TwoDofRot { a, b } => OperationType::TwoDofRot {
+                        a: value_to_solved(a, &var_map, &solver_result.values),
+                        b: value_to_solved(b, &var_map, &solver_result.values),
+                    },
+                    OperationType::ThreeDofRot { a, b, c } => OperationType::ThreeDofRot {
+                        a: value_to_solved(a, &var_map, &solver_result.values),
+                        b: value_to_solved(b, &var_map, &solver_result.values),
+                        c: value_to_solved(c, &var_map, &solver_result.values),
+                    },
+                    OperationType::OneDofTrans { axis, dist } => OperationType::OneDofTrans {
+                        axis: *axis,
+                        dist: value_to_solved(dist, &var_map, &solver_result.values),
+                    },
+                    OperationType::TwoDofTrans { a, b } => OperationType::TwoDofTrans {
+                        a: value_to_solved(a, &var_map, &solver_result.values),
+                        b: value_to_solved(b, &var_map, &solver_result.values),
+                    },
+                    OperationType::ThreeDofTrans { a, b, c } => OperationType::ThreeDofTrans {
+                        a: value_to_solved(a, &var_map, &solver_result.values),
+                        b: value_to_solved(b, &var_map, &solver_result.values),
+                        c: value_to_solved(c, &var_map, &solver_result.values),
+                    },
+                };
+                Node::Operation {
+                    op_type: solved_op,
+                    previous: *previous,
                 }
-                Node::Operation { .. } => {
-                    // Operation nodes compute position from their chain
-                    if let Some(chain) = chain_cache.get(&idx) {
-                        apply_operation_chain(chain, system, &var_map, num_vars, &position_node_map, &solved_values_dual)
-                    } else {
-                        panic!("Operation node {} not found in chain cache", idx);
-                    }
-                }
-            };
-            
-            let solved_node = match node {
-                Node::Position { previous, .. } => {
-                    Node::Position {
-                        pose: position,
-                        previous: previous.clone(),
-                    }
-                }
-                Node::Operation { op_type, previous } => {
-                    // Convert OperationType<Value> to OperationType<SolvedValue>
-                    let solved_op = match op_type {
-                        OperationType::OneDofRot { axis, angle } => {
-                            OperationType::OneDofRot {
-                                axis: *axis,
-                                angle: value_to_solved(angle, &var_map, &solver_result.values),
-                            }
-                        }
-                        OperationType::TwoDofRot { a, b } => {
-                            OperationType::TwoDofRot {
-                                a: value_to_solved(a, &var_map, &solver_result.values),
-                                b: value_to_solved(b, &var_map, &solver_result.values),
-                            }
-                        }
-                        OperationType::ThreeDofRot { a, b, c } => {
-                            OperationType::ThreeDofRot {
-                                a: value_to_solved(a, &var_map, &solver_result.values),
-                                b: value_to_solved(b, &var_map, &solver_result.values),
-                                c: value_to_solved(c, &var_map, &solver_result.values),
-                            }
-                        }
-                        OperationType::OneDofTrans { axis, dist } => {
-                            OperationType::OneDofTrans {
-                                axis: *axis,
-                                dist: value_to_solved(dist, &var_map, &solver_result.values),
-                            }
-                        }
-                        OperationType::TwoDofTrans { a, b } => {
-                            OperationType::TwoDofTrans {
-                                a: value_to_solved(a, &var_map, &solver_result.values),
-                                b: value_to_solved(b, &var_map, &solver_result.values),
-                            }
-                        }
-                        OperationType::ThreeDofTrans { a, b, c } => {
-                            OperationType::ThreeDofTrans {
-                                a: value_to_solved(a, &var_map, &solver_result.values),
-                                b: value_to_solved(b, &var_map, &solver_result.values),
-                                c: value_to_solved(c, &var_map, &solver_result.values),
-                            }
-                        }
-                    };
-                    Node::Operation {
-                        op_type: solved_op,
-                        previous: *previous,
-                    }
-                }
-            };
-            
-            (solved_node, name.clone())
-        })
-        .collect();
+            }
+        };
+
+        solved_nodes.push((solved_node, name.clone()));
+    }
 
     Ok(System::new_solved(solved_nodes, system.var_names.clone()))
 }
@@ -749,7 +735,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 1.0, 0.0],
-                    dist: Value::Const(0.5), // Constant
+                    dist: Value::Const(VarId(100), 0.5), // Constant
                 },
                 previous: NodeId(1),
             },
@@ -762,8 +748,8 @@ mod tests {
         let op3 = (
             Node::Operation {
                 op_type: OperationType::TwoDofTrans {
-                    a: Value::Const(1.5), // Fixed: 1.5 units in X
-                    b: Value::Const(0.5), // Fixed: 0.5 units in Y
+                    a: Value::Const(VarId(101), 1.5), // Fixed: 1.5 units in X
+                    b: Value::Const(VarId(102), 0.5), // Fixed: 0.5 units in Y
                 },
                 previous: NodeId(0),
             },
@@ -833,7 +819,7 @@ mod tests {
                                 assert!((v - 1.5).abs() < 0.0001, 
                                     "variable should be close to 1.5 to match op3, got {}", v);
                             }
-                            SolvedValue::Set(_) => panic!("variable should be Free, not Set"),
+                            SolvedValue::Set(_, _) => panic!("variable should be Free, not Set"),
                         }
                     }
                     _ => panic!("op1 should be OneDofTrans"),
@@ -891,7 +877,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
                     axis: [1.0, 0.0, 0.0],
-                    dist: Value::Const(1.0), // Constant
+                    dist: Value::Const(VarId(200), 1.0), // Constant
                 },
                 previous: NodeId(0),
             },
@@ -965,7 +951,7 @@ mod tests {
         let rot_90_z = eval_op(
             &OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0], // Z-axis
-                angle: Value::Const(PI / 2.0), // 90 degrees
+                angle: Value::Const(VarId(300), PI / 2.0), // 90 degrees
             },
             &var_map,
             &x,
@@ -1032,7 +1018,7 @@ mod tests {
         let rot_180_x = eval_op(
             &OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0], // X-axis
-                angle: Value::Const(PI), // 180 degrees
+                angle: Value::Const(VarId(301), PI), // 180 degrees
             },
             &var_map,
             &x,
@@ -1065,7 +1051,7 @@ mod tests {
         let rot_45_z = eval_op(
             &OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0], // Z-axis
-                angle: Value::Const(PI / 4.0), // 45 degrees
+                angle: Value::Const(VarId(302), PI / 4.0), // 45 degrees
             },
             &var_map,
             &x,
@@ -1133,8 +1119,8 @@ mod tests {
         // Test 3: TwoDofRot - rotation in XY plane
         let rot_xy = eval_op(
             &OperationType::TwoDofRot {
-                a: Value::Const(PI / 4.0), // 45 degrees in first component
-                b: Value::Const(PI / 4.0), // 45 degrees in second component
+                a: Value::Const(VarId(303), PI / 4.0), // 45 degrees in first component
+                b: Value::Const(VarId(304), PI / 4.0), // 45 degrees in second component
             },
             &var_map,
             &x,
@@ -1162,9 +1148,9 @@ mod tests {
         // Test 4: ThreeDofRot - full 3D rotation
         let rot_3d = eval_op(
             &OperationType::ThreeDofRot {
-                a: Value::Const(PI / 6.0), // 30 degrees
-                b: Value::Const(PI / 4.0), // 45 degrees
-                c: Value::Const(PI / 3.0), // 60 degrees
+                a: Value::Const(VarId(305), PI / 6.0), // 30 degrees
+                b: Value::Const(VarId(306), PI / 4.0), // 45 degrees
+                c: Value::Const(VarId(307), PI / 3.0), // 60 degrees
             },
             &var_map,
             &x,
@@ -1205,7 +1191,7 @@ mod tests {
         let rot_zero = eval_op(
             &OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0],
-                angle: Value::Const(0.0),
+                angle: Value::Const(VarId(308), 0.0),
             },
             &var_map,
             &x,
@@ -1228,7 +1214,7 @@ mod tests {
         let rot_normalized = eval_op(
             &OperationType::OneDofRot {
                 axis: [2.0, 0.0, 0.0], // Non-normalized, should be normalized internally
-                angle: Value::Const(PI / 2.0), // 90 degrees
+                angle: Value::Const(VarId(309), PI / 2.0), // 90 degrees
             },
             &var_map,
             &x,
@@ -1238,7 +1224,7 @@ mod tests {
         let rot_normalized_expected = eval_op(
             &OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0],
-                angle: Value::Const(PI / 2.0),
+                angle: Value::Const(VarId(310), PI / 2.0),
             },
             &var_map,
             &x,

@@ -135,7 +135,7 @@ impl ModelBuilder {
 
 fn as_const(v: RtValue, what: &str) -> Result<f64, String> {
     match v {
-        RtValue::Scalar(Value::Const(x)) => Ok(x),
+        RtValue::Scalar(Value::Const(_, x)) => Ok(x),
         RtValue::Scalar(Value::Var(_)) => Err(format!("{what} must be a constant (got free variable)")),
         _ => Err(format!("{what} must be a scalar constant")),
     }
@@ -148,7 +148,7 @@ fn as_scalar(v: RtValue, what: &str) -> Result<Value, String> {
     }
 }
 
-fn builtin_free() -> RtValue {
+fn builtin_unknown() -> RtValue {
     RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
         let v = Value::Var(ctx.fresh_var());
         Ok(RtValue::Scalar(v))
@@ -477,7 +477,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("origin".into(), RtValue::Pose(origin_id));
     ctx.env.insert("ori".into(), RtValue::Pose(origin_id));
 
-    ctx.env.insert("free".into(), builtin_free());
+    ctx.env.insert("unknown".into(), builtin_unknown());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("one_dof_rotation".into(), builtin_one_dof_rotation());
     ctx.env.insert("two_dof_translation".into(), builtin_two_dof_translation());
@@ -517,6 +517,9 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
             // Name variables and nodes based on what's being bound
             match &val {
                 RtValue::Scalar(Value::Var(var_id)) => {
+                    ctx.builder.name_var(*var_id, name.clone());
+                }
+                RtValue::Scalar(Value::Const(var_id, _)) => {
                     ctx.builder.name_var(*var_id, name.clone());
                 }
                 RtValue::Pose(node_id) => {
@@ -569,7 +572,10 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
 
 fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
     match &e.node {
-        Expr::Literal(Literal::Number(x)) => Ok(RtValue::Scalar(Value::Const(*x))),
+        Expr::Literal(Literal::Number(x)) => {
+            let var_id = ctx.fresh_var();
+            Ok(RtValue::Scalar(Value::Const(var_id, *x)))
+        }
         Expr::Literal(Literal::String(_s)) => {
             // If you need strings at runtime, add RtValue::Str(String).
             Err("strings not supported in runtime yet".into())
@@ -640,7 +646,8 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
                 InfixOp::Mul => ax * bx,
                 InfixOp::Div => ax / bx,
             };
-            Ok(RtValue::Scalar(Value::Const(out)))
+            let var_id = ctx.fresh_var();
+            Ok(RtValue::Scalar(Value::Const(var_id, out)))
         }
     }
 }

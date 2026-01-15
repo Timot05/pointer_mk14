@@ -50,33 +50,33 @@ let arrivalLeft = twoAxisGimbal pistonLeft
 
 let connectedLeft = collapse calfPistonArrivalLeft arrivalLeft
 
-// patella tibia attach point
-let patellaAttach1 = ay 0.6981317008 knee2
-let patellaAttachPoint = tx 0.08 patellaAttach1
+// // patella tibia attach point
+// let patellaAttach1 = ay 0.6981317008 knee2
+// let patellaAttachPoint = tx 0.08 patellaAttach1
 
-// patella transfer origin
-let transfer1 = ay kneePitch knee2
-let transfer2 = ay -0.1745329252 transfer1
-let transfer3 = tz 0.05 transfer2
-let transferAngle = ?
-let transferOrigin = ay transferAngle transfer3
+// // patella transfer origin
+// let transfer1 = ay kneePitch knee2
+// let transfer2 = ay -0.1745329252 transfer1
+// let transfer3 = tz 0.05 transfer2
+// let transferAngle = ?
+// let transferOrigin = ay transferAngle transfer3
 
-// patella origin
-let patella1 = tx 0.1 transferOrigin
-let patellaAngle = ?
-let patellaOrigin = ay patellaAngle patella1
-let patellaCollapse1 = ay ? (tz -0.12 patellaOrigin)
-let patellaEnd = collapse patellaAttachPoint patellaCollapse1
+// // patella origin
+// let patella1 = tx 0.1 transferOrigin
+// let patellaAngle = ?
+// let patellaOrigin = ay patellaAngle patella1
+// let patellaCollapse1 = ay ? (tz -0.12 patellaOrigin)
+// let patellaEnd = collapse patellaAttachPoint patellaCollapse1
 
-// thigh origin
-let thigh1 = ay kneePitch knee2
-let thigh2 = ay -0.3490658504 thigh1
-let thighOrigin = tz 0.5 thigh2
+// // thigh origin
+// let thigh1 = ay kneePitch knee2
+// let thigh2 = ay -0.3490658504 thigh1
+// let thighOrigin = tz 0.5 thigh2
 
-// Thigh piston
-let thighPiston1 = ay -0.3 thighOrigin
-let thighPiston2 = tz -0.08 thighPiston1
-let thighPistonOrigin = ay ? thighPiston2
-let thighPistonRod = tz ? thighPistonOrigin
-let thighPistonEnd = ay ? thighPistonRod
-let thighPiston = collapse patellaOrigin thighPistonEnd
+// // Thigh piston
+// let thighPiston1 = ay -0.3 thighOrigin
+// let thighPiston2 = tz -0.08 thighPiston1
+// let thighPistonOrigin = ay ? thighPiston2
+// let thighPistonRod = tz ? thighPistonOrigin
+// let thighPistonEnd = ay ? thighPistonRod
+// let thighPiston = collapse patellaOrigin thighPistonEnd

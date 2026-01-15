@@ -36,19 +36,17 @@ pub fn prepare_runtime_solve(
         .collect();
 
     let mut map_value = |value: &SolvedValue| -> Result<Value, String> {
-        match value {
-            SolvedValue::Set(v) => Ok(Value::Const(*v)),
-            SolvedValue::Free(var_id, v) => {
-                let name = system.var_names.get(var_id).ok_or_else(|| {
-                    format!("var id {:?} missing from var_names in solved system", var_id)
-                })?;
-                if free_name_set.contains(name.as_str()) {
-                    Ok(Value::Var(*var_id))
-                } else {
-                    let offset = runtime_config.vars_offset.get(name).copied().unwrap_or(0.0);
-                    Ok(Value::Const(v + offset))
-                }
-            }
+        let (var_id, v) = match value {
+            SolvedValue::Set(var_id, v) | SolvedValue::Free(var_id, v) => (var_id, v),
+        };
+        let name = system.var_names.get(var_id).ok_or_else(|| {
+            format!("var id {:?} missing from var_names in solved system", var_id)
+        })?;
+        if free_name_set.contains(name.as_str()) {
+            Ok(Value::Var(*var_id))
+        } else {
+            let offset = runtime_config.vars_offset.get(name).copied().unwrap_or(0.0);
+            Ok(Value::Const(*var_id, v + offset))
         }
     };
 
