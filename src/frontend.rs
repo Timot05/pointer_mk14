@@ -4,7 +4,7 @@ use bevy::prelude::MessageReader;
 use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use std::collections::{HashMap, HashSet};
-use crate::gradient_solver::solve_system;
+use crate::gradient_solver::solve_system_best_effort;
 use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
@@ -187,9 +187,13 @@ fn apply_runtime_mode(state: &mut SceneState) {
         &state.runtime_free_vars,
         &state.runtime_offsets,
     ) {
-        Ok(runtime_solved) => {
+        Ok((runtime_solved, converged)) => {
             state.solved_system = Some(runtime_solved);
-            state.runtime_error = None;
+            if converged {
+                state.runtime_error = None;
+            } else {
+                state.runtime_error = Some("Warning: Solver did not converge - result may be inaccurate".to_string());
+            }
         }
         Err(err) => {
             state.runtime_error = Some(err);
@@ -202,7 +206,7 @@ fn build_runtime_solved(
     compile_solved: &System<Solved>,
     runtime_free_vars: &HashSet<String>,
     runtime_offsets: &HashMap<String, f64>,
-) -> Result<System<Solved>, String> {
+) -> Result<(System<Solved>, bool), String> {
     let runtime_config = RuntimeConfig {
         free_vars: runtime_free_vars.iter().cloned().collect(),
         vars_offset: runtime_offsets.clone(),
@@ -284,7 +288,8 @@ fn build_runtime_solved(
         }
     }
 
-    solve_system(&runtime_unsolved, &initial_values, &solve_mask, None)
+    // Use best-effort solver for runtime - we want to show partial results even if not converged
+    solve_system_best_effort(&runtime_unsolved, &initial_values, &solve_mask, None)
 }
 
 fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {

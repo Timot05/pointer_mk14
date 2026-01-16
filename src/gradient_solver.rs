@@ -317,6 +317,7 @@ pub struct SolverResult {
     pub values: Vec<f64>,
     pub converged_indices: Vec<usize>,
     pub final_loss: f64,
+    pub converged: bool,
 }
 
 fn dualize(values: &[f64]) -> Vec<Dual> {
@@ -459,7 +460,8 @@ pub fn build_solved_system(
     Ok(System::new_solved(solved_nodes, system.var_names.clone()))
 }
 
-/// Convenience function to solve a system and return the solved system
+/// Convenience function to solve a system and return the solved system.
+/// Returns an error if the solver does not converge.
 pub fn solve_system(
     system: &System<Unsolved>,
     initial_values: &[f64],
@@ -467,9 +469,32 @@ pub fn solve_system(
     config: Option<SolverConfig>,
 ) -> Result<System<Solved>, String> {
     let config = config.unwrap_or_default();
+    let residual_tol = config.residual_tol;
     let solver = build_gauss_newton_solver(system, config)?;
     let result = solver(initial_values, solve_mask)?;
+    if !result.converged {
+        return Err(format!(
+            "Solver did not converge: final_loss = {:.6e} (threshold: {:.6e})",
+            result.final_loss, residual_tol
+        ));
+    }
     build_solved_system(system, &result)
+}
+
+/// Solve a system without requiring convergence. Returns the best result found.
+/// Useful for runtime solving where we want to show partial results.
+pub fn solve_system_best_effort(
+    system: &System<Unsolved>,
+    initial_values: &[f64],
+    solve_mask: &[bool],
+    config: Option<SolverConfig>,
+) -> Result<(System<Solved>, bool), String> {
+    let config = config.unwrap_or_default();
+    let solver = build_gauss_newton_solver(system, config)?;
+    let result = solver(initial_values, solve_mask)?;
+    let converged = result.converged;
+    let solved = build_solved_system(system, &result)?;
+    Ok((solved, converged))
 }
 
 
@@ -681,10 +706,16 @@ fn inner_gauss_newton_solve(
         .saturating_sub(total_linear_solve_time)
         .saturating_sub(total_trial_time);
     
+    // Check if we actually converged based on residual tolerance
+    let converged = solver_converged && final_loss <= config.residual_tol;
+
     println!("\n=== Gauss-Newton Solve Breakdown ===");
     println!("Matrix size: {}x{} ({} residuals, {} variables)", matrix_m, matrix_n, matrix_m, matrix_n);
-    println!("Total time: {:?} ({} steps, converged: {}, final_loss: {:.6e})", duration, steps, solver_converged, final_loss);
-    println!("  Residual computation: {:?} ({:.1}%)", total_residual_time, 
+    println!("Total time: {:?} ({} steps, converged: {}, final_loss: {:.6e})", duration, steps, converged, final_loss);
+    if !converged {
+        println!("  WARNING: Solver did not converge! (residual_tol: {:.6e})", config.residual_tol);
+    }
+    println!("  Residual computation: {:?} ({:.1}%)", total_residual_time,
         if duration.as_nanos() > 0 { total_residual_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
     println!("  Jacobian computation: {:?} ({:.1}%)", total_jacobian_time,
         if duration.as_nanos() > 0 { total_jacobian_time.as_nanos() as f64 / duration.as_nanos() as f64 * 100.0 } else { 0.0 });
@@ -702,6 +733,7 @@ fn inner_gauss_newton_solve(
         values: x,
         converged_indices,
         final_loss,
+        converged,
     })
 }
 
