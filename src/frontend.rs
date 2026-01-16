@@ -223,26 +223,38 @@ fn build_runtime_solved(
             match op_type {
                 OperationType::OneDofRot { angle, .. }
                 | OperationType::OneDofTrans { dist: angle, .. } => {
-                    if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = angle {
-                        solved_var_values.insert(*var_id, *value);
-                    }
-                }
-                OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
-                    if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = a {
-                        solved_var_values.insert(*var_id, *value);
-                    }
-                    if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = b {
-                        solved_var_values.insert(*var_id, *value);
-                    }
-                }
-                OperationType::ThreeDofRot { a, b, c }
-                | OperationType::ThreeDofTrans { a, b, c } => {
-                    for val in [a, b, c] {
-                        if let SolvedValue::Free(var_id, value) | SolvedValue::Set(var_id, value) = val {
-                            solved_var_values.insert(*var_id, *value);
-                        }
-                    }
-                }
+        if let SolvedValue::Free(var_id, value)
+        | SolvedValue::Solved(var_id, value)
+        | SolvedValue::Const(var_id, value) = angle
+        {
+            solved_var_values.insert(*var_id, *value);
+        }
+    }
+    OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
+        if let SolvedValue::Free(var_id, value)
+        | SolvedValue::Solved(var_id, value)
+        | SolvedValue::Const(var_id, value) = a
+        {
+            solved_var_values.insert(*var_id, *value);
+        }
+        if let SolvedValue::Free(var_id, value)
+        | SolvedValue::Solved(var_id, value)
+        | SolvedValue::Const(var_id, value) = b
+        {
+            solved_var_values.insert(*var_id, *value);
+        }
+    }
+    OperationType::ThreeDofRot { a, b, c }
+    | OperationType::ThreeDofTrans { a, b, c } => {
+        for val in [a, b, c] {
+            if let SolvedValue::Free(var_id, value)
+            | SolvedValue::Solved(var_id, value)
+            | SolvedValue::Const(var_id, value) = val
+            {
+                solved_var_values.insert(*var_id, *value);
+            }
+        }
+    }
             }
         }
     }
@@ -284,7 +296,7 @@ fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
             match op_type {
                 OperationType::OneDofRot { angle, .. }
                 | OperationType::OneDofTrans { dist: angle, .. } => {
-                    if let Value::Var(var_id) = angle {
+                    if let Value::Var(var_id) | Value::Free(var_id) = angle {
                         if !var_map.contains_key(var_id) {
                             var_map.insert(*var_id, var_idx);
                             var_idx += 1;
@@ -292,13 +304,13 @@ fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
                     }
                 }
                 OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
-                    if let Value::Var(var_id) = a {
+                    if let Value::Var(var_id) | Value::Free(var_id) = a {
                         if !var_map.contains_key(var_id) {
                             var_map.insert(*var_id, var_idx);
                             var_idx += 1;
                         }
                     }
-                    if let Value::Var(var_id) = b {
+                    if let Value::Var(var_id) | Value::Free(var_id) = b {
                         if !var_map.contains_key(var_id) {
                             var_map.insert(*var_id, var_idx);
                             var_idx += 1;
@@ -308,7 +320,7 @@ fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
                 OperationType::ThreeDofRot { a, b, c }
                 | OperationType::ThreeDofTrans { a, b, c } => {
                     for val in [a, b, c] {
-                        if let Value::Var(var_id) = val {
+                        if let Value::Var(var_id) | Value::Free(var_id) = val {
                             if !var_map.contains_key(var_id) {
                                 var_map.insert(*var_id, var_idx);
                                 var_idx += 1;
@@ -489,7 +501,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
     let transform = match op {
         OperationType::OneDofTrans { axis, dist } => {
             let dist_val = match dist {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
             RigidTransform::from_translation(Translation::new(
@@ -500,10 +512,10 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::TwoDofTrans { a, b } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             RigidTransform::from_translation(Translation::new(
                 Dual::constant(a_val),
@@ -513,13 +525,13 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::ThreeDofTrans { a, b, c } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let c_val = match c {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             RigidTransform::from_translation(Translation::new(
                 Dual::constant(a_val),
@@ -529,7 +541,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::OneDofRot { axis, angle } => {
             let angle_val = match angle {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let (nx, ny, nz) = normalize(axis[0], axis[1], axis[2]);
             RigidTransform::from_rotation(Quaternion::exp(&[
@@ -540,10 +552,10 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::TwoDofRot { a, b } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(a_val),
@@ -553,13 +565,13 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
         }
         OperationType::ThreeDofRot { a, b, c } => {
             let a_val = match a {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let b_val = match b {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             let c_val = match c {
-                SolvedValue::Free(_, v) | SolvedValue::Set(_, v) => *v,
+                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => *v,
             };
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(a_val),

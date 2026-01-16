@@ -201,28 +201,24 @@ fn builtin_one_dof_rotation() -> RtValue {
             let y = as_const(y, "y")?;
             Ok(RtValue::Func(Rc::new(move |_ctx, z| {
                 let z = as_const(z, "z")?;
-                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, value| {
-                    let angle = as_scalar(value, "angle")?;
+                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                    let base = match base {
+                        RtValue::Pose(id) => id,
+                        _ => return Err("one_dof_rotation expects a pose".into()),
+                    };
 
-                    // return: pose -> pose
-                    Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
-                        let base = match base {
-                            RtValue::Pose(id) => id,
-                            _ => return Err("one_dof_rotation expects a pose".into()),
-                        };
+                    let angle = Value::Free(ctx.fresh_var());
+                    let op = OperationType::OneDofRot {
+                        axis: [x, y, z],
+                        angle,
+                    };
 
-                        let op = OperationType::OneDofRot {
-                            axis: [x, y, z],
-                            angle: angle.clone(), // Const or Var allowed here
-                        };
+                    let nid = ctx.builder.push_named(
+                        None,
+                        Node::Operation { op_type: op, previous: base },
+                    );
 
-                        let nid = ctx.builder.push_named(
-                            None,
-                            Node::Operation { op_type: op, previous: base },
-                        );
-
-                        Ok(RtValue::Pose(nid))
-                    })))
+                    Ok(RtValue::Pose(nid))
                 })))
             })))
         })))
@@ -232,91 +228,94 @@ fn builtin_one_dof_rotation() -> RtValue {
 fn builtin_two_dof_translation() -> RtValue {
     use std::rc::Rc;
 
-    RtValue::Func(Rc::new(|_ctx, a| {
-        match as_scalar(a, "a") {
-            Ok(a_val) => {
-                let a_val_captured = a_val.clone();
-                Ok(RtValue::Func(Rc::new(move |_ctx, b| {
-                    match as_scalar(b, "b") {
-                        Ok(b_val) => {
-                            let a_val_final = a_val_captured.clone();
-                            let b_val_captured = b_val.clone();
-                            Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
-                                let base = match base {
-                                    RtValue::Pose(id) => id,
-                                    _ => return Err("two_dof_translation expects a pose".into()),
-                                };
+    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("two_dof_translation expects a pose".into()),
+        };
 
-                                let op = OperationType::TwoDofTrans {
-                                    a: a_val_final.clone(),
-                                    b: b_val_captured.clone(),
-                                };
+        let op = OperationType::TwoDofTrans {
+            a: Value::Free(ctx.fresh_var()),
+            b: Value::Free(ctx.fresh_var()),
+        };
 
-                                let nid = ctx.builder.push_named(
-                                    None,
-                                    Node::Operation { op_type: op, previous: base },
-                                );
+        let nid = ctx.builder.push_named(
+            None,
+            Node::Operation { op_type: op, previous: base },
+        );
 
-                                Ok(RtValue::Pose(nid))
-                            })))
-                        }
-                        Err(e) => Err(e),
-                    }
-                })))
-            }
-            Err(e) => Err(e),
-        }
+        Ok(RtValue::Pose(nid))
     }))
 }
 
 fn builtin_three_dof_translation() -> RtValue {
     use std::rc::Rc;
 
-    RtValue::Func(Rc::new(|_ctx, a| {
-        match as_scalar(a, "a") {
-            Ok(a_val) => {
-                let a_val_captured = a_val.clone();
-                Ok(RtValue::Func(Rc::new(move |_ctx, b| {
-                    match as_scalar(b, "b") {
-                        Ok(b_val) => {
-                            let a_val_final = a_val_captured.clone();
-                            let b_val_captured = b_val.clone();
-                            Ok(RtValue::Func(Rc::new(move |_ctx, c| {
-                                match as_scalar(c, "c") {
-                                    Ok(c_val) => {
-                                        let a_val_outer = a_val_final.clone();
-                                        let b_val_outer = b_val_captured.clone();
-                                        let c_val_captured = c_val.clone();
-                                        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
-                                            let base = match base {
-                                                RtValue::Pose(id) => id,
-                                                _ => return Err("three_dof_translation expects a pose".into()),
-                                            };
+    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("three_dof_translation expects a pose".into()),
+        };
 
-                                            let op = OperationType::ThreeDofTrans {
-                                                a: a_val_outer.clone(),
-                                                b: b_val_outer.clone(),
-                                                c: c_val_captured.clone(),
-                                            };
+        let op = OperationType::ThreeDofTrans {
+            a: Value::Free(ctx.fresh_var()),
+            b: Value::Free(ctx.fresh_var()),
+            c: Value::Free(ctx.fresh_var()),
+        };
 
-                                            let nid = ctx.builder.push_named(
-                                                None,
-                                                Node::Operation { op_type: op, previous: base },
-                                            );
+        let nid = ctx.builder.push_named(
+            None,
+            Node::Operation { op_type: op, previous: base },
+        );
 
-                                            Ok(RtValue::Pose(nid))
-                                        })))
-                                    }
-                                    Err(e) => Err(e),
-                                }
-                            })))
-                        }
-                        Err(e) => Err(e),
-                    }
-                })))
-            }
-            Err(e) => Err(e),
-        }
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_two_dof_rotation() -> RtValue {
+    use std::rc::Rc;
+
+    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("two_dof_rotation expects a pose".into()),
+        };
+
+        let op = OperationType::TwoDofRot {
+            a: Value::Free(ctx.fresh_var()),
+            b: Value::Free(ctx.fresh_var()),
+        };
+
+        let nid = ctx.builder.push_named(
+            None,
+            Node::Operation { op_type: op, previous: base },
+        );
+
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_three_dof_rotation() -> RtValue {
+    use std::rc::Rc;
+
+    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("three_dof_rotation expects a pose".into()),
+        };
+
+        let op = OperationType::ThreeDofRot {
+            a: Value::Free(ctx.fresh_var()),
+            b: Value::Free(ctx.fresh_var()),
+            c: Value::Free(ctx.fresh_var()),
+        };
+
+        let nid = ctx.builder.push_named(
+            None,
+            Node::Operation { op_type: op, previous: base },
+        );
+
+        Ok(RtValue::Pose(nid))
     }))
 }
 
@@ -480,6 +479,8 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("unknown".into(), builtin_unknown());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("one_dof_rotation".into(), builtin_one_dof_rotation());
+    ctx.env.insert("two_dof_rotation".into(), builtin_two_dof_rotation());
+    ctx.env.insert("three_dof_rotation".into(), builtin_three_dof_rotation());
     ctx.env.insert("two_dof_translation".into(), builtin_two_dof_translation());
     ctx.env.insert("three_dof_translation".into(), builtin_three_dof_translation());
     ctx.env.insert("tx".into(), builtin_tx());

@@ -40,21 +40,21 @@ fn load_and_solve_file(file_path: &str) -> anyhow::Result<pointer_mk14::model::S
             Node::Operation { op_type, .. } => {
                 match op_type {
                     OperationType::OneDofRot { angle, .. } | OperationType::OneDofTrans { dist: angle, .. } => {
-                        if let Value::Var(var_id) = angle {
+                        if let Value::Var(var_id) | Value::Free(var_id) = angle {
                             var_ids.insert(*var_id);
                         }
                     }
                     OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
-                        if let Value::Var(var_id) = a {
+                        if let Value::Var(var_id) | Value::Free(var_id) = a {
                             var_ids.insert(*var_id);
                         }
-                        if let Value::Var(var_id) = b {
+                        if let Value::Var(var_id) | Value::Free(var_id) = b {
                             var_ids.insert(*var_id);
                         }
                     }
                     OperationType::ThreeDofRot { a, b, c } | OperationType::ThreeDofTrans { a, b, c } => {
                         for val in [a, b, c] {
-                            if let Value::Var(var_id) = val {
+                            if let Value::Var(var_id) | Value::Free(var_id) = val {
                                 var_ids.insert(*var_id);
                             }
                         }

@@ -1,13 +1,10 @@
 let twoAxisGimbal = fun atPos ->
-    ax ? (ay ? atPos)
+    two_dof_rotation atPos
 end
 
 let threeAxisGimbal = fun atPos ->
-    ax ? (ay ? (az ? atPos))
+    three_dof_rotation atPos
 end
-
-// Leg model converted to new conventions
-let footOrigin = origin
 
 // Define free variables
 let footRoll = 0
@@ -15,11 +12,11 @@ let footPitch = 0
 let kneePitch = 0
 
 // Pitch roll origin
-let pitchRollTemp = tz 0.08 footOrigin
+let pitchRollTemp = tz 0.08 origin
 let pitchRollOrigin = ax footRoll pitchRollTemp
 
 // Calf piston arrival
-ay 0.3490658504 pitchRollOrigin
+ay 0.3490658504 pitchRollTemp
 let calfPistonTemp2 = tx -0.05 .
 let calfPistonArrivalLeft = ty 0.02 calfPistonTemp2
 let calfPistonArrivalRight = ty -0.02 calfPistonTemp2
@@ -32,7 +29,7 @@ let calfOrigin2 = ay footPitch calfOrigin
 let knee = ay 0.1745329252 calfOrigin2
 let knee2 = tz 0.5 knee
 
-// // Calf piston start
+// Calf piston start
 ay 0.1745329252 knee2
 let pistonStart2 = tz -0.1 .
 let pistonRef = ty 0.02 pistonStart2

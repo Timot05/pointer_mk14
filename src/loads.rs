@@ -141,7 +141,7 @@ pub fn error_between_constrained(
 
 fn get_value(value: &SolvedValue) -> f64 {
     match value {
-        SolvedValue::Free(_, f) | SolvedValue::Set(_, f) => *f,
+        SolvedValue::Free(_, f) | SolvedValue::Solved(_, f) | SolvedValue::Const(_, f) => *f,
     }
 }
 
@@ -670,7 +670,7 @@ mod tests {
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 1.0, 0.0],
-                    dist: SolvedValue::Set(VarId(0), 1.0),
+                    dist: SolvedValue::Const(VarId(0), 1.0),
                 },
                 previous: NodeId(1),
             },
