@@ -297,7 +297,7 @@ impl Parser {
             Some(Token::Integer(_)) |
             Some(Token::String(_)) |
             Some(Token::LeftParen) |
-            Some(Token::Dot) |
+            Some(Token::Pop) |
             Some(Token::Question)
         )
     }
@@ -431,7 +431,7 @@ impl Parser {
                     Some(expr)
                 }
             }
-            Token::Dot => {
+            Token::Pop => {
                 self.next();
                 Some(Expr::StackTop)
             }
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn test_parse_stack_top() {
-        let input = "let x = .";
+        let input = "let x = pop";
         let result = parse(input);
         assert!(result.is_ok());
         let program = result.unwrap();
@@ -720,4 +720,3 @@ mod tests {
         }
     }
 }
-

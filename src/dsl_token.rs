@@ -22,6 +22,8 @@ pub enum Token {
     Module,
     #[token("dup")]
     Dup,
+    #[token("pop")]
+    Pop,
     #[token("drop")]
     Drop,
     #[token("swap")]
@@ -99,7 +101,7 @@ mod tests {
 
     #[test]
     fn test_keywords() {
-        let tokens = tokenize("let open publish fun module");
+        let tokens = tokenize("let open publish fun module pop");
         assert_eq!(
             tokens,
             vec![
@@ -108,6 +110,7 @@ mod tests {
                 Token::Publish,
                 Token::Fun,
                 Token::Module,
+                Token::Pop,
             ]
         );
     }
@@ -300,10 +303,10 @@ mod tests {
     #[test]
     fn test_negative_numbers_in_application() {
         // Test that negative numbers are parsed correctly in function applications
-        let tokens = tokenize("tx -0.05 .");
-        // Should be: Identifier("tx"), Float(-0.05), Dot
-        // NOT: Identifier("tx"), Minus, Float(0.05), Dot
-        println!("Tokens for 'tx -0.05 .': {:?}", tokens);
+        let tokens = tokenize("tx -0.05 pop");
+        // Should be: Identifier("tx"), Float(-0.05), Pop
+        // NOT: Identifier("tx"), Minus, Float(0.05), Pop
+        println!("Tokens for 'tx -0.05 pop': {:?}", tokens);
         assert_eq!(tokens.len(), 3);
         assert!(matches!(tokens[0], Token::Identifier(_)));
         // Check if second token is a negative float or minus + positive float
@@ -319,6 +322,6 @@ mod tests {
                 panic!("Unexpected token: {:?}", other);
             }
         }
+        assert!(matches!(tokens[2], Token::Pop));
     }
 }
-

@@ -4,11 +4,60 @@ use crate::rigid_transform::{self, RigidTransform};
 use crate::translation::Translation as DualTranslation;
 use nalgebra::linalg::LU;
 use nalgebra::{DMatrix, DVector};
+use std::collections::HashMap;
 
 use crate::model::{
     ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue,
     System, VarId,
 };
+
+pub struct LoadConfig {
+    pub operation_statuses: HashMap<String, ConstraintStatus>,
+}
+
+pub fn build_node_statuses_from_load_config(
+    system: &System<Solved>,
+    load_config: &LoadConfig,
+) -> Result<HashMap<NodeId, ConstraintStatus>, String> {
+    let mut name_to_node_id = HashMap::new();
+    for (idx, (_, name)) in system.nodes.iter().enumerate() {
+        if let Some(name) = name {
+            if name_to_node_id.insert(name.as_str(), NodeId(idx)).is_some() {
+                return Err(format!("duplicate node name '{name}'"));
+            }
+        }
+    }
+
+    for name in load_config.operation_statuses.keys() {
+        let Some(node_id) = name_to_node_id.get(name.as_str()) else {
+            return Err(format!("load operation '{name}' not found in system nodes"));
+        };
+        match &system.nodes[node_id.0].0 {
+            Node::Operation { .. } => {}
+            Node::Position { .. } => {
+                return Err(format!(
+                    "load operation '{name}' refers to a Position node; only Operation nodes can be fixed/passive"
+                ));
+            }
+        }
+    }
+
+    let mut statuses = HashMap::new();
+    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+        let status = match node {
+            Node::Position { .. } => ConstraintStatus::Fixed,
+            Node::Operation { .. } => ConstraintStatus::Passive,
+        };
+        statuses.insert(NodeId(idx), status);
+    }
+
+    for (name, status) in &load_config.operation_statuses {
+        let node_id = name_to_node_id[name.as_str()];
+        statuses.insert(node_id, status.clone());
+    }
+
+    Ok(statuses)
+}
 
 // -------------------------
 // float vec helpers
@@ -298,6 +347,67 @@ pub fn prepare_residual(
     (input_node_ids, constraints)
 }
 
+#[derive(Clone, Debug)]
+pub struct RowSpec {
+    pub row_start: usize,
+    pub row_len: usize,
+    pub first: NodeId,
+    pub second: NodeId,
+    pub original_ct: ConstraintType,
+    pub effective_ct: ConstraintType,
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstraintPlan {
+    pub input_vector_ids: Vec<NodeId>,
+    pub constraints: Vec<(NodeId, NodeId, ConstraintType)>,
+    pub rows: Vec<RowSpec>,
+    pub total_rows: usize,
+}
+
+pub fn build_constraint_plan<F>(
+    system: &System<Solved>,
+    node_statuses: &F,
+) -> Result<ConstraintPlan, String>
+where
+    F: Fn(NodeId) -> ConstraintStatus,
+{
+    let (input_vector_ids, constraints) = prepare_residual(system);
+    validate_node_statuses(system, &input_vector_ids, node_statuses)?;
+
+    let mut rows = Vec::new();
+    let mut row_start = 0usize;
+
+    for (first, second, ct) in constraints.iter().cloned() {
+        let status = node_statuses(first);
+        let effective_ct = match status {
+            ConstraintStatus::Fixed => ConstraintType::FixedPosition,
+            ConstraintStatus::Passive | ConstraintStatus::Active(_) => ct.clone(),
+        };
+        let labels = constraint_component_labels(&effective_ct);
+        let row_len = labels.len();
+
+        rows.push(RowSpec {
+            row_start,
+            row_len,
+            first,
+            second,
+            original_ct: ct,
+            effective_ct,
+            labels,
+        });
+        row_start += row_len;
+    }
+
+    Ok(ConstraintPlan {
+        input_vector_ids,
+        constraints,
+        rows,
+        total_rows: row_start,
+    })
+}
+
 pub fn constraint_component_labels(ct: &ConstraintType) -> Vec<String> {
     match ct {
         ConstraintType::FixedPosition => vec!["x".to_string(), "y".to_string(), "z".to_string(), "rx".to_string(), "ry".to_string(), "rz".to_string()],
@@ -459,6 +569,32 @@ where
                 // Get the status of the first node (the one being constrained)
                 let status = node_statuses(*first);
                 error_between_constrained(&frame, ctype, &status, &get_tail(*first), &get_disturbed(*second))
+            })
+            .collect()
+    }
+}
+
+/// Build residual function from a prepared constraint plan.
+pub fn build_residual_from_plan<'a>(
+    system: &'a System<Solved>,
+    plan: &'a ConstraintPlan,
+) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a {
+    move |q: &[Dual]| -> Vec<Dual> {
+        let get_tangent_fn = |id: NodeId| get_tangent(&plan.input_vector_ids, q, id);
+        let get_tail = |node_id| get_pos_disturbed_tail(system, &get_tangent_fn, node_id);
+        let get_disturbed = |node_id| get_pos_disturbed(system, &get_tangent_fn, node_id);
+
+        plan.rows
+            .iter()
+            .flat_map(|row| {
+                let frame = get_disturbed(row.second);
+                error_between_constrained(
+                    &frame,
+                    &row.effective_ct,
+                    &ConstraintStatus::Passive,
+                    &get_tail(row.first),
+                    &get_disturbed(row.second),
+                )
             })
             .collect()
     }

@@ -439,6 +439,98 @@ fn builtin_az() -> RtValue {
     }))
 }
 
+// Free variable versions - automatically create a free variable for the value
+
+fn builtin_txfree() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("txfree expects a pose".into()),
+        };
+        let op = OperationType::OneDofTrans {
+            axis: [1.0, 0.0, 0.0],
+            dist: Value::Free(ctx.fresh_var()),
+        };
+        let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_tyfree() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("tyfree expects a pose".into()),
+        };
+        let op = OperationType::OneDofTrans {
+            axis: [0.0, 1.0, 0.0],
+            dist: Value::Free(ctx.fresh_var()),
+        };
+        let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_tzfree() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("tzfree expects a pose".into()),
+        };
+        let op = OperationType::OneDofTrans {
+            axis: [0.0, 0.0, 1.0],
+            dist: Value::Free(ctx.fresh_var()),
+        };
+        let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_rxfree() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("rxfree expects a pose".into()),
+        };
+        let op = OperationType::OneDofRot {
+            axis: [1.0, 0.0, 0.0],
+            angle: Value::Free(ctx.fresh_var()),
+        };
+        let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_ryfree() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("ryfree expects a pose".into()),
+        };
+        let op = OperationType::OneDofRot {
+            axis: [0.0, 1.0, 0.0],
+            angle: Value::Free(ctx.fresh_var()),
+        };
+        let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
+fn builtin_rzfree() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+        let base = match base {
+            RtValue::Pose(id) => id,
+            _ => return Err("rzfree expects a pose".into()),
+        };
+        let op = OperationType::OneDofRot {
+            axis: [0.0, 0.0, 1.0],
+            angle: Value::Free(ctx.fresh_var()),
+        };
+        let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
+        Ok(RtValue::Pose(nid))
+    }))
+}
+
 fn builtin_collapse() -> RtValue {
     // collapse(operation1, operation2) - creates a position node with both operations as previous nodes
     // Takes two operations (poses) and creates a position node where they converge
@@ -489,6 +581,12 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("ax".into(), builtin_ax());
     ctx.env.insert("ay".into(), builtin_ay());
     ctx.env.insert("az".into(), builtin_az());
+    ctx.env.insert("txfree".into(), builtin_txfree());
+    ctx.env.insert("tyfree".into(), builtin_tyfree());
+    ctx.env.insert("tzfree".into(), builtin_tzfree());
+    ctx.env.insert("rxfree".into(), builtin_rxfree());
+    ctx.env.insert("ryfree".into(), builtin_ryfree());
+    ctx.env.insert("rzfree".into(), builtin_rzfree());
     ctx.env.insert("collapse".into(), builtin_collapse());
 
     ctx
@@ -598,7 +696,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             }
         }
 
-        Expr::StackTop => ctx.stack.last().cloned().ok_or("stack underflow on '.'".into()),
+        Expr::StackTop => ctx.stack.pop().ok_or("stack underflow on '.'".into()),
 
         Expr::Lambda(param, body) => {
             // Capture environment (simple capture-by-value)

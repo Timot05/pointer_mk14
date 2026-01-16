@@ -1,85 +1,69 @@
-let twoAxisGimbal = fun atPos ->
-    two_dof_rotation atPos
-end
-
-let threeAxisGimbal = fun atPos ->
-    three_dof_rotation atPos
-end
 
 // Define free variables
-let footRoll = 0
+let footRoll = 0.0
 let footPitch = 0
 let kneePitch = 0
 
 // Pitch roll origin
-let pitchRollTemp = tz 0.08 origin
-let pitchRollOrigin = ax footRoll pitchRollTemp
+tz 0.08 origin; dup
 
 // Calf piston arrival
-ay 0.3490658504 pitchRollTemp
-let calfPistonTemp2 = tx -0.05 .
-let calfPistonArrivalLeft = ty 0.02 calfPistonTemp2
-let calfPistonArrivalRight = ty -0.02 calfPistonTemp2
+ay 0.3490658504 pop
+tx -0.05 pop; dup
+
+let calfPistonArrivalLeft = ty 0.02 pop
+let calfPistonArrivalRight = ty -0.02 pop
 
 // calf origin
-let calfOrigin = tz 0.02 pitchRollOrigin
-let calfOrigin2 = ay footPitch calfOrigin
+ax footRoll pop
+tz 0.02 pop
+ay footPitch pop
 
 // Knee origin
-let knee = ay 0.1745329252 calfOrigin2
-let knee2 = tz 0.5 knee
+ay 0.1745329252 pop
+let knee = tz 0.5 pop
 
 // Calf piston start
-ay 0.1745329252 knee2
-let pistonStart2 = tz -0.1 .
-let pistonRef = ty 0.02 pistonStart2
-let pistonRefRight = ty -0.02 pistonStart2
+ay 0.1745329252 knee
+tz -0.1 pop; dup
+let pistonRefRight = ty -0.02 pop
+let pistonRefLeft = ty 0.02 pop
 
-let gimbalRight = threeAxisGimbal pistonRefRight
-let rightPistonLength = ?
-let pistonRight = tz rightPistonLength gimbalRight
-let arrivalRight = twoAxisGimbal pistonRight
+three_dof_rotation pistonRefRight
+tzfree pop
+two_dof_rotation pop
+collapse calfPistonArrivalRight pop
 
-let connectedRight = collapse calfPistonArrivalRight arrivalRight
+three_dof_rotation pistonRefLeft
+tzfree pop
+two_dof_rotation pop
+collapse calfPistonArrivalLeft pop
 
-let gimbalLeft = threeAxisGimbal pistonRef
-let leftPistonLength = ?
-let pistonLeft = tz leftPistonLength gimbalLeft
-let arrivalLeft = twoAxisGimbal pistonLeft
+// // patella tibia attach point
+// let patellaAttach1 = ay 0.6981317008 knee2
+// let patellaAttachPoint = tx 0.08 patellaAttach1
 
-let connectedLeft = collapse calfPistonArrivalLeft arrivalLeft
+// // patella transfer origin
+// let transfer1 = ay kneePitch knee2
+// let transfer2 = ay -0.1745329252 transfer1
+// let transfer3 = tz 0.05 transfer2
+// let transferOrigin = ryfree transfer3
 
-// patella tibia attach point
-let patellaAttach1 = ay 0.6981317008 knee2
-let patellaAttachPoint = tx 0.08 patellaAttach1
+// // patella origin
+// let patella1 = tx 0.1 transferOrigin
+// let patellaOrigin = ryfree patella1
+// let patellaCollapse1 = ryfree (tz -0.12 patellaOrigin)
+// let patellaEnd = collapse patellaAttachPoint patellaCollapse1
 
-// patella transfer origin
-let transfer1 = ay kneePitch knee2
-let transfer2 = ay -0.1745329252 transfer1
-let transfer3 = tz 0.05 transfer2
-let transferAngle = ?
-let transferOrigin = ay transferAngle transfer3
+// // thigh origin
+// let thigh1 = ay kneePitch knee2
+// let thigh2 = ay -0.3490658504 thigh1
+// let thighOrigin = tz 0.5 thigh2
 
-// patella origin
-let patella1 = tx 0.1 transferOrigin
-let patellaAngle = ?
-let patellaOrigin = ay patellaAngle patella1
-let patellaCollapseAngle = ?
-let patellaCollapse1 = ay patellaCollapseAngle (tz -0.12 patellaOrigin)
-let patellaEnd = collapse patellaAttachPoint patellaCollapse1
-
-// thigh origin
-let thigh1 = ay kneePitch knee2
-let thigh2 = ay -0.3490658504 thigh1
-let thighOrigin = tz 0.5 thigh2
-
-// Thigh piston
-let thighPiston1 = ay -0.3 thighOrigin
-let thighPiston2 = tz -0.08 thighPiston1
-let thighPistonAngle = ?
-let thighPistonOrigin = ay thighPistonAngle thighPiston2
-let thighPistonRodLength = ?
-let thighPistonRod = tz thighPistonRodLength thighPistonOrigin
-let thighPistonEndAngle = ?
-let thighPistonEnd = ay thighPistonEndAngle thighPistonRod
-let thighPiston = collapse patellaOrigin thighPistonEnd
+// // Thigh piston
+// let thighPiston1 = ay -0.3 thighOrigin
+// let thighPiston2 = tz -0.08 thighPiston1
+// let thighPistonOrigin = ryfree thighPiston2
+// let thighPistonRod = tzfree thighPistonOrigin
+// let thighPistonEnd = ryfree thighPistonRod
+// let thighPiston = collapse patellaOrigin thighPistonEnd

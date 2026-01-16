@@ -5,7 +5,7 @@ use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use std::collections::{HashMap, HashSet};
 use crate::gradient_solver::solve_system_best_effort;
-use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
+use crate::model::{ConstraintStatus, InputType, Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
@@ -62,6 +62,8 @@ pub(crate) struct SceneState {
     pub runtime_free_vars: HashSet<String>,
     pub runtime_offsets: HashMap<String, f64>,
     pub runtime_error: Option<String>,
+    pub load_operation_statuses: HashMap<String, ConstraintStatus>,
+    pub load_operation_inputs: HashMap<String, InputType>,
 }
 
 // #[derive(Clone, Copy)]
@@ -85,6 +87,8 @@ pub fn run_frontend(solved_system: System<Solved>) {
             runtime_free_vars: HashSet::new(),
             runtime_offsets: HashMap::new(),
             runtime_error: None,
+            load_operation_statuses: HashMap::new(),
+            load_operation_inputs: HashMap::new(),
         })
         .insert_resource(DisplaySolvedSystem::default())
         .insert_resource(ClearColor(Color::srgb(0.02, 0.02, 0.04)))
@@ -123,6 +127,8 @@ pub fn run_frontend_with_updates(
             runtime_free_vars: HashSet::new(),
             runtime_offsets: HashMap::new(),
             runtime_error: None,
+            load_operation_statuses: HashMap::new(),
+            load_operation_inputs: HashMap::new(),
         })
         .insert_resource(UpdateReceiver(update_receiver))
         .insert_resource(DisplaySolvedSystem::default())
@@ -378,46 +384,184 @@ fn draw_ui(
             ui.separator();
             ui.heading("Runtime Config");
 
-            let Some(system) = state.compile_solved_system.as_ref() else {
-                ui.label("No solved system loaded.");
-                return;
-            };
+            let (var_names, op_entries) = match state.compile_solved_system.as_ref() {
+                Some(system) => {
+                    let mut var_names: Vec<String> = system.var_names.values().cloned().collect();
+                    var_names.sort();
 
-            let mut var_names: Vec<String> = system.var_names.values().cloned().collect();
-            var_names.sort();
+                    let mut op_entries: Vec<(String, usize)> = system
+                        .nodes
+                        .iter()
+                        .filter_map(|(node, name)| match (node, name) {
+                            (Node::Operation { op_type, .. }, Some(name)) => {
+                                let dof = match op_type {
+                                    OperationType::OneDofRot { .. }
+                                    | OperationType::OneDofTrans { .. } => 1,
+                                    OperationType::TwoDofRot { .. }
+                                    | OperationType::TwoDofTrans { .. } => 2,
+                                    OperationType::ThreeDofRot { .. }
+                                    | OperationType::ThreeDofTrans { .. } => 3,
+                                };
+                                Some((name.clone(), dof))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    op_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+                    (var_names, op_entries)
+                }
+                None => {
+                    ui.label("No solved system loaded.");
+                    return;
+                }
+            };
 
             if var_names.is_empty() {
                 ui.label("No named variables found.");
-                return;
+            } else {
+                for name in var_names {
+                    let mut is_free = state.runtime_free_vars.contains(&name);
+                    let mut offset = *state.runtime_offsets.get(&name).unwrap_or(&0.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(&name);
+
+                        if ui.checkbox(&mut is_free, "free").changed() {
+                            if is_free {
+                                state.runtime_free_vars.insert(name.clone());
+                            } else {
+                                state.runtime_free_vars.remove(&name);
+                            }
+                            runtime_dirty = true;
+                        }
+
+                        let offset_response = ui.add_enabled(
+                            !is_free,
+                            egui::DragValue::new(&mut offset)
+                                .speed(0.01)
+                                .prefix("offset "),
+                        );
+                        if offset_response.changed() {
+                            state.runtime_offsets.insert(name.clone(), offset);
+                            runtime_dirty = true;
+                        }
+                    });
+                }
             }
 
-            for name in var_names {
-                let mut is_free = state.runtime_free_vars.contains(&name);
-                let mut offset = *state.runtime_offsets.get(&name).unwrap_or(&0.0);
+            ui.separator();
+            ui.heading("Load Config");
 
-                ui.horizontal(|ui| {
-                    ui.label(&name);
+            if op_entries.is_empty() {
+                ui.label("No named operation nodes found.");
+            } else {
+                let default_input = |dof: usize| match dof {
+                    1 => InputType::OneDofInput(0.0),
+                    2 => InputType::TwoDofInput(0.0, 0.0),
+                    _ => InputType::ThreeDofInput(0.0, 0.0, 0.0),
+                };
 
-                    if ui.checkbox(&mut is_free, "free").changed() {
-                        if is_free {
-                            state.runtime_free_vars.insert(name.clone());
-                        } else {
-                            state.runtime_free_vars.remove(&name);
+                for (name, dof) in op_entries {
+                    let current_status = state.load_operation_statuses.get(&name);
+                    let mut is_fixed = matches!(current_status, Some(ConstraintStatus::Fixed));
+                    let mut is_active = matches!(current_status, Some(ConstraintStatus::Active(_)));
+                    let mut inputs = match current_status {
+                        Some(ConstraintStatus::Active(input)) => input.clone(),
+                        _ => state
+                            .load_operation_inputs
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(|| default_input(dof)),
+                    };
+
+                    ui.horizontal(|ui| {
+                        ui.label(&name);
+
+                        if ui.checkbox(&mut is_fixed, "fixed").changed() {
+                            if is_fixed {
+                                is_active = false;
+                                state.load_operation_statuses.insert(
+                                    name.clone(),
+                                    ConstraintStatus::Fixed,
+                                );
+                            } else if is_active {
+                                state.load_operation_statuses.insert(
+                                    name.clone(),
+                                    ConstraintStatus::Active(inputs.clone()),
+                                );
+                            } else {
+                                state.load_operation_statuses.remove(&name);
+                            }
                         }
-                        runtime_dirty = true;
-                    }
 
-                    let offset_response = ui.add_enabled(
-                        !is_free,
-                        egui::DragValue::new(&mut offset)
-                            .speed(0.01)
-                            .prefix("offset "),
-                    );
-                    if offset_response.changed() {
-                        state.runtime_offsets.insert(name.clone(), offset);
-                        runtime_dirty = true;
+                        let active_response = ui.add_enabled(
+                            !is_fixed,
+                            egui::Checkbox::new(&mut is_active, "load"),
+                        );
+                        if active_response.changed() {
+                            if is_active {
+                                state.load_operation_statuses.insert(
+                                    name.clone(),
+                                    ConstraintStatus::Active(inputs.clone()),
+                                );
+                            } else if !is_fixed {
+                                state.load_operation_statuses.remove(&name);
+                            }
+                        }
+
+                        if is_active && !is_fixed {
+                            match inputs.clone() {
+                                InputType::OneDofInput(a) => {
+                                    let mut a_mut = a;
+                                    if ui.add(egui::DragValue::new(&mut a_mut).speed(0.01)).changed() {
+                                        inputs = InputType::OneDofInput(a_mut);
+                                    }
+                                }
+                                InputType::TwoDofInput(a, b) => {
+                                    let mut a_mut = a;
+                                    let mut b_mut = b;
+                                    let mut changed = ui
+                                        .add(egui::DragValue::new(&mut a_mut).speed(0.01))
+                                        .changed();
+                                    changed |= ui
+                                        .add(egui::DragValue::new(&mut b_mut).speed(0.01))
+                                        .changed();
+                                    if changed {
+                                        inputs = InputType::TwoDofInput(a_mut, b_mut);
+                                    }
+                                }
+                                InputType::ThreeDofInput(a, b, c) => {
+                                    let mut a_mut = a;
+                                    let mut b_mut = b;
+                                    let mut c_mut = c;
+                                    let mut changed = ui
+                                        .add(egui::DragValue::new(&mut a_mut).speed(0.01))
+                                        .changed();
+                                    changed |= ui
+                                        .add(egui::DragValue::new(&mut b_mut).speed(0.01))
+                                        .changed();
+                                    changed |= ui
+                                        .add(egui::DragValue::new(&mut c_mut).speed(0.01))
+                                        .changed();
+                                    if changed {
+                                        inputs = InputType::ThreeDofInput(a_mut, b_mut, c_mut);
+                                    }
+                                }
+                            }
+                        }
+                    });
+
+                    state
+                        .load_operation_inputs
+                        .insert(name.clone(), inputs.clone());
+                    if is_active && !is_fixed {
+                        state.load_operation_statuses.insert(
+                            name.clone(),
+                            ConstraintStatus::Active(inputs),
+                        );
                     }
-                });
+                }
             }
 
             if let Some(err) = state.runtime_error.as_ref() {
