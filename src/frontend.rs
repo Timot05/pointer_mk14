@@ -5,11 +5,15 @@ use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use std::collections::{HashMap, HashSet};
 use crate::gradient_solver::solve_system_best_effort;
-use crate::model::{ConstraintStatus, InputType, Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
+use crate::model::{ConstraintStatus, InputType, Node, NodeId, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
-use crate::dual::Dual;
+use crate::dual::{self, Dual};
+use crate::loads::{
+    build_constraint_plan, build_generalized_forces, build_node_statuses_from_load_config,
+    build_residual_from_plan, get_zero_vector, solve_lagrange_multipliers, LoadConfig,
+};
 use crate::runtime::{prepare_runtime_solve, RuntimeConfig};
 
 // use arcball::{
@@ -360,6 +364,56 @@ fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
     position_map
 }
 
+fn compute_fixed_operation_loads(
+    system: &System<Solved>,
+    load_statuses: &HashMap<String, ConstraintStatus>,
+) -> Result<Vec<(String, Vec<(String, f64)>)>, String> {
+    let load_config = LoadConfig {
+        operation_statuses: load_statuses.clone(),
+    };
+    let node_statuses = build_node_statuses_from_load_config(system, &load_config)?;
+    let node_status = |node_id: NodeId| {
+        node_statuses
+            .get(&node_id)
+            .cloned()
+            .unwrap_or(ConstraintStatus::Passive)
+    };
+
+    let plan = build_constraint_plan(system, &node_status)?;
+    let residual_fn = build_residual_from_plan(system, &plan);
+    let zero_vector = get_zero_vector(&plan.input_vector_ids);
+    let jacobian = dual::jacobian(&residual_fn, &zero_vector)
+        .map_err(|err| format!("failed to compute jacobian: {err}"))?;
+    let generalized_forces = build_generalized_forces(system, &plan.input_vector_ids, &node_status);
+    let lambda = solve_lagrange_multipliers(&jacobian, &generalized_forces)?;
+
+    if lambda.len() < plan.total_rows {
+        return Err("load solver produced fewer rows than expected".to_string());
+    }
+
+    let mut rows = Vec::new();
+    for row in &plan.rows {
+        if !matches!(node_statuses.get(&row.first), Some(ConstraintStatus::Fixed)) {
+            continue;
+        }
+        if !matches!(system.nodes[row.first.0].0, Node::Operation { .. }) {
+            continue;
+        }
+
+        let first_name = system.get_node_name(row.first).unwrap_or("?");
+        let second_name = system.get_node_name(row.second).unwrap_or("?");
+        let base_name = format!("{first_name} - {second_name}");
+        let mut values = Vec::new();
+        for (idx, label) in row.labels.iter().enumerate() {
+            let value = lambda[row.row_start + idx];
+            values.push((label.clone(), value));
+        }
+        rows.push((base_name, values));
+    }
+
+    Ok(rows)
+}
+
 fn draw_ui(
     mut contexts: EguiContexts,
     mut state: ResMut<SceneState>,
@@ -562,6 +616,33 @@ fn draw_ui(
                         );
                     }
                 }
+            }
+
+            ui.separator();
+            ui.heading("Fixed Constraint Loads");
+            if !state.use_runtime_mode {
+                ui.label("Enable runtime mode to compute loads.");
+            } else if let Some(system) = state.solved_system.as_ref() {
+                match compute_fixed_operation_loads(system, &state.load_operation_statuses) {
+                    Ok(rows) => {
+                        if rows.is_empty() {
+                            ui.label("No fixed operation constraints.");
+                        } else {
+                            for (base_name, values) in rows {
+                                let mut line = String::from(base_name);
+                                for (label, value) in values {
+                                    line.push_str(&format!(" {}={:.4}", label, value));
+                                }
+                                ui.label(line);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        ui.label(egui::RichText::new(err).color(egui::Color32::RED));
+                    }
+                }
+            } else {
+                ui.label("No solved system loaded.");
             }
 
             if let Some(err) = state.runtime_error.as_ref() {

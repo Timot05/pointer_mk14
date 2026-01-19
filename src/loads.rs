@@ -274,7 +274,7 @@ pub fn is_op_free(op: &OperationType<SolvedValue>) -> bool {
 }
 
 /// Create the list of all input nodes and the list of constraints
-pub fn prepare_residual(
+fn collect_constraints(
     system: &System<Solved>,
 ) -> (Vec<NodeId>, Vec<(NodeId, NodeId, ConstraintType)>) {
     // Free operation nodes
@@ -373,8 +373,7 @@ pub fn build_constraint_plan<F>(
 where
     F: Fn(NodeId) -> ConstraintStatus,
 {
-    let (input_vector_ids, constraints) = prepare_residual(system);
-    validate_node_statuses(system, &input_vector_ids, node_statuses)?;
+    let (input_vector_ids, constraints) = collect_constraints(system);
 
     let mut rows = Vec::new();
     let mut row_start = 0usize;
@@ -420,10 +419,53 @@ pub fn constraint_component_labels(ct: &ConstraintType) -> Vec<String> {
     }
 }
 
+/// Print the Jacobian matrix with labeled rows and columns for debugging.
+/// Each input node has 6 DOFs (x, y, z, rx, ry, rz).
+pub fn print_jacobian(
+    jacobian: &[Vec<f64>],
+    input_names: &[String],
+    output_names: &[String],
+) {
+    // Expand input names to 6 DOFs each
+    let dof_labels = ["x", "y", "z", "rx", "ry", "rz"];
+    let col_labels: Vec<String> = input_names
+        .iter()
+        .flat_map(|name| dof_labels.iter().map(move |dof| format!("{}_{}", name, dof)))
+        .collect();
+
+    // Print header
+    print!("{:>20} |", "");
+    for label in &col_labels {
+        print!("{:>10}", label);
+    }
+    println!();
+
+    // Print separator
+    print!("{:->20}-+", "");
+    for _ in &col_labels {
+        print!("{:->10}", "");
+    }
+    println!();
+
+    // Print rows
+    for (i, row) in jacobian.iter().enumerate() {
+        let row_label = output_names.get(i).map(|s| s.as_str()).unwrap_or("?");
+        print!("{:>20} |", row_label);
+        for val in row {
+            if val.abs() < 1e-10 {
+                print!("{:>10}", ".");
+            } else {
+                print!("{:>10.3}", val);
+            }
+        }
+        println!();
+    }
+}
+
 /// Create the names of the residual input variables and the constraint outputs
-pub fn name_vectors(
+pub fn name_vectors_from_plan(
     system: &System<Solved>,
-    vectors: &(Vec<NodeId>, Vec<(NodeId, NodeId, ConstraintType)>),
+    plan: &ConstraintPlan,
 ) -> (Vec<String>, Vec<String>) {
     let get_name = |node_id: NodeId| -> String {
         match &system.nodes[node_id.0] {
@@ -432,14 +474,14 @@ pub fn name_vectors(
         }
     };
 
-    let (input_vec, output_vec) = vectors;
-    let input_names: Vec<String> = input_vec.iter().map(|&id| get_name(id)).collect();
-    let output_names: Vec<String> = output_vec
+    let input_names: Vec<String> = plan.input_vector_ids.iter().map(|&id| get_name(id)).collect();
+    let output_names: Vec<String> = plan
+        .rows
         .iter()
-        .flat_map(|(first, second, ct)| {
-            let base_name = format!("{} - {}", get_name(*first), get_name(*second));
-            constraint_component_labels(ct)
-                .into_iter()
+        .flat_map(|row| {
+            let base_name = format!("{} - {}", get_name(row.first), get_name(row.second));
+            row.labels
+                .iter()
                 .map(move |comp| format!("{}_{}", base_name, comp))
         })
         .collect();
@@ -540,40 +582,6 @@ pub fn get_zero_vector(input_vector_ids: &[NodeId]) -> Vec<Dual> {
     vec![Dual::constant(0.0); 6 * input_vector_ids.len()]
 }
 
-/// Build residual function
-///
-/// `node_statuses` is a function that returns the ConstraintStatus for each node:
-/// - Fixed: node is grounded/locked, reacts against loads (all 6 DOFs constrained)
-/// - Passive: node is free to move within its joint constraints
-/// - Active(input): node has an external load applied to it
-pub fn build_residual<'a, F>(
-    system: &'a System<Solved>,
-    input_vector_ids: &'a [NodeId],
-    constraints: &'a [(NodeId, NodeId, ConstraintType)],
-    node_statuses: F,
-) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a
-where
-    F: Fn(NodeId) -> ConstraintStatus + 'a,
-{
-    move |q: &[Dual]| -> Vec<Dual> {
-        let get_tangent_fn = |id: NodeId| get_tangent(input_vector_ids, q, id);
-        let get_tail = |node_id| get_pos_disturbed_tail(system, &get_tangent_fn, node_id);
-        let get_disturbed = |node_id| get_pos_disturbed(system, &get_tangent_fn, node_id);
-
-        constraints
-            .iter()
-            .flat_map(|(first, second, ctype)| {
-                // Pick a frame where the constraint axes live.
-                // Usually: the ancestor/joint frame. Here: use the ancestor pose.
-                let frame = get_disturbed(*second);
-                // Get the status of the first node (the one being constrained)
-                let status = node_statuses(*first);
-                error_between_constrained(&frame, ctype, &status, &get_tail(*first), &get_disturbed(*second))
-            })
-            .collect()
-    }
-}
-
 /// Build residual function from a prepared constraint plan.
 pub fn build_residual_from_plan<'a>(
     system: &'a System<Solved>,
@@ -600,44 +608,12 @@ pub fn build_residual_from_plan<'a>(
     }
 }
 
-/// Validate that node statuses are consistent with node types.
-/// Position nodes must have Fixed status (they represent fixed points in space).
-/// Operation nodes can have any status.
-pub fn validate_node_statuses<F>(
-    system: &System<Solved>,
-    input_vector_ids: &[NodeId],
-    node_statuses: &F,
-) -> Result<(), String>
-where
-    F: Fn(NodeId) -> ConstraintStatus,
-{
-    for &node_id in input_vector_ids {
-        let status = node_statuses(node_id);
-        match &system.nodes[node_id.0].0 {
-            Node::Position { .. } => {
-                if !matches!(status, ConstraintStatus::Fixed) {
-                    let name = system.get_node_name(node_id).unwrap_or("?");
-                    return Err(format!(
-                        "Position node '{}' (id={}) must have Fixed status, not {:?}",
-                        name, node_id.0, status
-                    ));
-                }
-            }
-            Node::Operation { .. } => {
-                // Operations can have any status
-            }
-        }
-    }
-    Ok(())
-}
 
 /// Build generalized forces vector from node statuses
 ///
 /// For each input node, extracts the load from Active status or returns zeros for Passive/Fixed.
 /// The output is a 6-DOF vector per node [fx, fy, fz, mx, my, mz] in the tangent space.
-///
-/// # Panics
-/// Panics if a Position node has a status other than Fixed.
+/// Position nodes always return zeros (they don't generate forces).
 pub fn build_generalized_forces<F>(
     system: &System<Solved>,
     input_vector_ids: &[NodeId],
@@ -649,33 +625,21 @@ where
     input_vector_ids
         .iter()
         .flat_map(|&node_id| {
+            // Position nodes always return zeros
+            if matches!(&system.nodes[node_id.0].0, Node::Position { .. }) {
+                return vec![0.0; 6];
+            }
+
             match node_statuses(node_id) {
                 ConstraintStatus::Active(input) => {
-                    // Get the operation type to understand how to map the input to 6-DOF
                     match &system.nodes[node_id.0].0 {
                         Node::Operation { op_type, .. } => {
                             input_to_generalized_force(op_type, &input)
                         }
-                        Node::Position { .. } => {
-                            // Position nodes cannot have Active status
-                            panic!(
-                                "Position node {} cannot have Active status. Use validate_node_statuses() to check before calling.",
-                                node_id.0
-                            );
-                        }
+                        Node::Position { .. } => unreachable!(),
                     }
                 }
-                ConstraintStatus::Passive => {
-                    // Check that Position nodes don't have Passive status
-                    if matches!(&system.nodes[node_id.0].0, Node::Position { .. }) {
-                        panic!(
-                            "Position node {} cannot have Passive status. Use validate_node_statuses() to check before calling.",
-                            node_id.0
-                        );
-                    }
-                    vec![0.0; 6]
-                }
-                ConstraintStatus::Fixed => vec![0.0; 6],
+                ConstraintStatus::Passive | ConstraintStatus::Fixed => vec![0.0; 6],
             }
         })
         .collect()
@@ -840,13 +804,6 @@ mod tests {
 
         let system = System::new_solved(vec![origin, op1, opfixed, op2, cap], HashMap::new());
 
-        // Prepare the residual
-        let (input_vector_ids, constraints) = prepare_residual(&system);
-        let (input_names, output_names) = name_vectors(&system, &(input_vector_ids.clone(), constraints.clone()));
-
-        println!("Input nodes: {:?}", input_names);
-        println!("Constraints: {:?}", output_names);
-
         // Define node statuses:
         // - op1 (node 1): Fixed - grounded, reacts against loads
         // - op2 (node 3): Active - has a force applied (1.0 in Z direction along its axis)
@@ -860,18 +817,26 @@ mod tests {
             }
         };
 
+        // Prepare the constraint plan
+        let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
+        let (input_names, output_names) = name_vectors_from_plan(&system, &plan);
+
+        println!("Input nodes: {:?}", input_names);
+        println!("Constraints: {:?}", output_names);
+
         // Build the residual function
-        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &node_status);
+        let residual_fn = build_residual_from_plan(&system, &plan);
 
         // Compute jacobian at zero
-        let zero_vector = get_zero_vector(&input_vector_ids);
+        let zero_vector = get_zero_vector(&plan.input_vector_ids);
         let jacobian = dual::jacobian(&residual_fn, &zero_vector)
             .expect("Failed to compute jacobian");
 
         println!("Jacobian shape: {}x{}", jacobian.len(), jacobian[0].len());
 
         // Build generalized forces from node statuses
-        let generalized_forces = build_generalized_forces(&system, &input_vector_ids, &node_status);
+        let generalized_forces =
+            build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
         println!("Generalized forces: {:?}", generalized_forces);
 
         // Solve for reaction loads (Lagrange multipliers)
@@ -882,18 +847,17 @@ mod tests {
 
         // Print results by constraint
         let mut output_idx = 0;
-        for (first, second, ct) in constraints.iter() {
-            let labels = constraint_component_labels(ct);
-            let first_name = system.get_node_name(*first).unwrap_or("?");
-            let second_name = system.get_node_name(*second).unwrap_or("?");
+        for row in &plan.rows {
+            let first_name = system.get_node_name(row.first).unwrap_or("?");
+            let second_name = system.get_node_name(row.second).unwrap_or("?");
             print!("Constraint {} - {}: ", first_name, second_name);
-            for (j, label) in labels.iter().enumerate() {
+            for (j, label) in row.labels.iter().enumerate() {
                 if output_idx + j < solution.len() {
                     print!("{}={:.4} ", label, solution[output_idx + j]);
                 }
             }
             println!();
-            output_idx += labels.len();
+            output_idx += row.labels.len();
         }
     }
 
@@ -909,6 +873,17 @@ mod tests {
                 previous: vec![],
             },
             Some("origin".to_string()),
+        );
+
+        let anchor = (
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: SolvedValue::Const(VarId(0), 0.0),
+                },
+                previous: NodeId(0),
+            },
+            Some("anchor".to_string()),
         );
 
         let op1 = (
@@ -929,31 +904,35 @@ mod tests {
                     Dual::constant(0.0),
                     Dual::constant(2.0),
                 )),
-                previous: vec![NodeId(1)],
+                previous: vec![NodeId(2), NodeId(1)],
             },
             Some("end".to_string()),
         );
 
-        let system = System::new_solved(vec![origin, op1, end_point], HashMap::new());
+        let system = System::new_solved(vec![origin, anchor, op1, end_point], HashMap::new());
 
-        let (input_vector_ids, constraints) = prepare_residual(&system);
-
-        // slider has Active force (10N along Z axis), end is Fixed (Position nodes must be Fixed)
+        // anchor is Fixed, slider has Active force (10N along Z axis)
         let node_status = |node_id: NodeId| -> ConstraintStatus {
             match node_id.0 {
-                1 => ConstraintStatus::Active(InputType::OneDofInput(10.0)), // 10N along Z axis
-                2 => ConstraintStatus::Fixed,  // end is fixed (Position nodes must be Fixed)
+                1 => ConstraintStatus::Fixed,  // anchor is fixed
+                2 => ConstraintStatus::Active(InputType::OneDofInput(10.0)), // 10N along Z axis
                 _ => ConstraintStatus::Passive,
             }
         };
 
-        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &node_status);
-        let zero_vector = get_zero_vector(&input_vector_ids);
+        let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
+        let (input_names, output_names) = name_vectors_from_plan(&system, &plan);
+        let residual_fn = build_residual_from_plan(&system, &plan);
+        let zero_vector = get_zero_vector(&plan.input_vector_ids);
         let jacobian = dual::jacobian(&residual_fn, &zero_vector)
             .expect("Failed to compute jacobian");
 
-        let generalized_forces = build_generalized_forces(&system, &input_vector_ids, &node_status);
-        println!("Simple cantilever - Generalized forces: {:?}", generalized_forces);
+        println!("\nSimple cantilever - Jacobian:");
+        print_jacobian(&jacobian, &input_names, &output_names);
+
+        let generalized_forces =
+            build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
+        println!("\nSimple cantilever - Generalized forces: {:?}", generalized_forces);
 
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
             .expect("Failed to solve");
@@ -1004,8 +983,6 @@ mod tests {
 
         let system = System::new_solved(vec![origin, hinge, end_point], HashMap::new());
 
-        let (input_vector_ids, constraints) = prepare_residual(&system);
-
         // hinge has Active torque (5 Nm about Z axis), end is Fixed (Position nodes must be Fixed)
         let node_status = |node_id: NodeId| -> ConstraintStatus {
             match node_id.0 {
@@ -1015,12 +992,14 @@ mod tests {
             }
         };
 
-        let residual_fn = build_residual(&system, &input_vector_ids, &constraints, &node_status);
-        let zero_vector = get_zero_vector(&input_vector_ids);
+        let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
+        let residual_fn = build_residual_from_plan(&system, &plan);
+        let zero_vector = get_zero_vector(&plan.input_vector_ids);
         let jacobian = dual::jacobian(&residual_fn, &zero_vector)
             .expect("Failed to compute jacobian");
 
-        let generalized_forces = build_generalized_forces(&system, &input_vector_ids, &node_status);
+        let generalized_forces =
+            build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
         println!("Rotation test - Generalized forces: {:?}", generalized_forces);
 
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)

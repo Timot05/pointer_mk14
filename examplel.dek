@@ -1,0 +1,69 @@
+
+// Define free variables
+let footRoll = 0.0
+let footPitch = 0
+let kneePitch = 0
+
+// Pitch roll origin
+tz 0.08 origin; dup
+
+// Calf piston arrival
+ay 0.3490658504 pop
+tx -0.05 pop; dup
+
+let calfPistonArrivalLeft = ty 0.02 pop
+let calfPistonArrivalRight = ty -0.02 pop
+
+// calf origin
+ax footRoll pop
+tz 0.02 pop
+ay footPitch pop
+
+// Knee origin
+ay 0.1745329252 pop
+let knee = tz 0.5 pop
+
+// Calf piston start
+ay 0.1745329252 knee
+tz -0.1 pop; dup
+let pistonRefRight = ty -0.02 pop
+let pistonRefLeft = ty 0.02 pop
+
+three_dof_rotation pistonRefRight
+tzfree pop
+two_dof_rotation pop
+collapse calfPistonArrivalRight pop
+
+three_dof_rotation pistonRefLeft
+tzfree pop
+two_dof_rotation pop
+collapse calfPistonArrivalLeft pop
+
+// // patella tibia attach point
+// let patellaAttach1 = ay 0.6981317008 knee2
+// let patellaAttachPoint = tx 0.08 patellaAttach1
+
+// // patella transfer origin
+// let transfer1 = ay kneePitch knee2
+// let transfer2 = ay -0.1745329252 transfer1
+// let transfer3 = tz 0.05 transfer2
+// let transferOrigin = ryfree transfer3
+
+// // patella origin
+// let patella1 = tx 0.1 transferOrigin
+// let patellaOrigin = ryfree patella1
+// let patellaCollapse1 = ryfree (tz -0.12 patellaOrigin)
+// let patellaEnd = collapse patellaAttachPoint patellaCollapse1
+
+// // thigh origin
+// let thigh1 = ay kneePitch knee2
+// let thigh2 = ay -0.3490658504 thigh1
+// let thighOrigin = tz 0.5 thigh2
+
+// // Thigh piston
+// let thighPiston1 = ay -0.3 thighOrigin
+// let thighPiston2 = tz -0.08 thighPiston1
+// let thighPistonOrigin = ryfree thighPiston2
+// let thighPistonRod = tzfree thighPistonOrigin
+// let thighPistonEnd = ryfree thighPistonRod
+// let thighPiston = collapse patellaOrigin thighPistonEnd

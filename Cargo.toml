@@ -28,6 +28,7 @@ crossbeam-channel = { version = "0.5"}
 tap = "1.0"
 rand = "0.9.2"
 logos = "0.14"
+petgraph = "0.6"
 
 [[bin]]
 name = "pointer_mk14"
@@ -36,3 +37,7 @@ path = "src/main.rs"
 [[bin]]
 name = "direction_selector"
 path = "src/direction_selector.rs"
+
+[[bin]]
+name = "spanning_tree_test"
+path = "src/spanning_tree_test.rs"
