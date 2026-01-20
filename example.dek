@@ -1,11 +1,12 @@
-let value1 = 1.0
-let value2 = 0.1
+let rot = 0.785
 
-two_dof_rotation origin
-let force = tzfree pop
-let something = two_dof_rotation force
+let piston = txfree origin
+ryfree piston
+tz 1.0 pop
+ryfree pop
+tz -1.0 pop
+let axis = ay rot pop
 
-tz value1 origin
-let prev = tx value2 pop
+let circle_center = tx 2.0 origin
 
-collapse something prev
+collapse circle_center axis

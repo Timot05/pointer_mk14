@@ -5,14 +5,14 @@ use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use std::collections::{HashMap, HashSet};
 use crate::gradient_solver::solve_system_best_effort;
-use crate::model::{ConstraintStatus, InputType, Node, NodeId, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
+use crate::model::{ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
 use crate::dual::{self, Dual};
 use crate::loads::{
     build_constraint_plan, build_generalized_forces, build_node_statuses_from_load_config,
-    build_residual_from_plan, get_zero_vector, solve_lagrange_multipliers, LoadConfig,
+    build_residual_from_plan, get_zero_vector, solve_lagrange_multipliers, LoadConfig, RowSpec,
 };
 use crate::runtime::{prepare_runtime_solve, RuntimeConfig};
 
@@ -63,6 +63,7 @@ pub(crate) struct SceneState {
     pub solved_system: Option<System<Solved>>,
     pub compile_solved_system: Option<System<Solved>>,
     pub use_runtime_mode: bool,
+    pub show_fixed_constraint_vectors: bool,
     pub runtime_free_vars: HashSet<String>,
     pub runtime_offsets: HashMap<String, f64>,
     pub runtime_error: Option<String>,
@@ -88,6 +89,7 @@ pub fn run_frontend(solved_system: System<Solved>) {
             solved_system: Some(solved_system.clone()),
             compile_solved_system: Some(solved_system),
             use_runtime_mode: false,
+            show_fixed_constraint_vectors: false,
             runtime_free_vars: HashSet::new(),
             runtime_offsets: HashMap::new(),
             runtime_error: None,
@@ -128,6 +130,7 @@ pub fn run_frontend_with_updates(
             solved_system: Some(initial_system.clone()),
             compile_solved_system: Some(initial_system),
             use_runtime_mode: false,
+            show_fixed_constraint_vectors: false,
             runtime_free_vars: HashSet::new(),
             runtime_offsets: HashMap::new(),
             runtime_error: None,
@@ -391,18 +394,28 @@ fn compute_fixed_operation_loads(
         return Err("load solver produced fewer rows than expected".to_string());
     }
 
+    let is_fixed_operation = |node_id: NodeId| -> bool {
+        matches!(node_statuses.get(&node_id), Some(ConstraintStatus::Fixed))
+            && matches!(system.nodes[node_id.0].0, Node::Operation { .. })
+    };
+
     let mut rows = Vec::new();
     for row in &plan.rows {
-        if !matches!(node_statuses.get(&row.first), Some(ConstraintStatus::Fixed)) {
+        let fixed_node = if is_fixed_operation(row.second) {
+            Some(row.second)
+        } else if is_fixed_operation(row.first) {
+            Some(row.first)
+        } else {
+            None
+        };
+        let Some(fixed_node) = fixed_node else {
             continue;
-        }
-        if !matches!(system.nodes[row.first.0].0, Node::Operation { .. }) {
-            continue;
-        }
+        };
 
         let first_name = system.get_node_name(row.first).unwrap_or("?");
         let second_name = system.get_node_name(row.second).unwrap_or("?");
-        let base_name = format!("{first_name} - {second_name}");
+        let fixed_name = system.get_node_name(fixed_node).unwrap_or("?");
+        let base_name = format!("fixed {fixed_name}: {first_name} - {second_name}");
         let mut values = Vec::new();
         for (idx, label) in row.labels.iter().enumerate() {
             let value = lambda[row.row_start + idx];
@@ -412,6 +425,90 @@ fn compute_fixed_operation_loads(
     }
 
     Ok(rows)
+}
+
+fn basis_from_axis_f32(axis: Vec3) -> (Vec3, Vec3, Vec3) {
+    let w = axis.normalize_or_zero();
+    let helper = if w.x.abs() < 0.9 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let u = w.cross(helper).normalize_or_zero();
+    let v = w.cross(u);
+    (u, v, w)
+}
+
+fn force_vector_from_row(row: &RowSpec, lambda: &[f64]) -> Vec3 {
+    match &row.effective_ct {
+        ConstraintType::FixedPosition
+        | ConstraintType::ThreeDofRot
+        | ConstraintType::TwoDofRot
+        | ConstraintType::OneDofRot { .. } => Vec3::new(
+            lambda.get(0).copied().unwrap_or(0.0) as f32,
+            lambda.get(1).copied().unwrap_or(0.0) as f32,
+            lambda.get(2).copied().unwrap_or(0.0) as f32,
+        ),
+        ConstraintType::ThreeDofTrans => Vec3::ZERO,
+        ConstraintType::TwoDofTrans => {
+            let z = lambda.get(0).copied().unwrap_or(0.0) as f32;
+            Vec3::new(0.0, 0.0, z)
+        }
+        ConstraintType::OneDofTrans { axis } => {
+            let axis_vec = Vec3::new(axis[0] as f32, axis[1] as f32, axis[2] as f32);
+            let (u, v, _w) = basis_from_axis_f32(axis_vec);
+            let t_u = lambda.get(0).copied().unwrap_or(0.0) as f32;
+            let t_v = lambda.get(1).copied().unwrap_or(0.0) as f32;
+            u * t_u + v * t_v
+        }
+    }
+}
+
+fn compute_fixed_constraint_vectors(
+    system: &System<Solved>,
+    load_statuses: &HashMap<String, ConstraintStatus>,
+) -> Result<Vec<(NodeId, Vec3)>, String> {
+    let load_config = LoadConfig {
+        operation_statuses: load_statuses.clone(),
+    };
+    let node_statuses = build_node_statuses_from_load_config(system, &load_config)?;
+    let node_status = |node_id: NodeId| {
+        node_statuses
+            .get(&node_id)
+            .cloned()
+            .unwrap_or(ConstraintStatus::Passive)
+    };
+
+    let plan = build_constraint_plan(system, &node_status)?;
+    let residual_fn = build_residual_from_plan(system, &plan);
+    let zero_vector = get_zero_vector(&plan.input_vector_ids);
+    let jacobian = dual::jacobian(&residual_fn, &zero_vector)
+        .map_err(|err| format!("failed to compute jacobian: {err}"))?;
+    let generalized_forces = build_generalized_forces(system, &plan.input_vector_ids, &node_status);
+    let lambda = solve_lagrange_multipliers(&jacobian, &generalized_forces)?;
+
+    if lambda.len() < plan.total_rows {
+        return Err("load solver produced fewer rows than expected".to_string());
+    }
+
+    let mut vectors = Vec::new();
+    for row in &plan.rows {
+        let fixed_node = match node_statuses.get(&row.second) {
+            Some(ConstraintStatus::Fixed) => row.second,
+            _ => continue,
+        };
+        if !matches!(system.nodes[fixed_node.0].0, Node::Operation { .. }) {
+            continue;
+        }
+
+        let lambda_slice = &lambda[row.row_start..row.row_start + row.row_len];
+        let force_local = force_vector_from_row(row, lambda_slice);
+        if force_local.length_squared() > 1e-12 {
+            vectors.push((fixed_node, force_local));
+        }
+    }
+
+    Ok(vectors)
 }
 
 fn draw_ui(
@@ -622,8 +719,18 @@ fn draw_ui(
             ui.heading("Fixed Constraint Loads");
             if !state.use_runtime_mode {
                 ui.label("Enable runtime mode to compute loads.");
-            } else if let Some(system) = state.solved_system.as_ref() {
-                match compute_fixed_operation_loads(system, &state.load_operation_statuses) {
+                state.show_fixed_constraint_vectors = false;
+            } else if state.solved_system.is_some() {
+                let system = state.solved_system.as_ref().unwrap().clone();
+                let load_statuses = state.load_operation_statuses.clone();
+                let mut show_vectors = state.show_fixed_constraint_vectors;
+                if ui
+                    .checkbox(&mut show_vectors, "show constraint vectors in 3D view")
+                    .changed()
+                {
+                    state.show_fixed_constraint_vectors = show_vectors;
+                }
+                match compute_fixed_operation_loads(&system, &load_statuses) {
                     Ok(rows) => {
                         if rows.is_empty() {
                             ui.label("No fixed operation constraints.");
@@ -831,6 +938,7 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
 fn render_solved_system(
     mut gizmos: Gizmos,
     display: Res<DisplaySolvedSystem>,
+    state: Res<SceneState>,
 ) {
     let Some(ref system) = display.system else {
         return;
@@ -915,6 +1023,30 @@ fn render_solved_system(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if state.use_runtime_mode && state.show_fixed_constraint_vectors {
+        if let Ok(vectors) = compute_fixed_constraint_vectors(system, &state.load_operation_statuses) {
+            let mut max_len = 0.0f32;
+            for (_, local) in &vectors {
+                max_len = max_len.max(local.length());
+            }
+            let scale = if max_len > 1e-6 { 0.4 / max_len } else { 1.0 };
+            let color = Color::srgb(1.0, 0.2, 0.2);
+
+            for (node_id, local_force) in vectors {
+                let idx = node_id.0;
+                if idx >= node_positions.len() {
+                    continue;
+                }
+                let pos = node_positions[idx];
+                let rot = node_rotations[idx];
+                let world_force = rot * (local_force * scale);
+                let end = pos + world_force;
+                gizmos.line(pos, end, color);
+                gizmos.sphere(end, 0.04, color);
             }
         }
     }
