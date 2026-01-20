@@ -2,7 +2,7 @@ use crate::dual::{self, Dual};
 use crate::quaternion::Quaternion;
 use crate::rigid_transform::{self, RigidTransform};
 use crate::translation::Translation as DualTranslation;
-use nalgebra::linalg::LU;
+use nalgebra::linalg::SVD;
 use nalgebra::{DMatrix, DVector};
 use std::collections::HashMap;
 
@@ -294,13 +294,13 @@ fn collect_constraints(
         })
         .collect();
 
-    // Position nodes (excluding origin node 0)
+    // Position nodes (including origin)
     let position_node_ids: Vec<NodeId> = system
         .nodes
         .iter()
         .enumerate()
         .filter_map(|(idx, (n, _))| match n {
-            Node::Position { .. } if idx != 0 => Some(NodeId(idx)),
+            Node::Position { .. } => Some(NodeId(idx)),
             _ => None,
         })
         .collect();
@@ -335,12 +335,20 @@ fn collect_constraints(
     };
 
     // Build constraints: for each input node, create constraints with its ancestors
+    // For position nodes with no ancestors (like origin), create a self-constraint to world frame
     let constraints: Vec<(NodeId, NodeId, ConstraintType)> = input_node_ids
         .iter()
         .flat_map(|&node_id| {
-            find_ancestors(node_id)
-                .into_iter()
-                .map(move |ancestor_id| (node_id, ancestor_id, get_constraint_type(node_id)))
+            let ancestors = find_ancestors(node_id);
+            if ancestors.is_empty() {
+                // Position node with no previous - constrain to world frame (self-constraint)
+                vec![(node_id, node_id, ConstraintType::FixedPosition)]
+            } else {
+                ancestors
+                    .into_iter()
+                    .map(|ancestor_id| (node_id, ancestor_id, get_constraint_type(node_id)))
+                    .collect()
+            }
         })
         .collect();
 
@@ -495,24 +503,22 @@ pub fn get_tangent(
     input_vector_values: &[Dual],
     id: NodeId,
 ) -> RigidTransform {
-    // Node 0 (origin) is fixed and has no disturbance
-    if id.0 == 0 {
-        RigidTransform::identity()
-    } else {
-        match input_vector_ids.iter().position(|&x| x == id) {
-            Some(index) => {
-                let position = index * 6;
-                let tangent = [
-                    input_vector_values[position],
-                    input_vector_values[position + 1],
-                    input_vector_values[position + 2],
-                    input_vector_values[position + 3],
-                    input_vector_values[position + 4],
-                    input_vector_values[position + 5],
-                ];
-                RigidTransform::from_tangent(&tangent)
-            }
-            None => panic!("Node {} not found in input_vector_ids", id.0),
+    match input_vector_ids.iter().position(|&x| x == id) {
+        Some(index) => {
+            let position = index * 6;
+            let tangent = [
+                input_vector_values[position],
+                input_vector_values[position + 1],
+                input_vector_values[position + 2],
+                input_vector_values[position + 3],
+                input_vector_values[position + 4],
+                input_vector_values[position + 5],
+            ];
+            RigidTransform::from_tangent(&tangent)
+        }
+        None => {
+            // Node not in input vector - return identity (no disturbance)
+            RigidTransform::identity()
         }
     }
 }
@@ -595,14 +601,33 @@ pub fn build_residual_from_plan<'a>(
         plan.rows
             .iter()
             .flat_map(|row| {
-                let frame = get_disturbed(row.second);
-                error_between_constrained(
-                    &frame,
-                    &row.effective_ct,
-                    &ConstraintStatus::Passive,
-                    &get_tail(row.first),
-                    &get_disturbed(row.second),
-                )
+                // Check if this is a position node self-constraint (no previous)
+                let is_position_self_constraint = row.first == row.second
+                    && matches!(&system.nodes[row.first.0].0, Node::Position { previous, .. } if previous.is_empty());
+
+                if is_position_self_constraint {
+                    // Position self-constraint: compare disturbed position against exact (undisturbed) pose
+                    // This constrains the position to stay at its original pose in world frame
+                    let frame = get_pos_exact(system, row.first);
+                    error_between_constrained(
+                        &frame,
+                        &row.effective_ct,
+                        &ConstraintStatus::Passive,
+                        &get_tail(row.first),
+                        &get_pos_exact(system, row.second),
+                    )
+                } else {
+                    // Regular constraint (including operation self-constraints):
+                    // compare tail of first against disturbed second
+                    let frame = get_disturbed(row.second);
+                    error_between_constrained(
+                        &frame,
+                        &row.effective_ct,
+                        &ConstraintStatus::Passive,
+                        &get_tail(row.first),
+                        &get_disturbed(row.second),
+                    )
+                }
             })
             .collect()
     }
@@ -716,20 +741,22 @@ pub fn solve_lagrange_multipliers(
     let q_vec = DVector::from_iterator(cols, generalized_forces.iter().copied());
     let rhs = -(&j_mat * &q_vec);
 
-    // Solve linear system: lhs * lambda = rhs
-    let lu = LU::new(lhs.clone());
-    match lu.solve(&rhs) {
-        Some(lambda) => {
+    // Solve linear system: lhs * lambda = rhs using SVD for robustness with rank-deficient systems
+    let svd = SVD::new(lhs.clone(), true, true);
+    let epsilon = 1e-10; // threshold for treating singular values as zero
+    match svd.solve(&rhs, epsilon) {
+        Ok(lambda) => {
             // Check residual
             let residual = &lhs * &lambda - &rhs;
             let residual_norm = residual.norm();
-            if residual_norm < 1e-9 {
+            let rhs_norm = rhs.norm().max(1e-10);
+            if residual_norm / rhs_norm < 1e-6 {
                 Ok(lambda.iter().copied().collect())
             } else {
-                Err(format!("invalid solution, residual = {}", residual_norm))
+                Err(format!("invalid solution, relative residual = {}", residual_norm / rhs_norm))
             }
         }
-        None => Err("failed to solve for reaction loads".to_string()),
+        Err(_) => Err("failed to solve for reaction loads".to_string()),
     }
 }
 
@@ -769,7 +796,7 @@ mod tests {
         let opfixed = (
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
-                    axis: [0.0, 1.0, 0.0],
+                    axis: [1.0, 0.0, 0.0],
                     dist: SolvedValue::Const(VarId(0), 1.0),
                 },
                 previous: NodeId(1),
@@ -833,6 +860,7 @@ mod tests {
             .expect("Failed to compute jacobian");
 
         println!("Jacobian shape: {}x{}", jacobian.len(), jacobian[0].len());
+        print_jacobian(&jacobian, &input_names, &output_names);
 
         // Build generalized forces from node statuses
         let generalized_forces =
@@ -878,8 +906,8 @@ mod tests {
         let anchor = (
             Node::Operation {
                 op_type: OperationType::OneDofTrans {
-                    axis: [1.0, 0.0, 0.0],
-                    dist: SolvedValue::Const(VarId(0), 0.0),
+                    axis: [0.0, 0.0, 1.0],
+                    dist: SolvedValue::Const(VarId(0), 2.0),
                 },
                 previous: NodeId(0),
             },
