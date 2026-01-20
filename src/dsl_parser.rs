@@ -686,22 +686,22 @@ mod tests {
 
     #[test]
     fn test_parse_question_mark_in_application() {
-        // Test that ? works in function applications: ax ? origin
-        let input = "let result = ax ? origin";
+        // Test that ? works in function applications: rx ? origin
+        let input = "let result = rx ? origin";
         let result = parse(input);
         assert!(result.is_ok());
         let program = result.unwrap();
 
         if let Item::Let(binding) = &program.items[0] {
-            // Should be Apply(Apply(ax, unknown()), origin)
+            // Should be Apply(Apply(rx, unknown()), origin)
             if let Expr::Apply(outer_func, origin_arg) = &binding.node.value.node {
-                // outer_func should be Apply(ax, unknown())
+                // outer_func should be Apply(rx, unknown())
                 if let Expr::Apply(ax_func, unknown_arg) = &outer_func.node {
-                    // ax_func should be Variable("ax")
+                    // rx_func should be Variable("rx")
                     if let Expr::Variable(var) = &ax_func.node {
-                        assert_eq!(var.name, "ax");
+                        assert_eq!(var.name, "rx");
                     } else {
-                        panic!("Expected Variable(ax)");
+                        panic!("Expected Variable(rx)");
                     }
                     // unknown_arg should be Apply(unknown, ())
                     if let Expr::Apply(unknown_var, unit) = &unknown_arg.node {
@@ -712,7 +712,7 @@ mod tests {
                         panic!("Expected Apply(unknown, ())");
                     }
                 } else {
-                    panic!("Expected Apply(ax, ?)");
+                    panic!("Expected Apply(rx, ?)");
                 }
             } else {
                 panic!("Expected Apply expression");

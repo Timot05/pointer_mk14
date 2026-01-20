@@ -33,11 +33,3 @@ petgraph = "0.6"
 [[bin]]
 name = "pointer_mk14"
 path = "src/main.rs"
-
-[[bin]]
-name = "direction_selector"
-path = "src/direction_selector.rs"
-
-[[bin]]
-name = "spanning_tree_test"
-path = "src/spanning_tree_test.rs"

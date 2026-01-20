@@ -8,23 +8,23 @@ let kneePitch = 0
 tz 0.08 origin; dup
 
 // Calf piston arrival
-ay 0.3490658504 pop
+ry 0.3490658504 pop
 tx -0.05 pop; dup
 
 let calfPistonArrivalLeft = ty 0.02 pop
 let calfPistonArrivalRight = ty -0.02 pop
 
 // calf origin
-ax footRoll pop
+rx footRoll pop
 tz 0.02 pop
-ay footPitch pop
+ry footPitch pop
 
 // Knee origin
-ay 0.1745329252 pop
+ry 0.1745329252 pop
 let knee = tz 0.5 pop
 
 // Calf piston start
-ay 0.1745329252 knee
+ry 0.1745329252 knee
 tz -0.1 pop; dup
 let pistonRefRight = ty -0.02 pop
 let pistonRefLeft = ty 0.02 pop
@@ -40,12 +40,12 @@ two_dof_rotation pop
 collapse calfPistonArrivalLeft pop
 
 // // patella tibia attach point
-// let patellaAttach1 = ay 0.6981317008 knee2
+// let patellaAttach1 = ry 0.6981317008 knee2
 // let patellaAttachPoint = tx 0.08 patellaAttach1
 
 // // patella transfer origin
-// let transfer1 = ay kneePitch knee2
-// let transfer2 = ay -0.1745329252 transfer1
+// let transfer1 = ry kneePitch knee2
+// let transfer2 = ry -0.1745329252 transfer1
 // let transfer3 = tz 0.05 transfer2
 // let transferOrigin = ryfree transfer3
 
@@ -56,12 +56,12 @@ collapse calfPistonArrivalLeft pop
 // let patellaEnd = collapse patellaAttachPoint patellaCollapse1
 
 // // thigh origin
-// let thigh1 = ay kneePitch knee2
-// let thigh2 = ay -0.3490658504 thigh1
+// let thigh1 = ry kneePitch knee2
+// let thigh2 = ry -0.3490658504 thigh1
 // let thighOrigin = tz 0.5 thigh2
 
 // // Thigh piston
-// let thighPiston1 = ay -0.3 thighOrigin
+// let thighPiston1 = ry -0.3 thighOrigin
 // let thighPiston2 = tz -0.08 thighPiston1
 // let thighPistonOrigin = ryfree thighPiston2
 // let thighPistonRod = tzfree thighPistonOrigin

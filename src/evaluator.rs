@@ -379,7 +379,7 @@ fn builtin_tz() -> RtValue {
     }))
 }
 
-fn builtin_ax() -> RtValue {
+fn builtin_rx() -> RtValue {
     use std::rc::Rc;
     RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
@@ -387,7 +387,7 @@ fn builtin_ax() -> RtValue {
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
-                _ => return Err("ax expects a pose".into()),
+                _ => return Err("rx expects a pose".into()),
             };
             let op = OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0],
@@ -399,7 +399,7 @@ fn builtin_ax() -> RtValue {
     }))
 }
 
-fn builtin_ay() -> RtValue {
+fn builtin_ry() -> RtValue {
     use std::rc::Rc;
     RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
@@ -407,7 +407,7 @@ fn builtin_ay() -> RtValue {
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
-                _ => return Err("ay expects a pose".into()),
+                _ => return Err("ry expects a pose".into()),
             };
             let op = OperationType::OneDofRot {
                 axis: [0.0, 1.0, 0.0],
@@ -419,7 +419,7 @@ fn builtin_ay() -> RtValue {
     }))
 }
 
-fn builtin_az() -> RtValue {
+fn builtin_rz() -> RtValue {
     use std::rc::Rc;
     RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
@@ -427,7 +427,7 @@ fn builtin_az() -> RtValue {
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
-                _ => return Err("az expects a pose".into()),
+                _ => return Err("rz expects a pose".into()),
             };
             let op = OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
@@ -578,9 +578,9 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("tx".into(), builtin_tx());
     ctx.env.insert("ty".into(), builtin_ty());
     ctx.env.insert("tz".into(), builtin_tz());
-    ctx.env.insert("ax".into(), builtin_ax());
-    ctx.env.insert("ay".into(), builtin_ay());
-    ctx.env.insert("az".into(), builtin_az());
+    ctx.env.insert("rx".into(), builtin_rx());
+    ctx.env.insert("ry".into(), builtin_ry());
+    ctx.env.insert("rz".into(), builtin_rz());
     ctx.env.insert("txfree".into(), builtin_txfree());
     ctx.env.insert("tyfree".into(), builtin_tyfree());
     ctx.env.insert("tzfree".into(), builtin_tzfree());

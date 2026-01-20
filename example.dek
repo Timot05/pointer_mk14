@@ -16,11 +16,20 @@
 
 // collapse pop (rzfree (two_dof_translation (az 0.3 origin)))
 
-ax 0.5 origin
-ay 0.5 pop
-tx 0.5 pop
+let angle1 = ?
 
-three_dof_translation origin
-three_dof_rotation pop
+rz angle1 origin
+tx 1.0 pop
+rzfree pop
+tx 1.0 pop
+rzfree pop
+
+let angle2 = 0.1
+
+tx 1.0 origin
+rz angle2 pop
+tx 1.0 pop
+rzfree pop
+tx 1.0 pop
 
 collapse pop pop
