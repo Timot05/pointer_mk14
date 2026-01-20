@@ -470,6 +470,49 @@ pub fn print_jacobian(
     }
 }
 
+/// Print reaction forces (Lagrange multipliers) with labeled rows for debugging.
+pub fn print_reactions(
+    reactions: &[f64],
+    output_names: &[String],
+) {
+    println!("{:>25} | {:>12}", "Constraint", "Reaction");
+    println!("{:->25}-+-{:->12}", "", "");
+
+    for (i, &val) in reactions.iter().enumerate() {
+        let label = output_names.get(i).map(|s| s.as_str()).unwrap_or("?");
+        if val.abs() < 1e-10 {
+            println!("{:>25} | {:>12}", label, ".");
+        } else {
+            println!("{:>25} | {:>12.4}", label, val);
+        }
+    }
+}
+
+/// Print generalized forces with labeled rows for debugging.
+/// Each input node has 6 DOFs (fx, fy, fz, mx, my, mz).
+pub fn print_generalized_forces(
+    forces: &[f64],
+    input_names: &[String],
+) {
+    let dof_labels = ["fx", "fy", "fz", "mx", "my", "mz"];
+
+    println!("{:>20} | {:>12}", "DOF", "Force");
+    println!("{:->20}-+-{:->12}", "", "");
+
+    for (node_idx, name) in input_names.iter().enumerate() {
+        for (dof_idx, dof) in dof_labels.iter().enumerate() {
+            let idx = node_idx * 6 + dof_idx;
+            let val = forces.get(idx).copied().unwrap_or(0.0);
+            let label = format!("{}_{}", name, dof);
+            if val.abs() < 1e-10 {
+                println!("{:>20} | {:>12}", label, ".");
+            } else {
+                println!("{:>20} | {:>12.4}", label, val);
+            }
+        }
+    }
+}
+
 /// Create the names of the residual input variables and the constraint outputs
 pub fn name_vectors_from_plan(
     system: &System<Solved>,
@@ -865,28 +908,15 @@ mod tests {
         // Build generalized forces from node statuses
         let generalized_forces =
             build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
-        println!("Generalized forces: {:?}", generalized_forces);
+        println!("\nGeneralized forces:");
+        print_generalized_forces(&generalized_forces, &input_names);
 
         // Solve for reaction loads (Lagrange multipliers)
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
             .expect("Failed to solve for Lagrange multipliers");
 
-        println!("Reaction loads (Lagrange multipliers): {:?}", solution);
-
-        // Print results by constraint
-        let mut output_idx = 0;
-        for row in &plan.rows {
-            let first_name = system.get_node_name(row.first).unwrap_or("?");
-            let second_name = system.get_node_name(row.second).unwrap_or("?");
-            print!("Constraint {} - {}: ", first_name, second_name);
-            for (j, label) in row.labels.iter().enumerate() {
-                if output_idx + j < solution.len() {
-                    print!("{}={:.4} ", label, solution[output_idx + j]);
-                }
-            }
-            println!();
-            output_idx += row.labels.len();
-        }
+        println!("\nReactions:");
+        print_reactions(&solution, &output_names);
     }
 
     /// Test a simple cantilever-like structure with a single force
@@ -960,15 +990,14 @@ mod tests {
 
         let generalized_forces =
             build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
-        println!("\nSimple cantilever - Generalized forces: {:?}", generalized_forces);
+        println!("\nSimple cantilever - Generalized forces:");
+        print_generalized_forces(&generalized_forces, &input_names);
 
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
             .expect("Failed to solve");
 
-        println!("Simple cantilever - Reactions: {:?}", solution);
-
-        // The force should flow through the structure
-        // With a 10N force in Z at the end, we should see reactions at the slider
+        println!("\nSimple cantilever - Reactions:");
+        print_reactions(&solution, &output_names);
     }
 
     /// Test with rotation joint and torque
@@ -1021,18 +1050,24 @@ mod tests {
         };
 
         let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
+        let (input_names, output_names) = name_vectors_from_plan(&system, &plan);
         let residual_fn = build_residual_from_plan(&system, &plan);
         let zero_vector = get_zero_vector(&plan.input_vector_ids);
         let jacobian = dual::jacobian(&residual_fn, &zero_vector)
             .expect("Failed to compute jacobian");
 
+        println!("\nRotation test - Jacobian:");
+        print_jacobian(&jacobian, &input_names, &output_names);
+
         let generalized_forces =
             build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
-        println!("Rotation test - Generalized forces: {:?}", generalized_forces);
+        println!("\nRotation test - Generalized forces:");
+        print_generalized_forces(&generalized_forces, &input_names);
 
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
             .expect("Failed to solve");
 
-        println!("Rotation test - Reactions: {:?}", solution);
+        println!("\nRotation test - Reactions:");
+        print_reactions(&solution, &output_names);
     }
 }
