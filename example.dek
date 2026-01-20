@@ -1,12 +1,26 @@
-let rot = 0.785
+// let rot = 0.785
 
-let piston = txfree origin
-ryfree piston
-tz 1.0 pop
-ryfree pop
-tz -1.0 pop
-let axis = ay rot pop
+// let piston = txfree origin
+// ryfree piston
+// tz 1.0 pop
+// ryfree pop
+// let axis = tz -1.0 pop
 
-let circle_center = tx 2.0 origin
 
-collapse circle_center axis
+// let circle_center = ay rot (tx 2.0 origin)
+
+// collapse circle_center axis
+
+// tx 1.0 origin
+// ty 1.0 pop
+
+// collapse pop (rzfree (two_dof_translation (az 0.3 origin)))
+
+ax 0.5 origin
+ay 0.5 pop
+tx 0.5 pop
+
+three_dof_translation origin
+three_dof_rotation pop
+
+collapse pop pop

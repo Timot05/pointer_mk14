@@ -1050,24 +1050,18 @@ mod tests {
         };
 
         let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
-        let (input_names, output_names) = name_vectors_from_plan(&system, &plan);
         let residual_fn = build_residual_from_plan(&system, &plan);
         let zero_vector = get_zero_vector(&plan.input_vector_ids);
         let jacobian = dual::jacobian(&residual_fn, &zero_vector)
             .expect("Failed to compute jacobian");
 
-        println!("\nRotation test - Jacobian:");
-        print_jacobian(&jacobian, &input_names, &output_names);
-
         let generalized_forces =
             build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
-        println!("\nRotation test - Generalized forces:");
-        print_generalized_forces(&generalized_forces, &input_names);
+        println!("Rotation test - Generalized forces: {:?}", generalized_forces);
 
         let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
             .expect("Failed to solve");
 
-        println!("\nRotation test - Reactions:");
-        print_reactions(&solution, &output_names);
+        println!("Rotation test - Reactions: {:?}", solution);
     }
 }

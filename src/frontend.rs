@@ -64,6 +64,7 @@ pub(crate) struct SceneState {
     pub compile_solved_system: Option<System<Solved>>,
     pub use_runtime_mode: bool,
     pub show_fixed_constraint_vectors: bool,
+    pub show_positions: bool,
     pub runtime_free_vars: HashSet<String>,
     pub runtime_offsets: HashMap<String, f64>,
     pub runtime_error: Option<String>,
@@ -90,6 +91,7 @@ pub fn run_frontend(solved_system: System<Solved>) {
             compile_solved_system: Some(solved_system),
             use_runtime_mode: false,
             show_fixed_constraint_vectors: false,
+            show_positions: true,
             runtime_free_vars: HashSet::new(),
             runtime_offsets: HashMap::new(),
             runtime_error: None,
@@ -114,6 +116,7 @@ pub fn run_frontend(solved_system: System<Solved>) {
             (
                 refresh_display_system,
                 render_solved_system,
+                update_position_axis_meshes,
                 orbit_camera_controls,
             ),
         )
@@ -131,6 +134,7 @@ pub fn run_frontend_with_updates(
             compile_solved_system: Some(initial_system),
             use_runtime_mode: false,
             show_fixed_constraint_vectors: false,
+            show_positions: true,
             runtime_free_vars: HashSet::new(),
             runtime_offsets: HashMap::new(),
             runtime_error: None,
@@ -157,6 +161,7 @@ pub fn run_frontend_with_updates(
                 handle_file_updates,
                 refresh_display_system,
                 render_solved_system,
+                update_position_axis_meshes,
                 orbit_camera_controls,
             ),
         )
@@ -761,11 +766,50 @@ fn draw_ui(
                 apply_runtime_mode(&mut state);
             }
         });
+
+    // Bottom panel for view controls
+    egui::TopBottomPanel::bottom("view_controls")
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("View:");
+                let mut show_pos = state.show_positions;
+                if ui.checkbox(&mut show_pos, "Positions").changed() {
+                    state.show_positions = show_pos;
+                }
+            });
+        });
 }
 
 #[derive(Resource, Default)]
 pub struct DisplaySolvedSystem {
     pub system: Option<System<Solved>>,
+}
+
+#[derive(Resource)]
+struct AxisMeshCache {
+    mesh: Handle<Mesh>,
+    red_material: Handle<StandardMaterial>,
+    green_material: Handle<StandardMaterial>,
+    blue_material: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+struct PositionAxisMarker;
+
+#[derive(Resource)]
+struct OperationMeshCache {
+    line_mesh: Handle<Mesh>,        // Unit cylinder for lines
+    segment_mesh: Handle<Mesh>,     // Small segment for dotted patterns
+    yellow_material: Handle<StandardMaterial>,  // 1 DOF
+    blue_material: Handle<StandardMaterial>,    // 2 DOF
+    green_material: Handle<StandardMaterial>,   // 3 DOF
+    cyan_material: Handle<StandardMaterial>,    // Rotation indicator
+}
+
+#[derive(Component)]
+struct OperationMarker {
+    node_idx: usize,
 }
 
 const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
@@ -781,7 +825,11 @@ struct OrbitCamera {
     pitch: f32,
 }
 
-fn setup_scene(mut commands: Commands) {
+fn setup_scene(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     commands.spawn((
         Camera3d::default(),
         Projection::Perspective(PerspectiveProjection {
@@ -811,6 +859,31 @@ fn setup_scene(mut commands: Commands) {
         color: Color::srgb(1.0, 1.0, 1.0),
         brightness: 1200.0,
         affects_lightmapped_meshes: true,
+    });
+
+    // Create axis mesh cache for position markers
+    let axis_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let red_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.0, 0.0),
+        unlit: true,
+        ..default()
+    });
+    let green_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.0, 1.0, 0.0),
+        unlit: true,
+        ..default()
+    });
+    let blue_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.0, 0.0, 1.0),
+        unlit: true,
+        ..default()
+    });
+
+    commands.insert_resource(AxisMeshCache {
+        mesh: axis_mesh,
+        red_material,
+        green_material,
+        blue_material,
     });
 }
 
@@ -935,6 +1008,103 @@ fn eval_operation_transform(op: &OperationType<crate::model::SolvedValue>) -> (V
     (translation, quat)
 }
 
+/// Draw a dotted line from origin in direction
+/// Pattern: dash length = 1 unit, gap = 3 units
+fn draw_dotted_line(gizmos: &mut Gizmos, origin: Vec3, direction: Vec3, length: f32, color: Color) {
+    if direction.length_squared() < 1e-6 {
+        return;
+    }
+    let dir = direction.normalize();
+    let num_dashes = 8;
+    // Each cycle is: 1 dash + 3 gap = 4 units
+    let unit_len = length / (num_dashes as f32 * 4.0 - 3.0); // subtract last gap
+    let dash_len = unit_len;
+    let gap_len = unit_len * 3.0;
+
+    for i in 0..num_dashes {
+        let start = origin + dir * (i as f32 * (dash_len + gap_len));
+        let end = start + dir * dash_len;
+        if (end - origin).length() <= length {
+            gizmos.line(start, end, color);
+        }
+    }
+}
+
+/// Draw a rotation circle with solid arc for covered angle and dotted for uncovered
+/// Also draws a dotted radius line at origin and solid radius line at the current angle
+fn draw_rotation_circle(
+    gizmos: &mut Gizmos,
+    center: Vec3,
+    axis: Vec3,
+    radius: f32,
+    angle: f32,
+    color: Color,
+) {
+    if axis.length_squared() < 1e-6 {
+        return;
+    }
+    let axis = axis.normalize();
+
+    // Create perpendicular vectors to form the circle plane
+    let perp1 = if axis.dot(Vec3::Y).abs() < 0.9 {
+        axis.cross(Vec3::Y).normalize()
+    } else {
+        axis.cross(Vec3::X).normalize()
+    };
+    let perp2 = axis.cross(perp1).normalize();
+
+    let solid_segments = 48;
+    let covered_angle = angle.abs().min(std::f32::consts::TAU);
+
+    // Draw dotted radius line at origin (angle = 0)
+    draw_dotted_line(gizmos, center, perp1, radius, color);
+
+    // Draw solid radius line at current angle
+    if covered_angle > 1e-6 {
+        let end_dir = perp1 * covered_angle.cos() + perp2 * covered_angle.sin();
+        let end_point = center + end_dir * radius;
+        gizmos.line(center, end_point, color);
+    }
+
+    // Draw solid arc for covered portion
+    let covered_segments = ((covered_angle / std::f32::consts::TAU) * solid_segments as f32).ceil() as usize;
+    for i in 0..covered_segments {
+        let t1 = (i as f32 / solid_segments as f32) * std::f32::consts::TAU;
+        let t2 = ((i + 1) as f32 / solid_segments as f32) * std::f32::consts::TAU;
+
+        if t1 > covered_angle {
+            break;
+        }
+        let t2 = t2.min(covered_angle);
+
+        let p1 = center + (perp1 * t1.cos() + perp2 * t1.sin()) * radius;
+        let p2 = center + (perp1 * t2.cos() + perp2 * t2.sin()) * radius;
+        gizmos.line(p1, p2, color);
+    }
+
+    // Draw dotted arc for uncovered portion
+    // Pattern: 1 dash, 3 gaps (draw every 4th segment)
+    let dotted_segments = 96; // More segments for finer dashes
+    let uncovered_angle = std::f32::consts::TAU - covered_angle;
+    if uncovered_angle > 1e-6 {
+        for i in 0..dotted_segments {
+            // Draw 1 segment, skip 3 (i % 4 == 0)
+            if i % 4 == 0 {
+                let t1 = covered_angle + (i as f32 / dotted_segments as f32) * uncovered_angle;
+                let t2 = covered_angle + ((i + 1) as f32 / dotted_segments as f32) * uncovered_angle;
+
+                if t1 >= std::f32::consts::TAU {
+                    break;
+                }
+
+                let p1 = center + (perp1 * t1.cos() + perp2 * t1.sin()) * radius;
+                let p2 = center + (perp1 * t2.cos() + perp2 * t2.sin()) * radius;
+                gizmos.line(p1, p2, color);
+            }
+        }
+    }
+}
+
 fn render_solved_system(
     mut gizmos: Gizmos,
     display: Res<DisplaySolvedSystem>,
@@ -999,27 +1169,90 @@ fn render_solved_system(
         
         match node {
             Node::Position { .. } => {
-                // Draw position node as a small sphere
-                gizmos.sphere(pos, 0.1, Color::srgb(0.8, 0.8, 0.8));
+                // Position axes are rendered by update_position_axis_meshes system
             }
             Node::Operation { op_type, previous } => {
                 // Get previous node position
                 let prev_idx = previous.0;
                 if prev_idx < system.nodes.len() {
                     let prev_pos = node_positions[prev_idx];
-                    
-                    // Draw line for translation operations
+                    let rot = node_rotations[idx];
+                    let indicator_size = 0.08;
+                    let circle_radius = 0.06;
+
+                    // Draw line and indicators for operations
                     match op_type {
-                        OperationType::OneDofTrans { .. }
-                        | OperationType::TwoDofTrans { .. }
-                        | OperationType::ThreeDofTrans { .. } => {
-                            gizmos.line(prev_pos, pos, Color::srgb_u8(255, 255, 0));
+                        OperationType::OneDofTrans { axis, .. } => {
+                            // Yellow with one dotted line in the axis direction
+                            let color = Color::srgb(1.0, 0.9, 0.0);
+                            gizmos.line(prev_pos, pos, color);
+
+                            let axis_dir = rot * Vec3::new(axis[0] as f32, axis[1] as f32, axis[2] as f32).normalize_or_zero();
+                            draw_dotted_line(&mut gizmos, pos, axis_dir, indicator_size, color);
                         }
-                        OperationType::OneDofRot { .. }
-                        | OperationType::TwoDofRot { .. }
-                        | OperationType::ThreeDofRot { .. } => {
-                            // Draw rotation as a circle (simplified - just draw a line)
-                            gizmos.line(prev_pos, pos, Color::srgb(0.25, 0.8, 1.0));
+                        OperationType::TwoDofTrans { .. } => {
+                            // Blue with two dotted lines (X and Y in local frame)
+                            let color = Color::srgb(0.3, 0.5, 1.0);
+                            gizmos.line(prev_pos, pos, color);
+
+                            let x_dir = rot * Vec3::X;
+                            let y_dir = rot * Vec3::Y;
+                            draw_dotted_line(&mut gizmos, pos, x_dir, indicator_size, color);
+                            draw_dotted_line(&mut gizmos, pos, y_dir, indicator_size, color);
+                        }
+                        OperationType::ThreeDofTrans { .. } => {
+                            // Green with three dotted lines (X, Y, Z in local frame)
+                            let color = Color::srgb(0.2, 0.9, 0.3);
+                            gizmos.line(prev_pos, pos, color);
+
+                            let x_dir = rot * Vec3::X;
+                            let y_dir = rot * Vec3::Y;
+                            let z_dir = rot * Vec3::Z;
+                            draw_dotted_line(&mut gizmos, pos, x_dir, indicator_size, color);
+                            draw_dotted_line(&mut gizmos, pos, y_dir, indicator_size, color);
+                            draw_dotted_line(&mut gizmos, pos, z_dir, indicator_size, color);
+                        }
+                        OperationType::OneDofRot { axis, angle } => {
+                            // Yellow circle for 1 DOF rotation
+                            let color = Color::srgb(1.0, 0.9, 0.0);
+                            let axis_vec = rot * Vec3::new(axis[0] as f32, axis[1] as f32, axis[2] as f32).normalize_or_zero();
+                            let angle_val = match angle {
+                                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => v.abs() as f32,
+                            };
+                            draw_rotation_circle(&mut gizmos, pos, axis_vec, circle_radius, angle_val, color);
+                        }
+                        OperationType::TwoDofRot { a, b } => {
+                            // Blue circles for 2 DOF rotation (two circles around X and Y)
+                            let color = Color::srgb(0.3, 0.5, 1.0);
+                            let a_val = match a {
+                                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => v.abs() as f32,
+                            };
+                            let b_val = match b {
+                                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => v.abs() as f32,
+                            };
+                            let x_axis = rot * Vec3::X;
+                            let y_axis = rot * Vec3::Y;
+                            draw_rotation_circle(&mut gizmos, pos, x_axis, circle_radius, a_val, color);
+                            draw_rotation_circle(&mut gizmos, pos + y_axis * 0.01, y_axis, circle_radius, b_val, color);
+                        }
+                        OperationType::ThreeDofRot { a, b, c } => {
+                            // Green circles for 3 DOF rotation (three circles around X, Y, Z)
+                            let color = Color::srgb(0.2, 0.9, 0.3);
+                            let a_val = match a {
+                                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => v.abs() as f32,
+                            };
+                            let b_val = match b {
+                                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => v.abs() as f32,
+                            };
+                            let c_val = match c {
+                                SolvedValue::Free(_, v) | SolvedValue::Solved(_, v) | SolvedValue::Const(_, v) => v.abs() as f32,
+                            };
+                            let x_axis = rot * Vec3::X;
+                            let y_axis = rot * Vec3::Y;
+                            let z_axis = rot * Vec3::Z;
+                            draw_rotation_circle(&mut gizmos, pos, x_axis, circle_radius, a_val, color);
+                            draw_rotation_circle(&mut gizmos, pos + y_axis * 0.01, y_axis, circle_radius, b_val, color);
+                            draw_rotation_circle(&mut gizmos, pos + z_axis * 0.02, z_axis, circle_radius, c_val, color);
                         }
                     }
                 }
@@ -1048,6 +1281,113 @@ fn render_solved_system(
                 gizmos.line(pos, end, color);
                 gizmos.sphere(end, 0.04, color);
             }
+        }
+    }
+}
+
+fn update_position_axis_meshes(
+    mut commands: Commands,
+    display: Res<DisplaySolvedSystem>,
+    state: Res<SceneState>,
+    axis_cache: Res<AxisMeshCache>,
+    existing_markers: Query<Entity, With<PositionAxisMarker>>,
+) {
+    // Despawn all existing axis markers
+    for entity in existing_markers.iter() {
+        commands.entity(entity).despawn();
+    }
+
+    // Don't spawn new markers if positions are hidden
+    if !state.show_positions {
+        return;
+    }
+
+    let Some(ref system) = display.system else {
+        return;
+    };
+
+    // Build node positions and rotations (same logic as render_solved_system)
+    let mut node_positions = vec![Vec3::ZERO; system.nodes.len()];
+    let mut node_rotations = vec![Quat::IDENTITY; system.nodes.len()];
+
+    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+        if let Node::Position { pose, .. } = node {
+            node_positions[idx] = Vec3::new(
+                pose.translation.x.value() as f32,
+                pose.translation.y.value() as f32,
+                pose.translation.z.value() as f32,
+            );
+            let rot = &pose.rotation;
+            node_rotations[idx] = Quat::from_xyzw(
+                rot.x.value() as f32,
+                rot.y.value() as f32,
+                rot.z.value() as f32,
+                rot.w.value() as f32,
+            );
+        }
+    }
+
+    let mut processed = vec![false; system.nodes.len()];
+    for idx in 0..system.nodes.len() {
+        if processed[idx] {
+            continue;
+        }
+        if let Node::Operation { op_type, previous } = &system.nodes[idx].0 {
+            let prev_idx = previous.0;
+            if prev_idx < system.nodes.len() && processed[prev_idx] {
+                let (translation, rotation) = eval_operation_transform(op_type);
+                let prev_pos = node_positions[prev_idx];
+                let prev_rot = node_rotations[prev_idx];
+                node_positions[idx] = prev_pos + prev_rot * translation;
+                node_rotations[idx] = prev_rot * rotation;
+                processed[idx] = true;
+            }
+        } else if let Node::Position { .. } = &system.nodes[idx].0 {
+            processed[idx] = true;
+        }
+    }
+
+    // Spawn axis meshes for each position node
+    let axis_length = 0.15;
+    let axis_thickness = 0.02;
+
+    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+        if let Node::Position { .. } = node {
+            let pos = node_positions[idx];
+            let rot = node_rotations[idx];
+
+            // X axis - Red
+            let x_center = pos + rot * Vec3::new(axis_length / 2.0, 0.0, 0.0);
+            commands.spawn((
+                Mesh3d(axis_cache.mesh.clone()),
+                MeshMaterial3d(axis_cache.red_material.clone()),
+                Transform::from_translation(x_center)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::new(axis_length, axis_thickness, axis_thickness)),
+                PositionAxisMarker,
+            ));
+
+            // Y axis - Green
+            let y_center = pos + rot * Vec3::new(0.0, axis_length / 2.0, 0.0);
+            commands.spawn((
+                Mesh3d(axis_cache.mesh.clone()),
+                MeshMaterial3d(axis_cache.green_material.clone()),
+                Transform::from_translation(y_center)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::new(axis_thickness, axis_length, axis_thickness)),
+                PositionAxisMarker,
+            ));
+
+            // Z axis - Blue
+            let z_center = pos + rot * Vec3::new(0.0, 0.0, axis_length / 2.0);
+            commands.spawn((
+                Mesh3d(axis_cache.mesh.clone()),
+                MeshMaterial3d(axis_cache.blue_material.clone()),
+                Transform::from_translation(z_center)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::new(axis_thickness, axis_thickness, axis_length)),
+                PositionAxisMarker,
+            ));
         }
     }
 }
