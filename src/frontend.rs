@@ -5,15 +5,11 @@ use bevy::window::{PrimaryWindow, WindowPlugin, WindowResolution};
 use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use std::collections::{HashMap, HashSet};
 use crate::gradient_solver::solve_system_best_effort;
-use crate::model::{ConstraintStatus, InputType, Node, NodeId, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
+use crate::model::{ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 use crate::rigid_transform::RigidTransform;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
 use crate::dual::{self, Dual};
-use crate::loads::{
-    build_constraint_plan, build_generalized_forces, build_node_statuses_from_load_config,
-    build_residual_from_plan, get_zero_vector, solve_lagrange_multipliers, LoadConfig,
-};
 use crate::runtime::{prepare_runtime_solve, RuntimeConfig};
 
 // use arcball::{
@@ -364,56 +360,6 @@ fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
     position_map
 }
 
-fn compute_fixed_operation_loads(
-    system: &System<Solved>,
-    load_statuses: &HashMap<String, ConstraintStatus>,
-) -> Result<Vec<(String, Vec<(String, f64)>)>, String> {
-    let load_config = LoadConfig {
-        operation_statuses: load_statuses.clone(),
-    };
-    let node_statuses = build_node_statuses_from_load_config(system, &load_config)?;
-    let node_status = |node_id: NodeId| {
-        node_statuses
-            .get(&node_id)
-            .cloned()
-            .unwrap_or(ConstraintStatus::Passive)
-    };
-
-    let plan = build_constraint_plan(system, &node_status)?;
-    let residual_fn = build_residual_from_plan(system, &plan);
-    let zero_vector = get_zero_vector(&plan.input_vector_ids);
-    let jacobian = dual::jacobian(&residual_fn, &zero_vector)
-        .map_err(|err| format!("failed to compute jacobian: {err}"))?;
-    let generalized_forces = build_generalized_forces(system, &plan.input_vector_ids, &node_status);
-    let lambda = solve_lagrange_multipliers(&jacobian, &generalized_forces)?;
-
-    if lambda.len() < plan.total_rows {
-        return Err("load solver produced fewer rows than expected".to_string());
-    }
-
-    let mut rows = Vec::new();
-    for row in &plan.rows {
-        if !matches!(node_statuses.get(&row.first), Some(ConstraintStatus::Fixed)) {
-            continue;
-        }
-        if !matches!(system.nodes[row.first.0].0, Node::Operation { .. }) {
-            continue;
-        }
-
-        let first_name = system.get_node_name(row.first).unwrap_or("?");
-        let second_name = system.get_node_name(row.second).unwrap_or("?");
-        let base_name = format!("{first_name} - {second_name}");
-        let mut values = Vec::new();
-        for (idx, label) in row.labels.iter().enumerate() {
-            let value = lambda[row.row_start + idx];
-            values.push((label.clone(), value));
-        }
-        rows.push((base_name, values));
-    }
-
-    Ok(rows)
-}
-
 fn draw_ui(
     mut contexts: EguiContexts,
     mut state: ResMut<SceneState>,
@@ -443,20 +389,30 @@ fn draw_ui(
                     let mut var_names: Vec<String> = system.var_names.values().cloned().collect();
                     var_names.sort();
 
-                    let mut op_entries: Vec<(String, usize)> = system
+                    let mut op_entries: Vec<(String, ConstraintType, usize)> = system
                         .nodes
                         .iter()
                         .filter_map(|(node, name)| match (node, name) {
                             (Node::Operation { op_type, .. }, Some(name)) => {
-                                let dof = match op_type {
-                                    OperationType::OneDofRot { .. }
-                                    | OperationType::OneDofTrans { .. } => 1,
-                                    OperationType::TwoDofRot { .. }
-                                    | OperationType::TwoDofTrans { .. } => 2,
-                                    OperationType::ThreeDofRot { .. }
-                                    | OperationType::ThreeDofTrans { .. } => 3,
+                                let (constraint_type, dof) = match op_type {
+                                    OperationType::OneDofRot { axis, .. } => {
+                                        (ConstraintType::OneDofRot { axis: *axis }, 1)
+                                    }
+                                    OperationType::TwoDofRot { .. } => (ConstraintType::TwoDofRot, 2),
+                                    OperationType::ThreeDofRot { .. } => {
+                                        (ConstraintType::ThreeDofRot, 3)
+                                    }
+                                    OperationType::OneDofTrans { axis, .. } => {
+                                        (ConstraintType::OneDofTrans { axis: *axis }, 1)
+                                    }
+                                    OperationType::TwoDofTrans { .. } => {
+                                        (ConstraintType::TwoDofTrans, 2)
+                                    }
+                                    OperationType::ThreeDofTrans { .. } => {
+                                        (ConstraintType::ThreeDofTrans, 3)
+                                    }
                                 };
-                                Some((name.clone(), dof))
+                                Some((name.clone(), constraint_type, dof))
                             }
                             _ => None,
                         })
@@ -516,12 +472,12 @@ fn draw_ui(
                     _ => InputType::ThreeDofInput(0.0, 0.0, 0.0),
                 };
 
-                for (name, dof) in op_entries {
+                for (name, constraint_type, dof) in op_entries {
                     let current_status = state.load_operation_statuses.get(&name);
                     let mut is_fixed = matches!(current_status, Some(ConstraintStatus::Fixed));
-                    let mut is_active = matches!(current_status, Some(ConstraintStatus::Active(_)));
+                    let mut is_active = matches!(current_status, Some(ConstraintStatus::Active(..)));
                     let mut inputs = match current_status {
-                        Some(ConstraintStatus::Active(input)) => input.clone(),
+                        Some(ConstraintStatus::Active(_, input)) => input.clone(),
                         _ => state
                             .load_operation_inputs
                             .get(&name)
@@ -542,7 +498,7 @@ fn draw_ui(
                             } else if is_active {
                                 state.load_operation_statuses.insert(
                                     name.clone(),
-                                    ConstraintStatus::Active(inputs.clone()),
+                                    ConstraintStatus::Active(constraint_type.clone(), inputs.clone()),
                                 );
                             } else {
                                 state.load_operation_statuses.remove(&name);
@@ -557,7 +513,7 @@ fn draw_ui(
                             if is_active {
                                 state.load_operation_statuses.insert(
                                     name.clone(),
-                                    ConstraintStatus::Active(inputs.clone()),
+                                    ConstraintStatus::Active(constraint_type.clone(), inputs.clone()),
                                 );
                             } else if !is_fixed {
                                 state.load_operation_statuses.remove(&name);
@@ -612,7 +568,7 @@ fn draw_ui(
                     if is_active && !is_fixed {
                         state.load_operation_statuses.insert(
                             name.clone(),
-                            ConstraintStatus::Active(inputs),
+                            ConstraintStatus::Active(constraint_type, inputs),
                         );
                     }
                 }
@@ -620,30 +576,7 @@ fn draw_ui(
 
             ui.separator();
             ui.heading("Fixed Constraint Loads");
-            if !state.use_runtime_mode {
-                ui.label("Enable runtime mode to compute loads.");
-            } else if let Some(system) = state.solved_system.as_ref() {
-                match compute_fixed_operation_loads(system, &state.load_operation_statuses) {
-                    Ok(rows) => {
-                        if rows.is_empty() {
-                            ui.label("No fixed operation constraints.");
-                        } else {
-                            for (base_name, values) in rows {
-                                let mut line = String::from(base_name);
-                                for (label, value) in values {
-                                    line.push_str(&format!(" {}={:.4}", label, value));
-                                }
-                                ui.label(line);
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        ui.label(egui::RichText::new(err).color(egui::Color32::RED));
-                    }
-                }
-            } else {
-                ui.label("No solved system loaded.");
-            }
+            ui.label("Load computation is temporarily disabled while loads.rs is being updated.");
 
             if let Some(err) = state.runtime_error.as_ref() {
                 ui.separator();

@@ -43,31 +43,6 @@ pub enum OperationType<V> {
     ThreeDofTrans { a: V, b: V, c: V },
 }
 
-#[derive(Clone, Debug)]
-pub enum ConstraintType {
-    FixedPosition,
-    OneDofRot { axis: [f64; 3] },
-    TwoDofRot,
-    ThreeDofRot,
-    OneDofTrans { axis: [f64; 3] },
-    TwoDofTrans,
-    ThreeDofTrans,
-}
-
-#[derive(Clone, Debug)]
-pub enum ConstraintStatus {
-    Fixed,
-    Passive,
-    Active(InputType),
-}
-
-#[derive(Clone, Debug)]
-pub enum InputType {
-    OneDofInput(f64),
-    TwoDofInput(f64, f64),
-    ThreeDofInput(f64, f64, f64),
-}
-
 /// Node is generic over Op + Pos payloads
 #[derive(Clone, Debug)]
 pub enum Node<Op, Pos> {
@@ -143,5 +118,71 @@ impl System<Solved> {
         var_names: HashMap<VarId, String>,
     ) -> Self {
         Self { nodes, var_names, _phase: PhantomData }
+    }
+}
+
+// loads
+
+#[derive(Clone, Debug)]
+pub enum ConstraintType {
+    Identity,
+    OneDofRot { axis: [f64; 3] },
+    TwoDofRot,
+    ThreeDofRot,
+    OneDofTrans { axis: [f64; 3] },
+    TwoDofTrans,
+    ThreeDofTrans,
+}
+
+#[derive(Clone, Debug)]
+pub enum ConstraintStatus {
+    Fixed,
+    Passive(ConstraintType),
+    Active(ConstraintType, InputType),
+}
+
+#[derive(Clone, Debug)]
+pub enum InputType {
+    OneDofInput(f64),
+    TwoDofInput(f64, f64),
+    ThreeDofInput(f64, f64, f64),
+}
+
+pub struct LoadNode {
+    node: NodeId,
+    previous: NodeId,
+    position: RigidTransform,
+    status: ConstraintStatus,
+}
+
+impl LoadNode {
+    pub fn new(
+        node: NodeId,
+        previous: NodeId,
+        position: RigidTransform,
+        status: ConstraintStatus,
+    ) -> Self {
+        Self {
+            node,
+            previous,
+            position,
+            status,
+        }
+    }
+
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    pub fn previous(&self) -> NodeId {
+        self.previous
+    }
+
+    pub fn position(&self) -> &RigidTransform {
+        &self.position
+    }
+
+    pub fn status(&self) -> &ConstraintStatus {
+        &self.status
     }
 }

@@ -11,3 +11,4 @@ pub mod dsl_parser;
 pub mod function;
 pub mod frontend;
 pub mod runtime;
+pub mod spanning_tree;
