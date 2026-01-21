@@ -1,3 +1,4 @@
+// This module is responsible for evaluation the AST and produce the initial unsolved model.
 
 // AST definition
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,11 +52,10 @@ pub type Block = Program;
 
 // Evaluator
 
-use crate::model::{System, Unsolved, Value, Node, OperationType, NodeId, VarId
-
-};
+use crate::model::{System, Unsolved, Value, Node, OperationType, NodeId, VarId};
 use std::{collections::HashMap, rc::Rc, fmt};
 
+// Runtime value types
 #[derive(Clone)]
 pub enum RtValue {
     Scalar(Value),     // Value::Const / Value::Var
@@ -75,6 +75,7 @@ impl fmt::Debug for RtValue {
     }
 }
 
+// Context for the evaluator
 pub struct Ctx {
     pub env: HashMap<String, RtValue>,
     pub stack: Vec<RtValue>,
