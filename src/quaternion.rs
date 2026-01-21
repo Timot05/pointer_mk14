@@ -1,7 +1,8 @@
 use crate::dual::Dual;
+use serde::Serialize;
 
 /// Quaternion representing rotations with dual numbers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Quaternion {
     pub w: Dual,
     pub x: Dual,

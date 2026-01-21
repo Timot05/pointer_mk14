@@ -464,14 +464,15 @@ pub fn build_solved_system(
 /// Returns an error if the solver does not converge.
 pub fn solve_system(
     system: &System<Unsolved>,
-    initial_values: &[f64],
-    solve_mask: &[bool],
+    initial_values: Option<&[f64]>,
+    solve_mask: Option<&[bool]>,
     config: Option<SolverConfig>,
 ) -> Result<System<Solved>, String> {
     let config = config.unwrap_or_default();
     let residual_tol = config.residual_tol;
     let solver = build_gauss_newton_solver(system, config)?;
-    let result = solver(initial_values, solve_mask)?;
+    let (initial_values, solve_mask) = build_default_solve_data(system, initial_values, solve_mask)?;
+    let result = solver(&initial_values, &solve_mask)?;
     if !result.converged {
         return Err(format!(
             "Solver did not converge: final_loss = {:.6e} (threshold: {:.6e})",
@@ -485,18 +486,72 @@ pub fn solve_system(
 /// Useful for runtime solving where we want to show partial results.
 pub fn solve_system_best_effort(
     system: &System<Unsolved>,
-    initial_values: &[f64],
-    solve_mask: &[bool],
+    initial_values: Option<&[f64]>,
+    solve_mask: Option<&[bool]>,
     config: Option<SolverConfig>,
 ) -> Result<(System<Solved>, bool), String> {
     let config = config.unwrap_or_default();
     let solver = build_gauss_newton_solver(system, config)?;
-    let result = solver(initial_values, solve_mask)?;
+    let (initial_values, solve_mask) = build_default_solve_data(system, initial_values, solve_mask)?;
+    let result = solver(&initial_values, &solve_mask)?;
     let converged = result.converged;
     let solved = build_solved_system(system, &result)?;
     Ok((solved, converged))
 }
 
+fn build_default_solve_data(
+    system: &System<Unsolved>,
+    initial_values: Option<&[f64]>,
+    solve_mask: Option<&[bool]>,
+) -> Result<(Vec<f64>, Vec<bool>), String> {
+    let var_map = build_var_map(system);
+    let num_vars = var_map.len();
+    let num_position_nodes = system
+        .nodes
+        .iter()
+        .filter(|(node, _)| matches!(node, Node::Position { .. }))
+        .count();
+    let num_position_vars = num_position_nodes * 6;
+    let total_vars = num_vars + num_position_vars;
+
+    let init = match initial_values {
+        Some(values) => {
+            if values.len() != total_vars {
+                return Err(format!(
+                    "initial_values length {} does not match expected {}",
+                    values.len(),
+                    total_vars
+                ));
+            }
+            values.to_vec()
+        }
+        None => vec![0.0; total_vars],
+    };
+
+    let mask = match solve_mask {
+        Some(mask) => {
+            if mask.len() != total_vars {
+                return Err(format!(
+                    "solve_mask length {} does not match expected {}",
+                    mask.len(),
+                    total_vars
+                ));
+            }
+            mask.to_vec()
+        }
+        None => {
+            let mut mask = vec![true; total_vars];
+            if total_vars >= num_vars + 6 {
+                for i in 0..6 {
+                    mask[num_vars + i] = false;
+                }
+            }
+            mask
+        }
+    };
+
+    Ok((init, mask))
+}
 
 pub fn build_gauss_newton_solver(
     system: &System<Unsolved>,
@@ -827,7 +882,7 @@ mod tests {
         }
         
         // Solve
-        let solved_system = solve_system(&system, &initial_values, &solve_mask, None)
+        let solved_system = solve_system(&system, Some(&initial_values), Some(&solve_mask), None)
             .expect("solve_system failed");
         
         // Verify we got a solved system
@@ -949,7 +1004,7 @@ mod tests {
             solve_mask[num_vars + i] = false;
         }
         
-        let solved_system = solve_system(&system, &initial_values, &solve_mask, None)
+        let solved_system = solve_system(&system, Some(&initial_values), Some(&solve_mask), None)
             .expect("solve_system failed");
         
         // The solver should have found that the variable = 1.0 (to match the constant chain)

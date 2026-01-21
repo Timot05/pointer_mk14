@@ -1,0 +1,331 @@
+{
+  "nodes": [
+    [
+      {
+        "Position": {
+          "pose": {
+            "rotation": {
+              "w": {
+                "value": 1.0,
+                "derivative": 0.0
+              },
+              "x": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "y": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "z": {
+                "value": 0.0,
+                "derivative": 0.0
+              }
+            },
+            "translation": {
+              "x": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "y": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "z": {
+                "value": 0.0,
+                "derivative": 0.0
+              }
+            }
+          },
+          "previous": []
+        }
+      },
+      "origin"
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Const": [
+                  0,
+                  1.0
+                ]
+              }
+            }
+          },
+          "previous": 0
+        }
+      },
+      "outer"
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Const": [
+                  1,
+                  2.0
+                ]
+              }
+            }
+          },
+          "previous": 0
+        }
+      },
+      "inner"
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Solved": [
+                  2,
+                  0.6666666666643688
+                ]
+              }
+            }
+          },
+          "previous": 0
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Solved": [
+                  3,
+                  0.666666666664375
+                ]
+              }
+            }
+          },
+          "previous": 3
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Solved": [
+                  4,
+                  0.6666666666643755
+                ]
+              }
+            }
+          },
+          "previous": 4
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Position": {
+          "pose": {
+            "rotation": {
+              "w": {
+                "value": 1.0,
+                "derivative": 0.0
+              },
+              "x": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "y": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "z": {
+                "value": 0.0,
+                "derivative": 0.0
+              }
+            },
+            "translation": {
+              "x": {
+                "value": 1.9999999999893472,
+                "derivative": 0.0
+              },
+              "y": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "z": {
+                "value": 0.0,
+                "derivative": 0.0
+              }
+            }
+          },
+          "previous": [
+            2,
+            5
+          ]
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Solved": [
+                  5,
+                  0.3333333333321846
+                ]
+              }
+            }
+          },
+          "previous": 0
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Solved": [
+                  6,
+                  0.3333333333321873
+                ]
+              }
+            }
+          },
+          "previous": 7
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Operation": {
+          "op_type": {
+            "OneDofTrans": {
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "dist": {
+                "Solved": [
+                  7,
+                  0.33333333333218773
+                ]
+              }
+            }
+          },
+          "previous": 8
+        }
+      },
+      null
+    ],
+    [
+      {
+        "Position": {
+          "pose": {
+            "rotation": {
+              "w": {
+                "value": 1.0,
+                "derivative": 0.0
+              },
+              "x": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "y": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "z": {
+                "value": 0.0,
+                "derivative": 0.0
+              }
+            },
+            "translation": {
+              "x": {
+                "value": 0.9999999999946736,
+                "derivative": 0.0
+              },
+              "y": {
+                "value": 0.0,
+                "derivative": 0.0
+              },
+              "z": {
+                "value": 0.0,
+                "derivative": 0.0
+              }
+            }
+          },
+          "previous": [
+            1,
+            9
+          ]
+        }
+      },
+      null
+    ]
+  ],
+  "var_names": {
+    "7": "inner3_length",
+    "1": "inner_length",
+    "3": "outer2_length",
+    "2": "outer1_length",
+    "5": "inner1_length",
+    "6": "inner2_length",
+    "0": "outer_length",
+    "4": "outer3_length"
+  },
+  "_phase": null
+}

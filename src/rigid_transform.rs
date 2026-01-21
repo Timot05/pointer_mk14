@@ -3,9 +3,10 @@
 use crate::dual::Dual;
 use crate::quaternion::Quaternion;
 use crate::translation::Translation;
+use serde::Serialize;
 
 /// Rigid transform consisting of rotation and translation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct RigidTransform {
     pub rotation: Quaternion,
     pub translation: Translation,

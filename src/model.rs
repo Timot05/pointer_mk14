@@ -1,18 +1,19 @@
 use std::marker::PhantomData;
 use std::collections::HashMap;
 use crate::rigid_transform::RigidTransform;
+use serde::Serialize;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct NodeId(pub usize);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct VarId(pub usize);
 
 /// Phase markers (type-state)
 pub enum Unsolved {}
 pub enum Solved {}
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Value {
     /// This one stays free wathever happens
     Free(VarId),
@@ -23,7 +24,7 @@ pub enum Value {
 }
 
 /// Your "solved" scalar
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum SolvedValue {
     Free(VarId, f64),
     Solved(VarId, f64),
@@ -32,7 +33,7 @@ pub enum SolvedValue {
 
 pub type SolvedPosition = RigidTransform;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum OperationType<V> {
     OneDofRot { axis: [f64; 3], angle: V },
     TwoDofRot { a: V, b: V },
@@ -43,7 +44,7 @@ pub enum OperationType<V> {
     ThreeDofTrans { a: V, b: V, c: V },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum ConstraintType {
     FixedPosition,
     OneDofRot { axis: [f64; 3] },
@@ -54,14 +55,14 @@ pub enum ConstraintType {
     ThreeDofTrans,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum ConstraintStatus {
     Fixed,
     Passive,
     Active(InputType),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum InputType {
     OneDofInput(f64),
     TwoDofInput(f64, f64),
@@ -69,7 +70,7 @@ pub enum InputType {
 }
 
 /// Node is generic over Op + Pos payloads
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub enum Node<Op, Pos> {
     Position { pose: Pos, previous: Vec<NodeId> },
     Operation { op_type: Op, previous: NodeId },
@@ -91,6 +92,8 @@ impl Phase for Solved {
     type Pos = SolvedPosition;
 }
 
+#[derive(Serialize)]
+#[serde(bound(serialize = "P::V: Serialize, P::Pos: Serialize"))]
 pub struct System<P: Phase> {
     pub nodes: Vec<(Node<OperationType<P::V>, P::Pos>, Option<String>)>,
     pub var_names: HashMap<VarId, String>,

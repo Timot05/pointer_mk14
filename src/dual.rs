@@ -1,10 +1,11 @@
 use std::fmt;
+use serde::Serialize;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
 /// Dual number for forward-mode automatic differentiation.
 ///
 /// Represents `value + derivative * ε` with `ε² = 0`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Dual {
     pub value: f64,
     pub derivative: f64,

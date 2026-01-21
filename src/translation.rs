@@ -1,7 +1,8 @@
 use crate::dual::Dual;
+use serde::Serialize;
 
 /// Translation component represented with dual numbers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Translation {
     pub x: Dual,
     pub y: Dual,
