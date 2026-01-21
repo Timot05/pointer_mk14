@@ -72,6 +72,10 @@ pub(crate) struct SceneState {
     pub runtime_error: Option<String>,
     pub load_operation_statuses: HashMap<String, ConstraintStatus>,
     pub load_operation_inputs: HashMap<String, InputType>,
+    pub blocks: Vec<UiBlock>,
+    pub next_block_id: u64,
+    pub block_add_kind: UiBlockKind,
+    pub dragging_block: Option<u64>,
 }
 
 // #[derive(Clone, Copy)]
@@ -99,6 +103,10 @@ pub fn run_frontend(solved_system: System<Solved>) {
             runtime_error: None,
             load_operation_statuses: HashMap::new(),
             load_operation_inputs: HashMap::new(),
+            blocks: vec![UiBlock::new(UiBlockKind::Script, 1)],
+            next_block_id: 2,
+            block_add_kind: UiBlockKind::Script,
+            dragging_block: None,
         })
         .insert_resource(DisplaySolvedSystem::default())
         .insert_resource(HoveredElement::default())
@@ -146,6 +154,10 @@ pub fn run_frontend_with_updates(
             runtime_error: None,
             load_operation_statuses: HashMap::new(),
             load_operation_inputs: HashMap::new(),
+            blocks: vec![UiBlock::new(UiBlockKind::Script, 1)],
+            next_block_id: 2,
+            block_add_kind: UiBlockKind::Script,
+            dragging_block: None,
         })
         .insert_resource(UpdateReceiver(update_receiver))
         .insert_resource(DisplaySolvedSystem::default())
@@ -541,6 +553,8 @@ fn draw_ui(
         .show(ctx, |ui| {
             let mut runtime_dirty = false;
 
+            draw_block_list(ui, &mut state);
+
             ui.heading("Solve Mode");
             let mut use_runtime = state.use_runtime_mode;
             if ui.checkbox(&mut use_runtime, "Runtime mode").changed() {
@@ -808,6 +822,42 @@ fn draw_ui(
                 });
             });
     }
+
+    let view_blocks: Vec<(u64, String, UiBlockKind, bool)> = state
+        .blocks
+        .iter()
+        .map(|block| {
+            (
+                block.id,
+                if block.name.is_empty() {
+                    format!("{} {}", block.kind.label(), block.id)
+                } else {
+                    block.name.clone()
+                },
+                block.kind,
+                block.view_open,
+            )
+        })
+        .collect();
+    for (id, title, kind, is_open) in view_blocks {
+        if !is_open {
+            continue;
+        }
+        let mut open = true;
+        egui::Window::new(title)
+            .id(egui::Id::new(("block_view", id)))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!("{} view (placeholder)", kind.label()));
+                ui.separator();
+                ui.label("This will host the block output/view.");
+            });
+        if !open {
+            if let Some(block) = state.blocks.iter_mut().find(|b| b.id == id) {
+                block.view_open = false;
+            }
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -850,6 +900,46 @@ struct HoveredElement {
     operation: Option<usize>,  // node_idx of hovered operation
     position: Option<usize>,   // node_idx of hovered position
     screen_pos: Option<Vec2>,  // screen position for tooltip
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UiBlockKind {
+    Script,
+    Runtime,
+    Analysis,
+}
+
+impl UiBlockKind {
+    fn label(self) -> &'static str {
+        match self {
+            UiBlockKind::Script => "Script",
+            UiBlockKind::Runtime => "Runtime",
+            UiBlockKind::Analysis => "Analysis",
+        }
+    }
+}
+
+struct UiBlock {
+    id: u64,
+    name: String,
+    kind: UiBlockKind,
+    is_open: bool,
+    view_open: bool,
+    content: String,
+}
+
+impl UiBlock {
+    fn new(kind: UiBlockKind, id: u64) -> Self {
+        let name = format!("{} {}", kind.label(), id);
+        Self {
+            id,
+            name,
+            kind,
+            is_open: true,
+            view_open: false,
+            content: String::new(),
+        }
+    }
 }
 
 const CAMERA_FOV: f32 = std::f32::consts::FRAC_PI_4;
@@ -1735,6 +1825,157 @@ fn update_hover_state(
             }
         }
     }
+}
+
+fn draw_block_list(ui: &mut egui::Ui, state: &mut SceneState) {
+    ui.heading("Blocks");
+    ui.separator();
+
+    let mut delete_id: Option<u64> = None;
+    let mut drag_started_id: Option<u64> = None;
+    let mut drag_released = false;
+    let mut block_rects: Vec<(u64, egui::Rect)> = Vec::new();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for block in &mut state.blocks {
+            let block_id = block.id;
+            let header = if block.name.is_empty() {
+                format!("{} {}", block.kind.label(), block.id)
+            } else {
+                block.name.clone()
+            };
+
+            let scope = ui.scope(|ui| {
+                ui.horizontal(|ui| {
+                    let label = if state.dragging_block == Some(block_id) {
+                        "≡"
+                    } else {
+                        "⋮⋮"
+                    };
+                    let handle = ui.add(egui::Button::new(label).sense(egui::Sense::drag()));
+                    if handle.drag_started() {
+                        drag_started_id = Some(block_id);
+                    }
+                    if handle.dragged() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
+                    } else if handle.hovered() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grab);
+                    }
+
+                    if ui.button("Delete").clicked() {
+                        delete_id = Some(block_id);
+                    }
+                    if ui.button("👁").clicked() {
+                        block.view_open = !block.view_open;
+                    }
+                });
+
+                let collapse = egui::CollapsingHeader::new(header)
+                    .id_salt(block.id)
+                    .default_open(block.is_open)
+                    .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.text_edit_singleline(&mut block.name);
+            });
+            ui.separator();
+                        match block.kind {
+                            UiBlockKind::Script => {
+                                ui.label("Script");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut block.content)
+                                        .desired_rows(6)
+                                        .desired_width(f32::INFINITY)
+                                        .code_editor(),
+                                );
+                            }
+                            UiBlockKind::Runtime => {
+                                ui.label("Runtime");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut block.content)
+                                        .desired_rows(4)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                            UiBlockKind::Analysis => {
+                                ui.label("Analysis");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut block.content)
+                                        .desired_rows(4)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                        }
+                    });
+                block.is_open = collapse.body_response.is_some();
+                ui.separator();
+            });
+
+            block_rects.push((block_id, scope.response.rect));
+        }
+    });
+
+    if let Some(block_id) = drag_started_id {
+        state.dragging_block = Some(block_id);
+    }
+
+    let mut target_index: Option<usize> = None;
+    if let Some(drag_id) = state.dragging_block {
+        if let Some(pos) = ui.ctx().pointer_hover_pos() {
+            for (idx, (block_id, rect)) in block_rects.iter().enumerate() {
+                if *block_id != drag_id && rect.contains(pos) {
+                    target_index = Some(idx);
+                    break;
+                }
+            }
+        }
+    }
+
+    if state.dragging_block.is_some()
+        && ui.input(|i| i.pointer.any_released())
+    {
+        drag_released = true;
+    }
+
+    if drag_released {
+        if let Some(drag_id) = state.dragging_block.take() {
+            if let Some(target) = target_index {
+                if let Some(from) = state.blocks.iter().position(|b| b.id == drag_id) {
+                    if from != target {
+                        let block = state.blocks.remove(from);
+                        let mut insert_at = target;
+                        if insert_at > from {
+                            insert_at -= 1;
+                        }
+                        state.blocks.insert(insert_at, block);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(block_id) = delete_id {
+        if let Some(pos) = state.blocks.iter().position(|b| b.id == block_id) {
+            state.blocks.remove(pos);
+        }
+    }
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("block_add_kind")
+            .selected_text(state.block_add_kind.label())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut state.block_add_kind, UiBlockKind::Script, "Script");
+                ui.selectable_value(&mut state.block_add_kind, UiBlockKind::Runtime, "Runtime");
+                ui.selectable_value(&mut state.block_add_kind, UiBlockKind::Analysis, "Analysis");
+            });
+        if ui.button("Add block").clicked() {
+            let id = state.next_block_id;
+            let kind = state.block_add_kind;
+            state.next_block_id += 1;
+            state.blocks.push(UiBlock::new(kind, id));
+        }
+    });
+    ui.separator();
 }
 
 fn orbit_camera_controls(

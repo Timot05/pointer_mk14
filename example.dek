@@ -16,20 +16,44 @@
 
 // collapse pop (rzfree (two_dof_translation (az 0.3 origin)))
 
-let angle1 = ?
+// let angle1 = ?
 
-rz angle1 origin
-tx 1.0 pop
-rzfree pop
-tx 1.0 pop
-rzfree pop
+// let motor1 = rz angle1 origin
+// tx 1.0 motor1
+// rzfree pop
+// tx 1.0 pop
+// rzfree pop
 
-let angle2 = 0.1
+// let angle2 = 0.1
 
-tx 1.0 origin
-rz angle2 pop
-tx 1.0 pop
-rzfree pop
-tx 1.0 pop
+// tx 1.0 origin
+// let motor2 = rz angle2 pop
+// tx 1.0 motor2
+// rzfree pop
+// tx 1.0 pop
 
-collapse pop pop
+// collapse pop pop
+
+// define my cords length
+let outer_length = 1.0
+let outer = tx outer_length origin
+
+let inner_length = 2.0
+let inner = tx inner_length origin
+
+// define the outer sections length
+let outer1_length = ?
+let outer2_length = ?
+let outer3_length = ?
+tx outer1_length origin; tx outer2_length pop; tx outer3_length pop
+collapse inner pop
+
+// define the inner sections length
+let inner1_length = ?
+let inner2_length = ?
+let inner3_length = ?
+tx inner1_length origin; tx inner2_length pop; tx inner3_length pop
+collapse outer pop
+
+// define the structure
+
