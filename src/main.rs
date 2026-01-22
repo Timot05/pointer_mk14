@@ -13,6 +13,7 @@ use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_unsolved;
 use pointer_mk14::gradient_solver::solve_system;
 use pointer_mk14::model::{System, Solved};
+use pointer_mk14::runtime::{RuntimeConfig, prepare_runtime_solve};
 
 /// Shared application state containing the compiled system
 struct AppState {
@@ -71,8 +72,27 @@ async fn loadtime_inputs(State(state): State<Arc<AppState>>) -> Json<Vec<String>
     Json(node_names)
 }
 
-async fn runtime_model(Json(_payload): Json<JsonValue>) -> impl IntoResponse {
-    (StatusCode::NOT_IMPLEMENTED, "runtime_model not implemented")
+async fn runtime_model(
+    State(state): State<Arc<AppState>>,
+    Json(config): Json<RuntimeConfig>,
+) -> impl IntoResponse {
+    // Prepare the unsolved system with the runtime config applied
+    let unsolved = match prepare_runtime_solve(&state.system, &config) {
+        Ok(sys) => sys,
+        Err(e) => return (StatusCode::BAD_REQUEST, format!("Runtime config error: {}", e)).into_response(),
+    };
+
+    // Solve the system
+    let solved = match solve_system(&unsolved, None, None, None) {
+        Ok(sys) => sys,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Solver error: {}", e)).into_response(),
+    };
+
+    // Return as JSON
+    match serde_json::to_string_pretty(&solved) {
+        Ok(json) => Json(json).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Serialization error: {}", e)).into_response(),
+    }
 }
 
 async fn loadtime_model(Json(_payload): Json<JsonValue>) -> impl IntoResponse {

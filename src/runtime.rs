@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
+use serde::Deserialize;
+
 use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
 
+#[derive(Deserialize)]
 pub struct RuntimeConfig {
     pub free_vars: Vec<String>,
     pub vars_offset: HashMap<String, f64>,
