@@ -8,11 +8,13 @@ use axum::{
 use serde_json::Value as JsonValue;
 use std::fs;
 use std::sync::Arc;
+use tower_http::cors::CorsLayer;
 
 use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_unsolved;
 use pointer_mk14::gradient_solver::solve_system;
 use pointer_mk14::model::{System, Solved};
+use pointer_mk14::model_exporter::export_model;
 use pointer_mk14::runtime::{RuntimeConfig, prepare_runtime_solve};
 
 /// Shared application state containing the compiled system
@@ -54,7 +56,8 @@ fn load_and_solve_file(
 }
 
 async fn compiled_model(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    match serde_json::to_string_pretty(&state.system) {
+    let exported = export_model(&state.system);
+    match serde_json::to_value(&exported) {
         Ok(json) => Json(json).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Serialization error: {}", e)).into_response(),
     }
@@ -88,8 +91,9 @@ async fn runtime_model(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Solver error: {}", e)).into_response(),
     };
 
-    // Return as JSON
-    match serde_json::to_string_pretty(&solved) {
+    // Export and return as JSON
+    let exported = export_model(&solved);
+    match serde_json::to_value(&exported) {
         Ok(json) => Json(json).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Serialization error: {}", e)).into_response(),
     }
@@ -120,7 +124,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/loadtime_inputs", get(loadtime_inputs))
         .route("/runtime_model", post(runtime_model))
         .route("/loadtime_model", post(loadtime_model))
-        .with_state(state);
+        .with_state(state)
+        .layer(CorsLayer::permissive());
 
     let addr = "0.0.0.0:2014";
     println!("Server listening on http://{addr}");

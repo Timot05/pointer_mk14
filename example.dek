@@ -1,59 +1,69 @@
-// let rot = 0.785
 
-// let piston = txfree origin
-// ryfree piston
-// tz 1.0 pop
-// ryfree pop
-// let axis = tz -1.0 pop
+// Define free variables
+let footRoll = 0.0
+let footPitch = 0
+let kneePitch = 0
 
+// Pitch roll origin
+tz 0.08 origin; dup
 
-// let circle_center = ay rot (tx 2.0 origin)
+// Calf piston arrival
+ry 0.3490658504 pop
+tx -0.05 pop; dup
 
-// collapse circle_center axis
+let calfPistonArrivalLeft = ty 0.02 pop
+let calfPistonArrivalRight = ty -0.02 pop
 
-// tx 1.0 origin
-// ty 1.0 pop
+// calf origin
+rx footRoll pop
+tz 0.02 pop
+ry footPitch pop
 
-// collapse pop (rzfree (two_dof_translation (az 0.3 origin)))
+// Knee origin
+ry 0.1745329252 pop
+let knee = tz 0.5 pop
 
-// let angle1 = ?
+// Calf piston start
+ry 0.1745329252 knee
+tz -0.1 pop; dup
+let pistonRefRight = ty -0.02 pop
+let pistonRefLeft = ty 0.02 pop
 
-// let motor1 = rz angle1 origin
-// tx 1.0 motor1
-// rzfree pop
-// tx 1.0 pop
-// rzfree pop
+three_dof_rotation pistonRefRight
+tzfree pop
+two_dof_rotation pop
+collapse calfPistonArrivalRight pop
 
-// let angle2 = 0.1
+three_dof_rotation pistonRefLeft
+tzfree pop
+two_dof_rotation pop
+collapse calfPistonArrivalLeft pop
 
-// tx 1.0 origin
-// let motor2 = rz angle2 pop
-// tx 1.0 motor2
-// rzfree pop
-// tx 1.0 pop
+// // patella tibia attach point
+// let patellaAttach1 = ry 0.6981317008 knee2
+// let patellaAttachPoint = tx 0.08 patellaAttach1
 
-// collapse pop pop
+// // patella transfer origin
+// let transfer1 = ry kneePitch knee2
+// let transfer2 = ry -0.1745329252 transfer1
+// let transfer3 = tz 0.05 transfer2
+// let transferOrigin = ryfree transfer3
 
-// define my cords length
-let outer_length = 1.0
-let outer = tx outer_length origin
+// // patella origin
+// let patella1 = tx 0.1 transferOrigin
+// let patellaOrigin = ryfree patella1
+// let patellaCollapse1 = ryfree (tz -0.12 patellaOrigin)
+// let patellaEnd = collapse patellaAttachPoint patellaCollapse1
 
-let inner_length = 2.0
-let inner = tx inner_length origin
+// // thigh origin
+// let thigh1 = ry kneePitch knee2
+// let thigh2 = ry -0.3490658504 thigh1
+// let thighOrigin = tz 0.5 thigh2
 
-// define the outer sections length
-let outer1_length = ?
-let outer2_length = ?
-let outer3_length = ?
-tx outer1_length origin; tx outer2_length pop; tx outer3_length pop
-collapse inner pop
-
-// define the inner sections length
-let inner1_length = ?
-let inner2_length = ?
-let inner3_length = ?
-tx inner1_length origin; tx inner2_length pop; tx inner3_length pop
-collapse outer pop
-
-// define the structure
-
+// // Thigh piston
+// let thighPiston1 = ry -0.3 thighOrigin
+// let thighPiston2 = tz -0.08 thighPiston1
+// let thighPistonOrigin = ryfree thighPiston2
+// let thighPistonRod = tzfree thighPistonOrigin
+// let thighPistonEnd = ryfree thighPistonRod
+// let thighPiston = collapse patellaOrigin thighPistonEnd
