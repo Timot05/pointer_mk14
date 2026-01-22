@@ -72,7 +72,7 @@ pub fn prepare_runtime_solve(
     };
 
     let mut nodes = Vec::with_capacity(system.nodes.len());
-    for (node, name) in &system.nodes {
+    for node in &system.nodes {
         let new_node = match node {
             Node::Position { previous, .. } => Node::Position {
                 pose: (),
@@ -113,15 +113,15 @@ pub fn prepare_runtime_solve(
                 }
             }
         };
-        nodes.push((new_node, name.clone()));
+        nodes.push(new_node);
     }
 
-    let var_names = system
+    let var_names: HashMap<VarId, String> = system
         .var_names
         .iter()
         .filter(|(var_id, _)| keep_var_ids.contains(var_id))
         .map(|(var_id, name)| (*var_id, name.clone()))
         .collect();
 
-    Ok(System::new_unsolved(nodes, var_names))
+    Ok(System::new_unsolved(nodes, system.node_names.clone(), var_names))
 }

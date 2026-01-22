@@ -95,7 +95,8 @@ impl Phase for Solved {
 #[derive(Serialize)]
 #[serde(bound(serialize = "P::V: Serialize, P::Pos: Serialize"))]
 pub struct System<P: Phase> {
-    pub nodes: Vec<(Node<OperationType<P::V>, P::Pos>, Option<String>)>,
+    pub nodes: Vec<Node<OperationType<P::V>, P::Pos>>,
+    pub node_names: HashMap<NodeId, String>,
     pub var_names: HashMap<VarId, String>,
     _phase: PhantomData<P>,
 }
@@ -107,6 +108,7 @@ where
     fn clone(&self) -> Self {
         Self {
             nodes: self.nodes.clone(),
+            node_names: self.node_names.clone(),
             var_names: self.var_names.clone(),
             _phase: PhantomData,
         }
@@ -115,10 +117,11 @@ where
 
 impl System<Unsolved> {
     pub fn new_unsolved(
-        nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>,
+        nodes: Vec<Node<OperationType<Value>, ()>>,
+        node_names: HashMap<NodeId, String>,
         var_names: HashMap<VarId, String>,
     ) -> Self {
-        Self { nodes, var_names, _phase: PhantomData }
+        Self { nodes, node_names, var_names, _phase: PhantomData }
     }
 
     /// Optional: validate DAG, ids, arity, etc.
@@ -131,7 +134,7 @@ impl System<Unsolved> {
 impl<P: Phase> System<P> {
     /// Get the name of a node by its ID
     pub fn get_node_name(&self, node_id: NodeId) -> Option<&str> {
-        self.nodes.get(node_id.0).and_then(|(_, name)| name.as_deref())
+        self.node_names.get(&node_id).map(|s| s.as_str())
     }
 
     /// Get the name of a variable by its ID
@@ -142,9 +145,10 @@ impl<P: Phase> System<P> {
 
 impl System<Solved> {
     pub fn new_solved(
-        nodes: Vec<(Node<OperationType<SolvedValue>, SolvedPosition>, Option<String>)>,
+        nodes: Vec<Node<OperationType<SolvedValue>, SolvedPosition>>,
+        node_names: HashMap<NodeId, String>,
         var_names: HashMap<VarId, String>,
     ) -> Self {
-        Self { nodes, var_names, _phase: PhantomData }
+        Self { nodes, node_names, var_names, _phase: PhantomData }
     }
 }

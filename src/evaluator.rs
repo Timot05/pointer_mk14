@@ -101,7 +101,8 @@ impl Ctx {
 }
 
 pub struct ModelBuilder {
-    nodes: Vec<(Node<OperationType<Value>, ()>, Option<String>)>,
+    nodes: Vec<Node<OperationType<Value>, ()>>,
+    node_names: HashMap<NodeId, String>,
     var_names: HashMap<VarId, String>,
 }
 
@@ -109,13 +110,17 @@ impl ModelBuilder {
     pub fn new() -> Self {
         Self {
             nodes: vec![],
+            node_names: HashMap::new(),
             var_names: HashMap::new(),
         }
     }
 
     pub fn push_named(&mut self, name: Option<String>, node: Node<OperationType<Value>, ()>) -> NodeId {
         let id = NodeId(self.nodes.len());
-        self.nodes.push((node, name));
+        self.nodes.push(node);
+        if let Some(n) = name {
+            self.node_names.insert(id, n);
+        }
         id
     }
 
@@ -124,13 +129,11 @@ impl ModelBuilder {
     }
 
     pub fn name_node(&mut self, node_id: NodeId, name: String) {
-        if let Some((_, node_name)) = self.nodes.get_mut(node_id.0) {
-            *node_name = Some(name);
-        }
+        self.node_names.insert(node_id, name);
     }
 
     pub fn finish(self) -> System<Unsolved> {
-        System::new_unsolved(self.nodes, self.var_names)
+        System::new_unsolved(self.nodes, self.node_names, self.var_names)
     }
 }
 
@@ -803,15 +806,11 @@ let myNode = tx ? origin
                 "myVar should be in var_names");
 
         // Check node naming - myNode should be named
-        let my_node_found = system.nodes.iter().any(|(_, name)| {
-            name.as_ref().map(|n| n.as_str()) == Some("myNode")
-        });
+        let my_node_found = system.node_names.values().any(|name| name == "myNode");
         assert!(my_node_found, "myNode should be named in the system");
 
         // Origin should also be named
-        let origin_found = system.nodes.iter().any(|(_, name)| {
-            name.as_ref().map(|n| n.as_str()) == Some("origin")
-        });
+        let origin_found = system.node_names.values().any(|name| name == "origin");
         assert!(origin_found, "origin should be named in the system");
     }
 
@@ -842,7 +841,7 @@ let myNode = tx ? origin
         assert_eq!(sys.nodes.len(), 2);
 
         // Node 0: origin position
-        match &sys.nodes[0].0 {
+        match &sys.nodes[0] {
             Node::Position { pose: (), previous } => {
                 assert!(previous.is_empty());
             }
@@ -850,13 +849,13 @@ let myNode = tx ? origin
         }
 
         // Node 1: operation one-dof translation with Var(0), previous = 0
-        match &sys.nodes[1].0 {
+        match &sys.nodes[1] {
             Node::Operation { op_type, previous } => {
                 assert_eq!(*previous, NodeId(0));
                 match op_type {
                     OperationType::OneDofTrans { axis, dist } => {
-                        assert_eq!(*axis, [1.0, 0.0, 0.0]);
-                        assert_eq!(*dist, Value::Var(VarId(0)));
+                        assert_eq!(axis, &[1.0, 0.0, 0.0]);
+                        assert_eq!(dist, &Value::Var(VarId(0)));
                     }
                     other => panic!("expected OneDofTrans, got {:?}", other),
                 }

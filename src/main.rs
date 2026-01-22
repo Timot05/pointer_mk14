@@ -1,4 +1,5 @@
 use axum::{
+    extract::State,
     http::StatusCode,
     response::IntoResponse,
     routing::{get, post},
@@ -6,10 +7,17 @@ use axum::{
 };
 use serde_json::Value as JsonValue;
 use std::fs;
+use std::sync::Arc;
 
 use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_unsolved;
 use pointer_mk14::gradient_solver::solve_system;
+use pointer_mk14::model::{System, Solved};
+
+/// Shared application state containing the compiled system
+struct AppState {
+    system: System<Solved>,
+}
 
 
 fn load_and_solve_file(
@@ -44,26 +52,23 @@ fn load_and_solve_file(
     Ok(solved_system)
 }
 
-async fn compiled_model() -> impl IntoResponse {
-    let file_path = "example.dek";
-    
-    match load_and_solve_file(file_path) {
-        Ok(solved_system) => {
-            match serde_json::to_string_pretty(&solved_system) {
-                Ok(json) => Json(json).into_response(),
-                Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Serialization error: {}", e)).into_response(),
-            }
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Error: {}", e)).into_response(),
+async fn compiled_model(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    match serde_json::to_string_pretty(&state.system) {
+        Ok(json) => Json(json).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Serialization error: {}", e)).into_response(),
     }
 }
 
-async fn runtime_inputs() -> impl IntoResponse {
-    (StatusCode::NOT_IMPLEMENTED, "runtime_inputs not implemented")
+/// Returns the list of all named variables (runtime inputs)
+async fn runtime_inputs(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+    let var_names: Vec<String> = state.system.var_names.values().cloned().collect();
+    Json(var_names)
 }
 
-async fn loadtime_inputs() -> impl IntoResponse {
-    (StatusCode::NOT_IMPLEMENTED, "loadtime_inputs not implemented")
+/// Returns the list of all named nodes (loadtime inputs)
+async fn loadtime_inputs(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+    let node_names: Vec<String> = state.system.node_names.values().cloned().collect();
+    Json(node_names)
 }
 
 async fn runtime_model(Json(_payload): Json<JsonValue>) -> impl IntoResponse {
@@ -76,12 +81,26 @@ async fn loadtime_model(Json(_payload): Json<JsonValue>) -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let file_path = "example.dek";
+
+    // Load and solve the system at startup
+    println!("Loading system from {}...", file_path);
+    let system = load_and_solve_file(file_path)?;
+    println!("System loaded: {} nodes, {} variables",
+        system.nodes.len(),
+        system.var_names.len());
+    println!("Named nodes: {:?}", system.node_names.values().collect::<Vec<_>>());
+    println!("Named variables: {:?}", system.var_names.values().collect::<Vec<_>>());
+
+    let state = Arc::new(AppState { system });
+
     let app = Router::new()
         .route("/compiled_model", get(compiled_model))
         .route("/runtime_inputs", get(runtime_inputs))
         .route("/loadtime_inputs", get(loadtime_inputs))
         .route("/runtime_model", post(runtime_model))
-        .route("/loadtime_model", post(loadtime_model));
+        .route("/loadtime_model", post(loadtime_model))
+        .with_state(state);
 
     let addr = "0.0.0.0:2014";
     println!("Server listening on http://{addr}");

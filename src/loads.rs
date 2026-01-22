@@ -20,11 +20,9 @@ pub fn build_node_statuses_from_load_config(
     load_config: &LoadConfig,
 ) -> Result<HashMap<NodeId, ConstraintStatus>, String> {
     let mut name_to_node_id = HashMap::new();
-    for (idx, (_, name)) in system.nodes.iter().enumerate() {
-        if let Some(name) = name {
-            if name_to_node_id.insert(name.as_str(), NodeId(idx)).is_some() {
-                return Err(format!("duplicate node name '{name}'"));
-            }
+    for (node_id, name) in &system.node_names {
+        if name_to_node_id.insert(name.as_str(), *node_id).is_some() {
+            return Err(format!("duplicate node name '{name}'"));
         }
     }
 
@@ -32,7 +30,7 @@ pub fn build_node_statuses_from_load_config(
         let Some(node_id) = name_to_node_id.get(name.as_str()) else {
             return Err(format!("load operation '{name}' not found in system nodes"));
         };
-        match &system.nodes[node_id.0].0 {
+        match &system.nodes[node_id.0] {
             Node::Operation { .. } => {}
             Node::Position { .. } => {
                 return Err(format!(
@@ -43,7 +41,7 @@ pub fn build_node_statuses_from_load_config(
     }
 
     let mut statuses = HashMap::new();
-    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+    for (idx, node) in system.nodes.iter().enumerate() {
         let status = match node {
             Node::Position { .. } => ConstraintStatus::Fixed,
             Node::Operation { .. } => ConstraintStatus::Passive,
@@ -282,7 +280,7 @@ fn collect_constraints(
         .nodes
         .iter()
         .enumerate()
-        .filter_map(|(idx, (n, _))| match n {
+        .filter_map(|(idx, n)| match n {
             Node::Position { .. } => None,
             Node::Operation { op_type, .. } => {
                 if is_op_free(op_type) {
@@ -299,7 +297,7 @@ fn collect_constraints(
         .nodes
         .iter()
         .enumerate()
-        .filter_map(|(idx, (n, _))| match n {
+        .filter_map(|(idx, n)| match n {
             Node::Position { .. } => Some(NodeId(idx)),
             _ => None,
         })
@@ -309,7 +307,7 @@ fn collect_constraints(
 
     // Find ancestors for each node
     let find_ancestors = |node_id: NodeId| -> Vec<NodeId> {
-        match &system.nodes[node_id.0].0 {
+        match &system.nodes[node_id.0] {
             Node::Position { previous, .. } => previous.clone(),
             Node::Operation { .. } => vec![node_id],
         }
@@ -317,16 +315,16 @@ fn collect_constraints(
 
     // Get constraint type for a node
     let get_constraint_type = |node_id: NodeId| -> ConstraintType {
-        match &system.nodes[node_id.0].0 {
+        match &system.nodes[node_id.0] {
             Node::Position { .. } => ConstraintType::FixedPosition,
             Node::Operation { op_type, .. } => match op_type {
                 OperationType::OneDofRot { axis, .. } => {
-                    ConstraintType::OneDofRot { axis: *axis }
+                    ConstraintType::OneDofRot { axis: axis.clone() }
                 }
                 OperationType::TwoDofRot { .. } => ConstraintType::TwoDofRot,
                 OperationType::ThreeDofRot { .. } => ConstraintType::ThreeDofRot,
                 OperationType::OneDofTrans { axis, .. } => {
-                    ConstraintType::OneDofTrans { axis: *axis }
+                    ConstraintType::OneDofTrans { axis: axis.clone() }
                 }
                 OperationType::TwoDofTrans { .. } => ConstraintType::TwoDofTrans,
                 OperationType::ThreeDofTrans { .. } => ConstraintType::ThreeDofTrans,
@@ -519,10 +517,9 @@ pub fn name_vectors_from_plan(
     plan: &ConstraintPlan,
 ) -> (Vec<String>, Vec<String>) {
     let get_name = |node_id: NodeId| -> String {
-        match &system.nodes[node_id.0] {
-            (_, Some(name)) => name.clone(),
-            (_, None) => format!("node{}", node_id.0),
-        }
+        system.node_names.get(&node_id)
+            .map(|name| name.clone())
+            .unwrap_or_else(|| format!("node{}", node_id.0))
     };
 
     let input_names: Vec<String> = plan.input_vector_ids.iter().map(|&id| get_name(id)).collect();
@@ -568,7 +565,7 @@ pub fn get_tangent(
 
 /// Get exact position of a node (without disturbances)
 pub fn get_pos_exact(system: &System<Solved>, node_id: NodeId) -> RigidTransform {
-    match &system.nodes[node_id.0].0 {
+    match &system.nodes[node_id.0] {
         Node::Position { pose, .. } => *pose,
         Node::Operation { op_type, previous } => {
             let prev_pos = get_pos_exact(system, *previous);
@@ -583,7 +580,7 @@ pub fn get_pos_disturbed(
     disturbed_tfms: &dyn Fn(NodeId) -> RigidTransform,
     node_id: NodeId,
 ) -> RigidTransform {
-    match &system.nodes[node_id.0].0 {
+    match &system.nodes[node_id.0] {
         Node::Position { pose, .. } => pose.compose(&disturbed_tfms(node_id)),
         Node::Operation { op_type, previous } => {
             if is_op_free(op_type) {
@@ -604,7 +601,7 @@ pub fn get_pos_disturbed_tail(
     disturbed_tfms: &dyn Fn(NodeId) -> RigidTransform,
     node_id: NodeId,
 ) -> RigidTransform {
-    match &system.nodes[node_id.0].0 {
+    match &system.nodes[node_id.0] {
         Node::Position { pose, .. } => pose.compose(&disturbed_tfms(node_id)),
         Node::Operation { op_type, previous } => {
             get_pos_disturbed(system, disturbed_tfms, *previous).compose(&op_to_rigid_transform(op_type))
@@ -646,7 +643,7 @@ pub fn build_residual_from_plan<'a>(
             .flat_map(|row| {
                 // Check if this is a position node self-constraint (no previous)
                 let is_position_self_constraint = row.first == row.second
-                    && matches!(&system.nodes[row.first.0].0, Node::Position { previous, .. } if previous.is_empty());
+                    && matches!(&system.nodes[row.first.0], Node::Position { previous, .. } if previous.is_empty());
 
                 if is_position_self_constraint {
                     // Position self-constraint: compare disturbed position against exact (undisturbed) pose
@@ -694,13 +691,13 @@ where
         .iter()
         .flat_map(|&node_id| {
             // Position nodes always return zeros
-            if matches!(&system.nodes[node_id.0].0, Node::Position { .. }) {
+            if matches!(&system.nodes[node_id.0], Node::Position { .. }) {
                 return vec![0.0; 6];
             }
 
             match node_statuses(node_id) {
                 ConstraintStatus::Active(input) => {
-                    match &system.nodes[node_id.0].0 {
+                    match &system.nodes[node_id.0] {
                         Node::Operation { op_type, .. } => {
                             input_to_generalized_force(op_type, &input)
                         }
@@ -815,64 +812,49 @@ mod tests {
     #[test]
     fn test_load_analysis_with_constraint_status() {
         // Build the system: a simple chain with translations in X, Y, Z
-        let origin = (
-            Node::Position {
-                pose: RigidTransform::identity(),
-                previous: vec![],
-            },
-            Some("origin".to_string()),
-        );
+        let origin = Node::Position {
+            pose: RigidTransform::identity(),
+            previous: vec![],
+        };
 
         // op1: free translation along X axis
-        let op1 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [1.0, 0.0, 0.0],
-                    dist: SolvedValue::Free(VarId(0), 1.0),
-                },
-                previous: NodeId(0),
+        let op1 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: SolvedValue::Free(VarId(0), 1.0),
             },
-            Some("op1".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
         // opfixed: fixed translation along Y axis (not a solver DOF)
-        let opfixed = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [1.0, 0.0, 0.0],
-                    dist: SolvedValue::Const(VarId(0), 1.0),
-                },
-                previous: NodeId(1),
+        let opfixed = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: SolvedValue::Const(VarId(0), 1.0),
             },
-            Some("opfixed".to_string()),
-        );
+            previous: NodeId(1),
+        };
 
         // op2: free translation along Z axis
-        let op2 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [0.0, 0.0, 1.0],
-                    dist: SolvedValue::Free(VarId(0), 1.0),
-                },
-                previous: NodeId(2),
+        let op2 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [0.0, 0.0, 1.0],
+                dist: SolvedValue::Free(VarId(0), 1.0),
             },
-            Some("op2".to_string()),
-        );
+            previous: NodeId(2),
+        };
 
         // cap: position node at end of chain
-        let cap = (
-            Node::Position {
-                pose: RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(1.0),
-                    Dual::constant(1.0),
-                    Dual::constant(1.0),
-                )),
-                previous: vec![NodeId(3)],
-            },
-            Some("cap".to_string()),
-        );
+        let cap = Node::Position {
+            pose: RigidTransform::from_translation(DualTranslation::new(
+                Dual::constant(1.0),
+                Dual::constant(1.0),
+                Dual::constant(1.0),
+            )),
+            previous: vec![NodeId(3)],
+        };
 
-        let system = System::new_solved(vec![origin, op1, opfixed, op2, cap], HashMap::new());
+        let system = System::new_solved(vec![origin, op1, opfixed, op2, cap], HashMap::new(), HashMap::new());
 
         // Define node statuses:
         // - op1 (node 1): Fixed - grounded, reacts against loads
@@ -925,49 +907,37 @@ mod tests {
         // Simple system: origin -> op1 (1DOF trans Z) -> end_point
         // Apply force at end_point, ground at op1
 
-        let origin = (
-            Node::Position {
-                pose: RigidTransform::identity(),
-                previous: vec![],
-            },
-            Some("origin".to_string()),
-        );
+        let origin = Node::Position {
+            pose: RigidTransform::identity(),
+            previous: vec![],
+        };
 
-        let anchor = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [0.0, 0.0, 1.0],
-                    dist: SolvedValue::Const(VarId(0), 2.0),
-                },
-                previous: NodeId(0),
+        let anchor = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [0.0, 0.0, 1.0],
+                dist: SolvedValue::Const(VarId(0), 2.0),
             },
-            Some("anchor".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
-        let op1 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [0.0, 0.0, 1.0],  // Translation along Z
-                    dist: SolvedValue::Free(VarId(0), 2.0),  // 2 units along Z
-                },
-                previous: NodeId(0),
+        let op1 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [0.0, 0.0, 1.0],  // Translation along Z
+                dist: SolvedValue::Free(VarId(0), 2.0),  // 2 units along Z
             },
-            Some("slider".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
-        let end_point = (
-            Node::Position {
-                pose: RigidTransform::from_translation(DualTranslation::new(
-                    Dual::constant(0.0),
-                    Dual::constant(0.0),
-                    Dual::constant(2.0),
-                )),
-                previous: vec![NodeId(2), NodeId(1)],
-            },
-            Some("end".to_string()),
-        );
+        let end_point = Node::Position {
+            pose: RigidTransform::from_translation(DualTranslation::new(
+                Dual::constant(0.0),
+                Dual::constant(0.0),
+                Dual::constant(2.0),
+            )),
+            previous: vec![NodeId(2), NodeId(1)],
+        };
 
-        let system = System::new_solved(vec![origin, anchor, op1, end_point], HashMap::new());
+        let system = System::new_solved(vec![origin, anchor, op1, end_point], HashMap::new(), HashMap::new());
 
         // anchor is Fixed, slider has Active force (10N along Z axis)
         let node_status = |node_id: NodeId| -> ConstraintStatus {
@@ -1003,42 +973,33 @@ mod tests {
     /// Test with rotation joint and torque
     #[test]
     fn test_rotation_with_torque() {
-        let origin = (
-            Node::Position {
-                pose: RigidTransform::identity(),
-                previous: vec![],
-            },
-            Some("origin".to_string()),
-        );
+        let origin = Node::Position {
+            pose: RigidTransform::identity(),
+            previous: vec![],
+        };
 
         // Rotation joint about Z axis
-        let hinge = (
-            Node::Operation {
-                op_type: OperationType::OneDofRot {
-                    axis: [0.0, 0.0, 1.0],  // Rotation about Z
-                    angle: SolvedValue::Free(VarId(0), 0.5),  // ~28 degrees
-                },
-                previous: NodeId(0),
+        let hinge = Node::Operation {
+            op_type: OperationType::OneDofRot {
+                axis: [0.0, 0.0, 1.0],  // Rotation about Z
+                angle: SolvedValue::Free(VarId(0), 0.5),  // ~28 degrees
             },
-            Some("hinge".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
         // Create rotation quaternion using exp map (axis-angle representation)
         let half_angle = Dual::constant(0.25); // half of 0.5
-        let end_point = (
-            Node::Position {
-                pose: RigidTransform::from_rotation(Quaternion::new(
-                    half_angle.cos(),
-                    Dual::constant(0.0),
-                    Dual::constant(0.0),
-                    half_angle.sin(),  // sin(half_angle) * axis_z
-                )),
-                previous: vec![NodeId(1)],
-            },
-            Some("end".to_string()),
-        );
+        let end_point = Node::Position {
+            pose: RigidTransform::from_rotation(Quaternion::new(
+                half_angle.cos(),
+                Dual::constant(0.0),
+                Dual::constant(0.0),
+                half_angle.sin(),  // sin(half_angle) * axis_z
+            )),
+            previous: vec![NodeId(1)],
+        };
 
-        let system = System::new_solved(vec![origin, hinge, end_point], HashMap::new());
+        let system = System::new_solved(vec![origin, hinge, end_point], HashMap::new(), HashMap::new());
 
         // hinge has Active torque (5 Nm about Z axis), end is Fixed (Position nodes must be Fixed)
         let node_status = |node_id: NodeId| -> ConstraintStatus {

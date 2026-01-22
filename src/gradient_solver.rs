@@ -113,7 +113,7 @@ fn build_operation_chain_map(
             return Err(format!("Cycle detected for node {}", node_id.0));
         }
 
-        let node = &system.nodes[node_id.0].0;
+        let node = &system.nodes[node_id.0];
         
         let result = match node {
             Node::Position { .. } => {
@@ -140,7 +140,7 @@ fn build_operation_chain_map(
     let mut visiting = HashSet::new();
 
     // Resolve chains for all operation nodes so standalone ops also get cached
-    for (idx, (node, _)) in system.nodes.iter().enumerate() {
+    for (idx, node) in system.nodes.iter().enumerate() {
         if matches!(node, Node::Operation { .. }) {
             resolve_chain(NodeId(idx), system, &mut memo, &mut visiting)?;
         }
@@ -159,7 +159,7 @@ fn apply_operation_chain(
 ) -> RigidTransform {
     let start_pos = get_node_position(chain.start_node, num_vars, position_node_map, x);
     chain.operation_nodes.iter().fold(start_pos, |acc, &op_node_id| {
-        let node = &system.nodes[op_node_id.0].0;
+        let node = &system.nodes[op_node_id.0];
         if let Node::Operation { op_type, .. } = node {
             let op_transform = eval_op(op_type, var_map, x);
             acc.compose(&op_transform)
@@ -175,7 +175,7 @@ fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
     let mut position_map = HashMap::new();
     let mut position_idx = 0;
 
-    for (node_id, (node, _)) in system.nodes.iter().enumerate() {
+    for (node_id, node) in system.nodes.iter().enumerate() {
         if matches!(node, Node::Position { .. }) {
             position_map.insert(node_id, position_idx);
             position_idx += 1;
@@ -190,7 +190,7 @@ fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
     let mut var_map = HashMap::new();
     let mut var_idx = 0;
     
-    for (node, _) in &system.nodes {
+    for node in &system.nodes {
         match node {
             Node::Position { .. } => {}
             Node::Operation { op_type, .. } => {
@@ -248,7 +248,7 @@ fn make_residual_fn(
             .nodes
             .iter()
             .enumerate()
-            .flat_map(|(idx, (node, _))| {
+            .flat_map(|(idx, node)| {
                 // Only process position nodes (they are where chains converge)
                 if let Node::Position { previous, .. } = node {
                     // Compute transforms from all chains converging to this node
@@ -390,7 +390,7 @@ pub fn build_solved_system(
 
     // Compute positions for all nodes
     let mut solved_nodes = Vec::with_capacity(system.nodes.len());
-    for (idx, (node, name)) in system.nodes.iter().enumerate() {
+    for (idx, node) in system.nodes.iter().enumerate() {
         let position = match node {
             Node::Position { .. } => {
                 // Position nodes have their own variables
@@ -454,10 +454,10 @@ pub fn build_solved_system(
             }
         };
 
-        solved_nodes.push((solved_node, name.clone()));
+        solved_nodes.push(solved_node);
     }
 
-    Ok(System::new_solved(solved_nodes, system.var_names.clone()))
+    Ok(System::new_solved(solved_nodes, system.node_names.clone(), system.var_names.clone()))
 }
 
 /// Convenience function to solve a system and return the solved system.
@@ -509,7 +509,7 @@ fn build_default_solve_data(
     let num_position_nodes = system
         .nodes
         .iter()
-        .filter(|(node, _)| matches!(node, Node::Position { .. }))
+        .filter(|node| matches!(node, Node::Position { .. }))
         .count();
     let num_position_vars = num_position_nodes * 6;
     let total_vars = num_vars + num_position_vars;
@@ -566,7 +566,7 @@ pub fn build_gauss_newton_solver(
     println!("System has {} free variables and {} position nodes", num_vars, num_position_nodes);
 
     // Clone system for the residual function (it needs to own it)
-    let system_clone = System::new_unsolved(system.nodes.clone(), system.var_names.clone());
+    let system_clone = System::new_unsolved(system.nodes.clone(), system.node_names.clone(), system.var_names.clone());
 
     // we precompute the residual function to avoid recomputing it for each solve
     let residual_fn = make_residual_fn(system_clone, var_map, num_vars, position_node_map)?;
@@ -805,64 +805,49 @@ mod tests {
         // The end position has two chains converging, forcing the variable to be solved
         // to make both chains meet at the same point
         
-        let origin = (
-            Node::Position {
-                pose: (),
-                previous: vec![],
-            },
-            Some("origin".to_string()),
-        );
+        let origin = Node::Position {
+            pose: (),
+            previous: vec![],
+        };
 
-        let op1 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [1.0, 0.0, 0.0],
-                    dist: Value::Var(VarId(0)), // Variable to solve for
-                },
-                previous: NodeId(0),
+        let op1 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: Value::Var(VarId(0)), // Variable to solve for
             },
-            Some("op1".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
-        let op2 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [0.0, 1.0, 0.0],
-                    dist: Value::Const(VarId(100), 0.5), // Constant
-                },
-                previous: NodeId(1),
+        let op2 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [0.0, 1.0, 0.0],
+                dist: Value::Const(VarId(100), 0.5), // Constant
             },
-            Some("op2".to_string()),
-        );
+            previous: NodeId(1),
+        };
 
         // Fixed secondary operation to position the end node
         // This creates a target position: translate 1.5 in X, 0.5 in Y
         // We use a two-DOF translation to set both X and Y
-        let op3 = (
-            Node::Operation {
-                op_type: OperationType::TwoDofTrans {
-                    a: Value::Const(VarId(101), 1.5), // Fixed: 1.5 units in X
-                    b: Value::Const(VarId(102), 0.5), // Fixed: 0.5 units in Y
-                },
-                previous: NodeId(0),
+        let op3 = Node::Operation {
+            op_type: OperationType::TwoDofTrans {
+                a: Value::Const(VarId(101), 1.5), // Fixed: 1.5 units in X
+                b: Value::Const(VarId(102), 0.5), // Fixed: 0.5 units in Y
             },
-            Some("op3".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
         // End position node - two chains converge here:
         // 1. origin -> op1 (variable) -> op2 (0.5 in Y) -> end
         // 2. origin -> op3 (1.5 in X) -> end
         // The solver must find the variable value so both chains meet at the same point
         // Expected: variable = 1.5 (to match op3's X translation) since op2 only moves in Y
-        let end = (
-            Node::Position {
-                pose: (),
-                previous: vec![NodeId(2), NodeId(3)], // Chains from op2 and op3
-            },
-            Some("end".to_string()),
-        );
+        let end = Node::Position {
+            pose: (),
+            previous: vec![NodeId(2), NodeId(3)], // Chains from op2 and op3
+        };
 
-        let system = System::new_unsolved(vec![origin, op1, op2, op3, end], HashMap::new());
+        let system = System::new_unsolved(vec![origin, op1, op2, op3, end], HashMap::new(), HashMap::new());
 
         // Initial values: variable = 1.0, and position node variables (6 DOF per Position node)
         // We have 1 free variable + 2 Position nodes (origin, end) * 6 DOF = 13 total
@@ -889,7 +874,7 @@ mod tests {
         assert_eq!(solved_system.nodes.len(), 5);
         
         // Check that the origin position is identity (fixed)
-        match &solved_system.nodes[0].0 {
+        match &solved_system.nodes[0] {
             Node::Position { pose, .. } => {
                 let log = pose.log();
                 assert!(log[0].value().abs() < 1e-6, "origin x should be ~0");
@@ -898,9 +883,9 @@ mod tests {
             }
             _ => panic!("origin should be a Position node"),
         }
-        
+
         // Check that op1 has the solved variable value
-        match &solved_system.nodes[1].0 {
+        match &solved_system.nodes[1] {
             Node::Operation { op_type, .. } => {
                 match op_type {
                     OperationType::OneDofTrans { dist, .. } => {
@@ -923,7 +908,7 @@ mod tests {
         }
         
         // Verify the end position is at the expected location (1.5, 0.5, 0)
-        match &solved_system.nodes[4].0 {
+        match &solved_system.nodes[4] {
             Node::Position { pose, .. } => {
                 let log = pose.log();
                 let x = log[0].value();
@@ -948,46 +933,34 @@ mod tests {
         // Chain 2: origin -> op2 (constant) -> end
         // The solver should find the variable value that makes both chains meet at the same point
         
-        let origin = (
-            Node::Position {
-                pose: (),
-                previous: vec![],
-            },
-            Some("origin".to_string()),
-        );
+        let origin = Node::Position {
+            pose: (),
+            previous: vec![],
+        };
 
-        let op1 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [1.0, 0.0, 0.0],
-                    dist: Value::Var(VarId(0)), // Variable to solve
-                },
-                previous: NodeId(0),
+        let op1 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: Value::Var(VarId(0)), // Variable to solve
             },
-            Some("op1".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
-        let op2 = (
-            Node::Operation {
-                op_type: OperationType::OneDofTrans {
-                    axis: [1.0, 0.0, 0.0],
-                    dist: Value::Const(VarId(200), 1.0), // Constant
-                },
-                previous: NodeId(0),
+        let op2 = Node::Operation {
+            op_type: OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: Value::Const(VarId(200), 1.0), // Constant
             },
-            Some("op2".to_string()),
-        );
+            previous: NodeId(0),
+        };
 
         // End position where both chains converge
-        let end = (
-            Node::Position {
-                pose: (),
-                previous: vec![NodeId(1), NodeId(2)], // Both chains converge here
-            },
-            Some("end".to_string()),
-        );
+        let end = Node::Position {
+            pose: (),
+            previous: vec![NodeId(1), NodeId(2)], // Both chains converge here
+        };
 
-        let system = System::new_unsolved(vec![origin, op1, op2, end], HashMap::new());
+        let system = System::new_unsolved(vec![origin, op1, op2, end], HashMap::new(), HashMap::new());
 
         // We have 1 free variable + 2 Position nodes (origin, end) * 6 DOF = 13 total
         let num_vars = 1;
@@ -1008,7 +981,7 @@ mod tests {
             .expect("solve_system failed");
         
         // The solver should have found that the variable = 1.0 (to match the constant chain)
-        match &solved_system.nodes[1].0 {
+        match &solved_system.nodes[1] {
             Node::Operation { op_type, .. } => {
                 match op_type {
                     OperationType::OneDofTrans { dist, .. } => {
