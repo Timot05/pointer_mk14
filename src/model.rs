@@ -1,19 +1,19 @@
 use std::marker::PhantomData;
 use std::collections::HashMap;
 use crate::rigid_transform::RigidTransform;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub usize);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VarId(pub usize);
 
 /// Phase markers (type-state)
 pub enum Unsolved {}
 pub enum Solved {}
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Value {
     /// This one stays free wathever happens
     Free(VarId),
@@ -24,7 +24,7 @@ pub enum Value {
 }
 
 /// Your "solved" scalar
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SolvedValue {
     Free(VarId, f64),
     Solved(VarId, f64),
@@ -33,7 +33,7 @@ pub enum SolvedValue {
 
 pub type SolvedPosition = RigidTransform;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum OperationType<V> {
     OneDofRot { axis: [f64; 3], angle: V },
     TwoDofRot { a: V, b: V },
@@ -44,7 +44,7 @@ pub enum OperationType<V> {
     ThreeDofTrans { a: V, b: V, c: V },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ConstraintType {
     FixedPosition,
     OneDofRot { axis: [f64; 3] },
@@ -55,14 +55,14 @@ pub enum ConstraintType {
     ThreeDofTrans,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ConstraintStatus {
     Fixed,
     Passive,
     Active(InputType),
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum InputType {
     OneDofInput(f64),
     TwoDofInput(f64, f64),

@@ -2,12 +2,18 @@ use axum::{
     extract::State,
     http::StatusCode,
     response::IntoResponse,
+    response::sse::{Event as SseEvent, Sse},
     routing::{get, post},
     Json, Router,
 };
-use serde_json::Value as JsonValue;
+use notify::{Event as NotifyEvent, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use std::convert::Infallible;
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, RwLock};
+use tokio::sync::broadcast;
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use tower_http::cors::CorsLayer;
 
 use pointer_mk14::dsl_parser;
@@ -16,10 +22,12 @@ use pointer_mk14::gradient_solver::solve_system;
 use pointer_mk14::model::{System, Solved};
 use pointer_mk14::model_exporter::export_model;
 use pointer_mk14::runtime::{RuntimeConfig, prepare_runtime_solve};
+use pointer_mk14::loads::{compute_fixed_operation_forces, LoadConfig};
 
 /// Shared application state containing the compiled system
 struct AppState {
     system: System<Solved>,
+    sse_tx: broadcast::Sender<String>,
 }
 
 
@@ -55,7 +63,8 @@ fn load_and_solve_file(
     Ok(solved_system)
 }
 
-async fn compiled_model(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+async fn compiled_model(State(state): State<Arc<RwLock<AppState>>>) -> impl IntoResponse {
+    let state = state.read().await;
     let exported = export_model(&state.system);
     match serde_json::to_value(&exported) {
         Ok(json) => Json(json).into_response(),
@@ -64,21 +73,32 @@ async fn compiled_model(State(state): State<Arc<AppState>>) -> impl IntoResponse
 }
 
 /// Returns the list of all named variables (runtime inputs)
-async fn runtime_inputs(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
+async fn runtime_inputs(State(state): State<Arc<RwLock<AppState>>>) -> Json<Vec<String>> {
+    let state = state.read().await;
     let var_names: Vec<String> = state.system.var_names.values().cloned().collect();
     Json(var_names)
 }
 
 /// Returns the list of all named nodes (loadtime inputs)
-async fn loadtime_inputs(State(state): State<Arc<AppState>>) -> Json<Vec<String>> {
-    let node_names: Vec<String> = state.system.node_names.values().cloned().collect();
+async fn loadtime_inputs(State(state): State<Arc<RwLock<AppState>>>) -> Json<Vec<String>> {
+    let state = state.read().await;
+    let node_names: Vec<String> = state
+        .system
+        .node_names
+        .iter()
+        .filter_map(|(node_id, name)| match &state.system.nodes[node_id.0] {
+            pointer_mk14::model::Node::Operation { .. } => Some(name.clone()),
+            pointer_mk14::model::Node::Position { .. } => None,
+        })
+        .collect();
     Json(node_names)
 }
 
 async fn runtime_model(
-    State(state): State<Arc<AppState>>,
+    State(state): State<Arc<RwLock<AppState>>>,
     Json(config): Json<RuntimeConfig>,
 ) -> impl IntoResponse {
+    let state = state.read().await;
     // Prepare the unsolved system with the runtime config applied
     let unsolved = match prepare_runtime_solve(&state.system, &config) {
         Ok(sys) => sys,
@@ -99,8 +119,35 @@ async fn runtime_model(
     }
 }
 
-async fn loadtime_model(Json(_payload): Json<JsonValue>) -> impl IntoResponse {
-    (StatusCode::NOT_IMPLEMENTED, "loadtime_model not implemented")
+async fn loadtime_model(
+    State(state): State<Arc<RwLock<AppState>>>,
+    Json(config): Json<LoadConfig>,
+) -> impl IntoResponse {
+    let state = state.read().await;
+    match compute_fixed_operation_forces(&state.system, &config) {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+async fn updates(
+    State(state): State<Arc<RwLock<AppState>>>,
+) -> Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>> {
+    let rx = {
+        let state = state.read().await;
+        state.sse_tx.subscribe()
+    };
+
+    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
+        Ok(data) => Some(Ok(SseEvent::default().data(data))),
+        Err(_) => None,
+    });
+
+    Sse::new(stream).keep_alive(
+        axum::response::sse::KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("ping"),
+    )
 }
 
 #[tokio::main]
@@ -116,7 +163,41 @@ async fn main() -> anyhow::Result<()> {
     println!("Named nodes: {:?}", system.node_names.values().collect::<Vec<_>>());
     println!("Named variables: {:?}", system.var_names.values().collect::<Vec<_>>());
 
-    let state = Arc::new(AppState { system });
+    let (sse_tx, _sse_rx) = broadcast::channel(32);
+    let state = Arc::new(RwLock::new(AppState { system, sse_tx: sse_tx.clone() }));
+
+    let watch_state = Arc::clone(&state);
+    let (tx, mut rx) = mpsc::unbounded_channel::<()>();
+    let file_path_string = file_path.to_string();
+    tokio::spawn(async move {
+        let mut watcher: RecommendedWatcher =
+            notify::recommended_watcher(move |result: Result<NotifyEvent, notify::Error>| {
+            if let Ok(event) = result {
+                if matches!(event.kind, EventKind::Modify(_)) {
+                    let _ = tx.send(());
+                }
+            }
+        })
+            .expect("Failed to create watcher");
+
+        watcher
+            .watch(file_path_string.as_ref(), RecursiveMode::NonRecursive)
+            .expect("Failed to watch file");
+
+        while let Some(()) = rx.recv().await {
+            match load_and_solve_file(&file_path_string) {
+                Ok(new_system) => {
+                    let mut state_guard = watch_state.write().await;
+                    state_guard.system = new_system;
+                    let _ = state_guard.sse_tx.send("update".to_string());
+                    println!("Reloaded {}", file_path_string);
+                }
+                Err(e) => {
+                    eprintln!("Failed to reload {}: {}", file_path_string, e);
+                }
+            }
+        }
+    });
 
     let app = Router::new()
         .route("/compiled_model", get(compiled_model))
@@ -124,6 +205,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/loadtime_inputs", get(loadtime_inputs))
         .route("/runtime_model", post(runtime_model))
         .route("/loadtime_model", post(loadtime_model))
+        .route("/updates", get(updates))
         .with_state(state)
         .layer(CorsLayer::permissive());
 

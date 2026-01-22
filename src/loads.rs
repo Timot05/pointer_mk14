@@ -10,9 +10,79 @@ use crate::model::{
     ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue,
     System, VarId,
 };
+use serde::Deserialize;
 
+#[derive(Deserialize)]
 pub struct LoadConfig {
     pub operation_statuses: HashMap<String, ConstraintStatus>,
+}
+
+/// Resulting force/torque components projected onto each fixed operation's DOF space.
+/// For 1-DOF operations, this is a single value; for 2/3-DOF it's a vector.
+pub fn compute_fixed_operation_forces(
+    system: &System<Solved>,
+    load_config: &LoadConfig,
+) -> Result<HashMap<String, Vec<f64>>, String> {
+    let node_statuses = build_node_statuses_from_load_config(system, load_config)?;
+    let node_status = |node_id: NodeId| {
+        node_statuses
+            .get(&node_id)
+            .cloned()
+            .unwrap_or(ConstraintStatus::Passive)
+    };
+
+    let plan = build_constraint_plan(system, &node_status)?;
+    let residual_fn = build_residual_from_plan(system, &plan);
+    let zero_vector = get_zero_vector(&plan.input_vector_ids);
+    let jacobian = dual::jacobian(&residual_fn, &zero_vector)
+        .map_err(|err| format!("failed to compute jacobian: {err}"))?;
+    let generalized_forces = build_generalized_forces(system, &plan.input_vector_ids, &node_status);
+    let lambda = solve_lagrange_multipliers(&jacobian, &generalized_forces)?;
+
+    let mut output = HashMap::new();
+    for row in &plan.rows {
+        let status = node_status(row.first);
+        if !matches!(status, ConstraintStatus::Fixed) {
+            continue;
+        }
+        let Node::Operation { op_type, .. } = &system.nodes[row.first.0] else {
+            continue;
+        };
+
+        if row.row_len < 6 {
+            continue;
+        }
+        let slice = &lambda[row.row_start..row.row_start + 6];
+        let force = [slice[0], slice[1], slice[2]];
+        let torque = [slice[3], slice[4], slice[5]];
+
+        let projected = project_wrench(op_type, &force, &torque);
+        let name = system
+            .node_names
+            .get(&row.first)
+            .cloned()
+            .unwrap_or_else(|| format!("node{}", row.first.0));
+        output.insert(name, projected);
+    }
+
+    Ok(output)
+}
+
+fn project_wrench(op: &OperationType<SolvedValue>, force: &[f64; 3], torque: &[f64; 3]) -> Vec<f64> {
+    match op {
+        OperationType::OneDofTrans { axis, .. } => {
+            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            vec![axis_norm.0 * force[0] + axis_norm.1 * force[1] + axis_norm.2 * force[2]]
+        }
+        OperationType::TwoDofTrans { .. } => vec![force[0], force[1]],
+        OperationType::ThreeDofTrans { .. } => vec![force[0], force[1], force[2]],
+        OperationType::OneDofRot { axis, .. } => {
+            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            vec![axis_norm.0 * torque[0] + axis_norm.1 * torque[1] + axis_norm.2 * torque[2]]
+        }
+        OperationType::TwoDofRot { .. } => vec![torque[0], torque[1]],
+        OperationType::ThreeDofRot { .. } => vec![torque[0], torque[1], torque[2]],
+    }
 }
 
 pub fn build_node_statuses_from_load_config(
