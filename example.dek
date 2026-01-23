@@ -1,65 +1,91 @@
 
-let length = 0.2 
-let op = tx length origin
-let otherop = txfree origin
-collapse op otherop
 
-// let rot = 0.785
+let somefun = fun atPos ->
+    tx 0.1 atPos
+    txfree atPos
+    collapse pop pop
+end
 
-// let piston = txfree origin
-// ryfree piston
-// tz 1.0 pop
-// ryfree pop
-// let axis = tz -1.0 pop
+somefun origin
+tz 0.1 pop
+
+// // define the structure
+
+// let top = fun aBase bBase cBase brake ->
+//     let line_height = 1.0
+//     let section = 0.1
+
+//     // A line
+//     tz line_height aBase
+//     ryfree pop
+//     tx section pop
+
+//     // B line
+//     ryfree bBase
+//     tz line_height pop
+//     ryfree pop
+//     collapse pop pop
+//     ryfree pop
+//     tx section pop
+
+//     // C line
+//     ryfree cBase
+//     tz line_height pop
+//     ryfree pop
+//     collapse pop pop
+//     ryfree pop
+//     tx section pop
+
+//     ryfree brake
+//     tz line_height pop
+//     ryfree pop
+//     collapse pop pop
+// end
+
+// let pull = -0.02
+// // brake line
+// tx 0.2 origin
+// let pull_point = tz pull pop
+
+// let brake_line_length = 0.04
+// let brake_line = tz brake_line_length
 
 
-// let circle_center = ay rot (tx 2.0 origin)
 
-// collapse circle_center axis
 
-// tx 1.0 origin
-// ty 1.0 pop
 
-// collapse pop (rzfree (two_dof_translation (az 0.3 origin)))
+// let line_shop = ty 0.2 origin
+// let fake_attach = tx 0.2 line_shop
 
-// let angle1 = ?
+// let outer_loop_gen = fun atPos attach ->
+//     // define my cords length
+//     let outer_length = 0.5
+//     let outer = tx outer_length line_shop
 
-// let motor1 = rz angle1 origin
-// tx 1.0 motor1
-// rzfree pop
-// tx 1.0 pop
-// rzfree pop
+//     // define the outer sections length
+//     let outer1_length = ?
+//     let outer2_length = ?
+//     let outer3_length = ?
+//     tx outer1_length line_shop; tx outer2_length pop; tx outer3_length pop
+//     collapse outer pop
 
-// let angle2 = 0.1
+//     ryfree attach
+//     tz outer1_length pop
+//     ryfree pop
+//     ryfree atPos
+//     tz outer2_length pop
+//     collapse pop pop
+//     ryfree atPos
+//     tz outer3_length pop
+//     ryfree pop
+//     collapse pop pop
+//     pop
+// end
 
-// tx 1.0 origin
-// let motor2 = rz angle2 pop
-// tx 1.0 motor2
-// rzfree pop
-// tx 1.0 pop
+// outer_loop_gen line_shop fake_attach
+// tx 0.2 pop
 
-// collapse pop pop
 
-// define my cords length
-// let outer_length = 0.1
-// let outer = tx outer_length origin
 
-// let inner_length = 0.2
-// let inner = tx inner_length origin
 
-// // define the outer sections length
-// let outer1_length = ?
-// let outer2_length = ?
-// let outer3_length = ?
-// tx outer1_length origin; tx outer2_length pop; tx outer3_length pop
-// collapse inner pop
-
-// // define the inner sections length
-// let inner1_length = ?
-// let inner2_length = ?
-// let inner3_length = ?
-// tx inner1_length origin; tx inner2_length pop; tx inner3_length pop
-// collapse outer pop
-
-// define the structure
-
+// top origin origin origin (brake_line pull_point)

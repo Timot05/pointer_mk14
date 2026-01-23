@@ -208,7 +208,7 @@ fn builtin_one_dof_rotation() -> RtValue {
                 Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
                     let base = match base {
                         RtValue::Pose(id) => id,
-                        _ => return Err("one_dof_rotation expects a pose".into()),
+                        _ => return Err(format!("one_dof_rotation expects a pose, but got {:?}", base)),
                     };
 
                     let angle = Value::Free(ctx.fresh_var());
@@ -371,7 +371,7 @@ fn builtin_tz() -> RtValue {
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
-                _ => return Err("tz expects a pose".into()),
+                _ => return Err(format!("tz expects a pose, but got {:?}", base)),
             };
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 0.0, 1.0],
@@ -712,7 +712,11 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
                 let saved = ctx2.env.clone();
                 ctx2.env = captured_env.clone();
                 ctx2.env.insert(param_name.clone(), arg);
+                let mut caller_stack = std::mem::take(&mut ctx2.stack);
                 let out = eval_expr(ctx2, &body);
+                let mut local_stack = std::mem::take(&mut ctx2.stack);
+                caller_stack.append(&mut local_stack);
+                ctx2.stack = caller_stack;
                 ctx2.env = saved;
                 out
             })))
@@ -788,6 +792,34 @@ mod tests {
 
     fn apply(func: S<Expr>, arg: S<Expr>) -> S<Expr> {
         sp(Expr::Apply(Box::new(func), Box::new(arg)))
+    }
+
+    #[test]
+    fn function_appends_local_stack_to_caller() {
+        let mut ctx = Ctx::new();
+        ctx.stack.push(RtValue::Scalar(Value::Const(VarId(0), 10.0)));
+
+        let lambda = Expr::Lambda(
+            ident("x"),
+            Box::new(sp(Expr::Infix {
+                lhs: Box::new(var("x")),
+                rhs: Box::new(num(1.0)),
+                op: InfixOp::Add,
+            })),
+        );
+
+        let call = apply(sp(lambda), num(2.0));
+        let _ = eval_expr(&mut ctx, &call).expect("eval should succeed");
+
+        assert_eq!(ctx.stack.len(), 2, "caller stack + function result");
+        match ctx.stack.pop().expect("function result") {
+            RtValue::Scalar(Value::Const(_, v)) => assert!((v - 3.0).abs() < 1e-9),
+            other => panic!("unexpected result value: {:?}", other),
+        }
+        match ctx.stack.pop().expect("caller value") {
+            RtValue::Scalar(Value::Const(_, v)) => assert!((v - 10.0).abs() < 1e-9),
+            other => panic!("unexpected caller value: {:?}", other),
+        }
     }
 
     #[test]

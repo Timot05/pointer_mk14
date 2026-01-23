@@ -139,11 +139,9 @@ fn build_operation_chain_map(
     let mut memo = HashMap::new();
     let mut visiting = HashSet::new();
 
-    // Resolve chains for all operation nodes so standalone ops also get cached
-    for (idx, node) in system.nodes.iter().enumerate() {
-        if matches!(node, Node::Operation { .. }) {
-            resolve_chain(NodeId(idx), system, &mut memo, &mut visiting)?;
-        }
+    // Resolve chains for all nodes so position nodes referenced by collapse are cached too
+    for (idx, _node) in system.nodes.iter().enumerate() {
+        resolve_chain(NodeId(idx), system, &mut memo, &mut visiting)?;
     }
 
     Ok(memo)

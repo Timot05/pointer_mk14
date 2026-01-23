@@ -4,12 +4,13 @@ use crate::rigid_transform::{self, RigidTransform};
 use crate::translation::Translation as DualTranslation;
 use nalgebra::linalg::SVD;
 use nalgebra::{DMatrix, DVector};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::{
     ConstraintStatus, ConstraintType, InputType, Node, NodeId, OperationType, Solved, SolvedValue,
     System, VarId,
 };
+use crate::runtime::RuntimeReport;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -22,7 +23,15 @@ pub struct LoadConfig {
 pub fn compute_fixed_operation_forces(
     system: &System<Solved>,
     load_config: &LoadConfig,
+    runtime_report: Option<&RuntimeReport>,
 ) -> Result<HashMap<String, Vec<f64>>, String> {
+    let moving_ops: Option<HashSet<NodeId>> = runtime_report.map(|report| {
+        report
+            .moving_operations
+            .iter()
+            .copied()
+            .collect::<HashSet<_>>()
+    });
     let node_statuses = build_node_statuses_from_load_config(system, load_config)?;
     let node_status = |node_id: NodeId| {
         node_statuses
@@ -31,7 +40,7 @@ pub fn compute_fixed_operation_forces(
             .unwrap_or(ConstraintStatus::Passive)
     };
 
-    let plan = build_constraint_plan(system, &node_status)?;
+    let plan = build_constraint_plan(system, &node_status, moving_ops.as_ref())?;
     let residual_fn = build_residual_from_plan(system, &plan);
     let zero_vector = get_zero_vector(&plan.input_vector_ids);
     let jacobian = dual::jacobian(&residual_fn, &zero_vector)
@@ -318,25 +327,30 @@ pub fn op_to_rigid_transform(op: &OperationType<SolvedValue>) -> RigidTransform 
     }
 }
 
-pub fn is_op_free(op: &OperationType<SolvedValue>) -> bool {
+pub fn is_op_free(
+    node_id: NodeId,
+    op: &OperationType<SolvedValue>,
+    moving_ops: Option<&HashSet<NodeId>>,
+) -> bool {
+    if let Some(moving_ops) = moving_ops {
+        return moving_ops.contains(&node_id);
+    }
+    let is_free_value =
+        |v: &SolvedValue| matches!(v, SolvedValue::Free(_, _) | SolvedValue::Solved(_, _));
     match op {
-        OperationType::OneDofRot { angle, .. } => matches!(angle, SolvedValue::Free(_, _)),
+        OperationType::OneDofRot { angle, .. } => is_free_value(angle),
         OperationType::TwoDofRot { a, b } => {
-            matches!(a, SolvedValue::Free(_, _)) && matches!(b, SolvedValue::Free(_, _))
+            is_free_value(a) && is_free_value(b)
         }
         OperationType::ThreeDofRot { a, b, c } => {
-            matches!(a, SolvedValue::Free(_, _))
-                && matches!(b, SolvedValue::Free(_, _))
-                && matches!(c, SolvedValue::Free(_, _))
+            is_free_value(a) && is_free_value(b) && is_free_value(c)
         }
-        OperationType::OneDofTrans { dist, .. } => matches!(dist, SolvedValue::Free(_, _)),
+        OperationType::OneDofTrans { dist, .. } => is_free_value(dist),
         OperationType::TwoDofTrans { a, b } => {
-            matches!(a, SolvedValue::Free(_, _)) && matches!(b, SolvedValue::Free(_, _))
+            is_free_value(a) && is_free_value(b)
         }
         OperationType::ThreeDofTrans { a, b, c } => {
-            matches!(a, SolvedValue::Free(_, _))
-                && matches!(b, SolvedValue::Free(_, _))
-                && matches!(c, SolvedValue::Free(_, _))
+            is_free_value(a) && is_free_value(b) && is_free_value(c)
         }
     }
 }
@@ -344,6 +358,7 @@ pub fn is_op_free(op: &OperationType<SolvedValue>) -> bool {
 /// Create the list of all input nodes and the list of constraints
 fn collect_constraints(
     system: &System<Solved>,
+    moving_ops: Option<&HashSet<NodeId>>,
 ) -> (Vec<NodeId>, Vec<(NodeId, NodeId, ConstraintType)>) {
     // Free operation nodes
     let free_node_ids: Vec<NodeId> = system
@@ -353,8 +368,9 @@ fn collect_constraints(
         .filter_map(|(idx, n)| match n {
             Node::Position { .. } => None,
             Node::Operation { op_type, .. } => {
-                if is_op_free(op_type) {
-                    Some(NodeId(idx))
+                let node_id = NodeId(idx);
+                if is_op_free(node_id, op_type, moving_ops) {
+                    Some(node_id)
                 } else {
                     None
                 }
@@ -440,16 +456,18 @@ pub struct ConstraintPlan {
     pub constraints: Vec<(NodeId, NodeId, ConstraintType)>,
     pub rows: Vec<RowSpec>,
     pub total_rows: usize,
+    pub moving_ops: Option<HashSet<NodeId>>,
 }
 
 pub fn build_constraint_plan<F>(
     system: &System<Solved>,
     node_statuses: &F,
+    moving_ops: Option<&HashSet<NodeId>>,
 ) -> Result<ConstraintPlan, String>
 where
     F: Fn(NodeId) -> ConstraintStatus,
 {
-    let (input_vector_ids, constraints) = collect_constraints(system);
+    let (input_vector_ids, constraints) = collect_constraints(system, moving_ops);
 
     let mut rows = Vec::new();
     let mut row_start = 0usize;
@@ -480,6 +498,7 @@ where
         constraints,
         rows,
         total_rows: row_start,
+        moving_ops: moving_ops.cloned(),
     })
 }
 
@@ -648,18 +667,20 @@ pub fn get_pos_exact(system: &System<Solved>, node_id: NodeId) -> RigidTransform
 pub fn get_pos_disturbed(
     system: &System<Solved>,
     disturbed_tfms: &dyn Fn(NodeId) -> RigidTransform,
+    moving_ops: Option<&HashSet<NodeId>>,
     node_id: NodeId,
 ) -> RigidTransform {
     match &system.nodes[node_id.0] {
         Node::Position { pose, .. } => pose.compose(&disturbed_tfms(node_id)),
         Node::Operation { op_type, previous } => {
-            if is_op_free(op_type) {
+            if is_op_free(node_id, op_type, moving_ops) {
                 // free operation
                 let last_tfm = get_pos_exact(system, *previous).compose(&op_to_rigid_transform(op_type));
                 last_tfm.compose(&disturbed_tfms(node_id))
             } else {
                 // fixed operation
-                get_pos_disturbed(system, disturbed_tfms, *previous).compose(&op_to_rigid_transform(op_type))
+                get_pos_disturbed(system, disturbed_tfms, moving_ops, *previous)
+                    .compose(&op_to_rigid_transform(op_type))
             }
         }
     }
@@ -669,12 +690,14 @@ pub fn get_pos_disturbed(
 pub fn get_pos_disturbed_tail(
     system: &System<Solved>,
     disturbed_tfms: &dyn Fn(NodeId) -> RigidTransform,
+    moving_ops: Option<&HashSet<NodeId>>,
     node_id: NodeId,
 ) -> RigidTransform {
     match &system.nodes[node_id.0] {
         Node::Position { pose, .. } => pose.compose(&disturbed_tfms(node_id)),
         Node::Operation { op_type, previous } => {
-            get_pos_disturbed(system, disturbed_tfms, *previous).compose(&op_to_rigid_transform(op_type))
+            get_pos_disturbed(system, disturbed_tfms, moving_ops, *previous)
+                .compose(&op_to_rigid_transform(op_type))
         }
     }
 }
@@ -705,8 +728,13 @@ pub fn build_residual_from_plan<'a>(
 ) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a {
     move |q: &[Dual]| -> Vec<Dual> {
         let get_tangent_fn = |id: NodeId| get_tangent(&plan.input_vector_ids, q, id);
-        let get_tail = |node_id| get_pos_disturbed_tail(system, &get_tangent_fn, node_id);
-        let get_disturbed = |node_id| get_pos_disturbed(system, &get_tangent_fn, node_id);
+        let moving_ops = plan.moving_ops.as_ref();
+        let get_tail = |node_id| {
+            get_pos_disturbed_tail(system, &get_tangent_fn, moving_ops, node_id)
+        };
+        let get_disturbed = |node_id| {
+            get_pos_disturbed(system, &get_tangent_fn, moving_ops, node_id)
+        };
 
         plan.rows
             .iter()
@@ -940,7 +968,7 @@ mod tests {
         };
 
         // Prepare the constraint plan
-        let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
+        let plan = build_constraint_plan(&system, &node_status, None).expect("constraint plan");
         let (input_names, output_names) = name_vectors_from_plan(&system, &plan);
 
         println!("Input nodes: {:?}", input_names);
@@ -985,7 +1013,7 @@ mod tests {
         let anchor = Node::Operation {
             op_type: OperationType::OneDofTrans {
                 axis: [0.0, 0.0, 1.0],
-                dist: SolvedValue::Const(VarId(0), 2.0),
+                dist: SolvedValue::Free(VarId(0), 2.0),
             },
             previous: NodeId(0),
         };
@@ -993,7 +1021,7 @@ mod tests {
         let op1 = Node::Operation {
             op_type: OperationType::OneDofTrans {
                 axis: [0.0, 0.0, 1.0],  // Translation along Z
-                dist: SolvedValue::Free(VarId(0), 2.0),  // 2 units along Z
+                dist: SolvedValue::Free(VarId(1), 2.0),  // 2 units along Z
             },
             previous: NodeId(0),
         };
@@ -1007,37 +1035,34 @@ mod tests {
             previous: vec![NodeId(2), NodeId(1)],
         };
 
-        let system = System::new_solved(vec![origin, anchor, op1, end_point], HashMap::new(), HashMap::new());
+        let mut node_names = HashMap::new();
+        node_names.insert(NodeId(0), "origin".to_string());
+        node_names.insert(NodeId(1), "anchor".to_string());
+        node_names.insert(NodeId(2), "slider".to_string());
+        node_names.insert(NodeId(3), "end_point".to_string());
+
+        let system = System::new_solved(vec![origin, anchor, op1, end_point], node_names, HashMap::new());
 
         // anchor is Fixed, slider has Active force (10N along Z axis)
-        let node_status = |node_id: NodeId| -> ConstraintStatus {
-            match node_id.0 {
-                1 => ConstraintStatus::Fixed,  // anchor is fixed
-                2 => ConstraintStatus::Active(InputType::OneDofInput(10.0)), // 10N along Z axis
-                _ => ConstraintStatus::Passive,
-            }
-        };
+        let mut operation_statuses = HashMap::new();
+        operation_statuses.insert("anchor".to_string(), ConstraintStatus::Fixed);
+        operation_statuses.insert(
+            "slider".to_string(),
+            ConstraintStatus::Active(InputType::OneDofInput(10.0)),
+        );
+        let load_config = LoadConfig { operation_statuses };
 
-        let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
-        let (input_names, output_names) = name_vectors_from_plan(&system, &plan);
-        let residual_fn = build_residual_from_plan(&system, &plan);
-        let zero_vector = get_zero_vector(&plan.input_vector_ids);
-        let jacobian = dual::jacobian(&residual_fn, &zero_vector)
-            .expect("Failed to compute jacobian");
+        let reactions = compute_fixed_operation_forces(&system, &load_config, None)
+            .expect("Failed to compute fixed-operation forces");
 
-        println!("\nSimple cantilever - Jacobian:");
-        print_jacobian(&jacobian, &input_names, &output_names);
+        println!("\nSimple cantilever - Fixed operation reactions:");
+        for (name, values) in &reactions {
+            println!("  {name}: {:?}", values);
+        }
 
-        let generalized_forces =
-            build_generalized_forces(&system, &plan.input_vector_ids, &node_status);
-        println!("\nSimple cantilever - Generalized forces:");
-        print_generalized_forces(&generalized_forces, &input_names);
-
-        let solution = solve_lagrange_multipliers(&jacobian, &generalized_forces)
-            .expect("Failed to solve");
-
-        println!("\nSimple cantilever - Reactions:");
-        print_reactions(&solution, &output_names);
+        let anchor_force = reactions.get("anchor").expect("anchor reaction");
+        let f = anchor_force[0].abs();
+        assert!((f - 10.0).abs() < 1e-6, "expected |reaction| ~= 10, got {f}");
     }
 
     /// Test with rotation joint and torque
@@ -1080,7 +1105,7 @@ mod tests {
             }
         };
 
-        let plan = build_constraint_plan(&system, &node_status).expect("constraint plan");
+        let plan = build_constraint_plan(&system, &node_status, None).expect("constraint plan");
         let residual_fn = build_residual_from_plan(&system, &plan);
         let zero_vector = get_zero_vector(&plan.input_vector_ids);
         let jacobian = dual::jacobian(&residual_fn, &zero_vector)

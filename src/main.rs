@@ -21,15 +21,16 @@ use pointer_mk14::evaluator::eval_to_unsolved;
 use pointer_mk14::gradient_solver::solve_system;
 use pointer_mk14::model::{System, Solved};
 use pointer_mk14::model_exporter::export_model;
-use pointer_mk14::runtime::{RuntimeConfig, prepare_runtime_solve};
+use pointer_mk14::runtime::{RuntimeConfig, RuntimeReport, prepare_runtime_solve};
 use pointer_mk14::loads::{compute_fixed_operation_forces, LoadConfig};
 
 /// Shared application state containing the compiled system
 struct AppState {
     system: System<Solved>,
     sse_tx: broadcast::Sender<String>,
+    runtime_report: Option<RuntimeReport>,
+    runtime_solved: Option<System<Solved>>,
 }
-
 
 fn load_and_solve_file(
     file_path: &str,
@@ -82,12 +83,22 @@ async fn runtime_inputs(State(state): State<Arc<RwLock<AppState>>>) -> Json<Vec<
 /// Returns the list of all named nodes (loadtime inputs)
 async fn loadtime_inputs(State(state): State<Arc<RwLock<AppState>>>) -> Json<Vec<String>> {
     let state = state.read().await;
+    let moving = match &state.runtime_report {
+        Some(report) => report.moving_operations.iter().copied().collect::<std::collections::HashSet<_>>(),
+        None => std::collections::HashSet::new(),
+    };
     let node_names: Vec<String> = state
         .system
         .node_names
         .iter()
         .filter_map(|(node_id, name)| match &state.system.nodes[node_id.0] {
-            pointer_mk14::model::Node::Operation { .. } => Some(name.clone()),
+            pointer_mk14::model::Node::Operation { .. } => {
+                if moving.contains(node_id) {
+                    Some(name.clone())
+                } else {
+                    None
+                }
+            }
             pointer_mk14::model::Node::Position { .. } => None,
         })
         .collect();
@@ -98,10 +109,13 @@ async fn runtime_model(
     State(state): State<Arc<RwLock<AppState>>>,
     Json(config): Json<RuntimeConfig>,
 ) -> impl IntoResponse {
-    let state = state.read().await;
+    let system = {
+        let state = state.read().await;
+        state.system.clone()
+    };
     // Prepare the unsolved system with the runtime config applied
-    let unsolved = match prepare_runtime_solve(&state.system, &config) {
-        Ok(sys) => sys,
+    let (unsolved, report) = match prepare_runtime_solve(&system, &config) {
+        Ok(result) => result,
         Err(e) => return (StatusCode::BAD_REQUEST, format!("Runtime config error: {}", e)).into_response(),
     };
 
@@ -110,6 +124,12 @@ async fn runtime_model(
         Ok(sys) => sys,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("Solver error: {}", e)).into_response(),
     };
+
+    {
+        let mut state = state.write().await;
+        state.runtime_report = Some(report.clone());
+        state.runtime_solved = Some(solved.clone());
+    }
 
     // Export and return as JSON
     let exported = export_model(&solved);
@@ -124,7 +144,8 @@ async fn loadtime_model(
     Json(config): Json<LoadConfig>,
 ) -> impl IntoResponse {
     let state = state.read().await;
-    match compute_fixed_operation_forces(&state.system, &config) {
+    let system = state.runtime_solved.as_ref().unwrap_or(&state.system);
+    match compute_fixed_operation_forces(system, &config, state.runtime_report.as_ref()) {
         Ok(result) => Json(result).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     }
@@ -164,7 +185,12 @@ async fn main() -> anyhow::Result<()> {
     println!("Named variables: {:?}", system.var_names.values().collect::<Vec<_>>());
 
     let (sse_tx, _sse_rx) = broadcast::channel(32);
-    let state = Arc::new(RwLock::new(AppState { system, sse_tx: sse_tx.clone() }));
+    let state = Arc::new(RwLock::new(AppState {
+        system,
+        sse_tx: sse_tx.clone(),
+        runtime_report: None,
+        runtime_solved: None,
+    }));
 
     let watch_state = Arc::clone(&state);
     let (tx, mut rx) = mpsc::unbounded_channel::<()>();
@@ -189,6 +215,8 @@ async fn main() -> anyhow::Result<()> {
                 Ok(new_system) => {
                     let mut state_guard = watch_state.write().await;
                     state_guard.system = new_system;
+                    state_guard.runtime_report = None;
+                    state_guard.runtime_solved = None;
                     let _ = state_guard.sse_tx.send("update".to_string());
                     println!("Reloaded {}", file_path_string);
                 }

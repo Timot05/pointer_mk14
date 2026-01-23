@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId};
+use crate::model::{Node, OperationType, Solved, SolvedValue, System, Unsolved, Value, VarId, NodeId};
 
 #[derive(Deserialize)]
 pub struct RuntimeConfig {
@@ -10,10 +10,16 @@ pub struct RuntimeConfig {
     pub vars_offset: HashMap<String, f64>,
 }
 
+// tells us which operations are moving in the runtime model
+#[derive(Clone, Debug, Serialize)]
+pub struct RuntimeReport {
+    pub moving_operations: Vec<NodeId>,
+}
+
 pub fn prepare_runtime_solve(
     system: &System<Solved>,
     runtime_config: &RuntimeConfig,
-) -> Result<System<Unsolved>, String> {
+) -> Result<(System<Unsolved>, RuntimeReport), String> {
     let all_names: HashSet<&str> = system
         .var_names
         .values()
@@ -74,14 +80,52 @@ pub fn prepare_runtime_solve(
         mapped
     };
 
+    let mut moving_operations = Vec::new();
     let mut nodes = Vec::with_capacity(system.nodes.len());
-    for node in &system.nodes {
+    for (idx, node) in system.nodes.iter().enumerate() {
         let new_node = match node {
             Node::Position { previous, .. } => Node::Position {
                 pose: (),
                 previous: previous.clone(),
             },
             Node::Operation { op_type, previous } => {
+                let name_for = |value: &SolvedValue| -> Option<&str> {
+                    let var_id = match value {
+                        SolvedValue::Solved(var_id, _)
+                        | SolvedValue::Const(var_id, _)
+                        | SolvedValue::Free(var_id, _) => var_id,
+                    };
+                    system.var_names.get(var_id).map(|s| s.as_str())
+                };
+                let value_is_moving = |value: &SolvedValue| -> bool {
+                    match value {
+                        SolvedValue::Free(_, _) => true,
+                        SolvedValue::Solved(_, _) | SolvedValue::Const(_, _) => {
+                            if let Some(name) = name_for(value) {
+                                free_name_set.contains(name)
+                                    || runtime_config.vars_offset.contains_key(name)
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                };
+
+                let is_moving = match op_type {
+                    OperationType::OneDofRot { angle, .. } => value_is_moving(angle),
+                    OperationType::TwoDofRot { a, b } => value_is_moving(a) || value_is_moving(b),
+                    OperationType::ThreeDofRot { a, b, c } => {
+                        value_is_moving(a) || value_is_moving(b) || value_is_moving(c)
+                    }
+                    OperationType::OneDofTrans { dist, .. } => value_is_moving(dist),
+                    OperationType::TwoDofTrans { a, b } => value_is_moving(a) || value_is_moving(b),
+                    OperationType::ThreeDofTrans { a, b, c } => {
+                        value_is_moving(a) || value_is_moving(b) || value_is_moving(c)
+                    }
+                };
+                if is_moving {
+                    moving_operations.push(NodeId(idx));
+                }
                 let new_op = match op_type {
                     OperationType::OneDofRot { axis, angle } => OperationType::OneDofRot {
                         axis: *axis,
@@ -126,5 +170,10 @@ pub fn prepare_runtime_solve(
         .map(|(var_id, name)| (*var_id, name.clone()))
         .collect();
 
-    Ok(System::new_unsolved(nodes, system.node_names.clone(), var_names))
+    Ok((
+        System::new_unsolved(nodes, system.node_names.clone(), var_names),
+        RuntimeReport {
+            moving_operations,
+        },
+    ))
 }
