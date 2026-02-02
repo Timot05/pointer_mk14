@@ -650,13 +650,7 @@ module DualRigidTransform =
     let print_rigid_transform (tfm: RigidTransform) =
         sprintf "tx: %.3f, ty: %.3f, tz: %.3f, rx: %.3f, ry: %.3f, rz: %.3f" tfm.translation.x.value tfm.translation.y.value tfm.translation.z.value tfm.rotation.x.value tfm.rotation.y.value tfm.rotation.z.value
 
-module load_solver =
-    
-    open DualNumber
-    open DualRigidTransform
-    open DualQuaternion
-    open DualTranslation
-
+module model =
     type Identifier = string
 
     type NodeId = int
@@ -710,6 +704,12 @@ module load_solver =
     type SolverOutput<'ValuesType> = SolverValues<'ValuesType> * SolverJacobian
 
     type Solver<'ValuesType> = SolverValues<'ValuesType> -> SolverOutput<'ValuesType>
+
+module testing_pipeline =
+    
+    open DualNumber
+    open DualRigidTransform
+    open model
 
     // Now to the actual problem at hand
 
