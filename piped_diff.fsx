@@ -705,8 +705,314 @@ module model =
 
     type Solver<'ValuesType> = SolverValues<'ValuesType> -> SolverOutput<'ValuesType>
 
+module gradient_solver =
+
+    open DualNumber
+    open DualQuaternion
+    open DualTranslation
+    open DualRigidTransform
+    open model
+
+    // -----------------------------------------------------------------
+    // Index maps
+    // -----------------------------------------------------------------
+
+    /// Collect all VarIds referenced by operations in the system.
+    let collect_all_var_ids (system: System) : VarId list =
+        system.nodes
+        |> List.collect (fun n ->
+            match n with
+            | Operation (op, _) ->
+                match op with
+                | OneDofRotOp (_, _, _, v)
+                | OneDofTransOp (_, _, _, v) -> [v]
+                | TwoDofRotOp (a, b)
+                | TwoDofTransOp (a, b) -> [a; b]
+                | ThreeDofRotOp (a, b, c)
+                | ThreeDofTransOp (a, b, c) -> [a; b; c]
+            | _ -> [])
+        |> List.distinct
+
+    /// Map each Position node index to a consecutive position index.
+    /// Node 0 is assumed to be the origin (identity transform) and is
+    /// excluded — it gets no solver variables.
+    let build_position_node_map (system: System) : Map<NodeId, int> =
+        system.nodes
+        |> List.indexed
+        |> List.choose (fun (idx, n) ->
+            match n with
+            | Position _ when idx > 0 -> Some idx
+            | _ -> None)
+        |> List.mapi (fun posIdx nodeId -> nodeId, posIdx)
+        |> Map.ofList
+
+    // -----------------------------------------------------------------
+    // Value lookup: constants baked in, variables from x
+    // -----------------------------------------------------------------
+
+    let private normalize3 (x, y, z) =
+        let n = sqrt (x * x + y * y + z * z)
+        if n < 1e-10 then (1.0, 0.0, 0.0)
+        else (x / n, y / n, z / n)
+
+    /// Look up a VarId: if it's in the constant map, return a constant Dual.
+    /// Otherwise, index into the variable array x.
+    let private get_value
+        (constantMap: Map<VarId, float>)
+        (varMap: Map<VarId, int>)
+        (x: Dual[])
+        (varId: VarId)
+        : Dual =
+        match Map.tryFind varId constantMap with
+        | Some v -> constant v
+        | None ->
+            match Map.tryFind varId varMap with
+            | Some idx -> x[idx]
+            | None -> failwith (sprintf "VarId %d not in constants or variables" varId)
+
+    // -----------------------------------------------------------------
+    // Evaluate operations into rigid transforms
+    // -----------------------------------------------------------------
+
+    let eval_op (getValue: VarId -> Dual) (op: OperationType) : RigidTransform =
+        match op with
+        | OneDofRotOp (ax, ay, az, varId) ->
+            let mag = getValue varId
+            let nx, ny, nz = normalize3 (ax, ay, az)
+            fromRotation (DualQuaternion.exp [| mul (constant nx) mag
+                                                mul (constant ny) mag
+                                                mul (constant nz) mag |])
+        | TwoDofRotOp (a, b) ->
+            fromRotation (DualQuaternion.exp [| getValue a; getValue b; constant 0.0 |])
+        | ThreeDofRotOp (a, b, c) ->
+            fromRotation (DualQuaternion.exp [| getValue a; getValue b; getValue c |])
+        | OneDofTransOp (ax, ay, az, varId) ->
+            let mag = getValue varId
+            let nx, ny, nz = normalize3 (ax, ay, az)
+            fromTranslation (DualTranslation.newTranslation
+                (mul (constant nx) mag) (mul (constant ny) mag) (mul (constant nz) mag))
+        | TwoDofTransOp (a, b) ->
+            fromTranslation (DualTranslation.newTranslation (getValue a) (getValue b) (constant 0.0))
+        | ThreeDofTransOp (a, b, c) ->
+            fromTranslation (DualTranslation.newTranslation (getValue a) (getValue b) (getValue c))
+
+    // -----------------------------------------------------------------
+    // Operation chains
+    // -----------------------------------------------------------------
+
+    /// Walk backwards from a node to its starting Position node,
+    /// collecting operation nodes along the way.
+    let build_chain (system: System) (nodeId: NodeId) : NodeId * NodeId list =
+        let nodes = system.nodes |> List.toArray
+        let rec walk nid acc =
+            match nodes[nid] with
+            | Position _ -> nid, List.rev acc
+            | Operation (_, prev) -> walk prev (nid :: acc)
+        walk nodeId []
+
+    /// Apply a chain: start from the position node's transform, then
+    /// compose each operation in sequence.
+    let apply_chain
+        (nodes: Node[])
+        (getValue: VarId -> Dual)
+        (getPosition: NodeId -> RigidTransform)
+        (startNode: NodeId, opNodes: NodeId list)
+        : RigidTransform =
+        opNodes |> List.fold (fun acc opNodeId ->
+            match nodes[opNodeId] with
+            | Operation (op, _) -> compose acc (eval_op getValue op)
+            | _ -> acc
+        ) (getPosition startNode)
+
+    // -----------------------------------------------------------------
+    // Residual function
+    // -----------------------------------------------------------------
+
+    /// Build the residual function. Constants are baked in; the returned
+    /// function takes only the unknowns: [var_values...; position_tangents...].
+    let make_residual_fn (system: System) (constants: SolverValues<VarId>) : Dual[] -> Dual[] =
+        let nodes = system.nodes |> List.toArray
+        let constantMap = constants |> Array.map (fun (vid, v) -> vid, v) |> Map.ofArray
+        let posMap = build_position_node_map system
+
+        // Variable map: all VarIds NOT in constants, mapped to consecutive indices
+        let varMap =
+            collect_all_var_ids system
+            |> List.filter (fun vid -> not (Map.containsKey vid constantMap))
+            |> List.mapi (fun i vid -> vid, i)
+            |> Map.ofList
+
+        let numVars = varMap.Count
+
+        // Pre-compute chains for every node
+        let chains = nodes |> Array.mapi (fun i _ -> build_chain system i)
+
+        fun (x: Dual[]) ->
+            let getValue = get_value constantMap varMap x
+
+            let getPosition (nodeId: NodeId) : RigidTransform =
+                match Map.tryFind nodeId posMap with
+                | Some posIdx ->
+                    let offset = numVars + posIdx * 6
+                    fromTangent [| x[offset]; x[offset+1]; x[offset+2];
+                                   x[offset+3]; x[offset+4]; x[offset+5] |]
+                | None -> identity  // origin node — fixed at identity
+
+            nodes
+            |> Array.indexed
+            |> Array.collect (fun (idx, node) ->
+                match node with
+                | Position (_, prevIds) ->
+                    let transforms =
+                        prevIds
+                        |> List.map (fun prevId ->
+                            apply_chain nodes getValue getPosition chains[prevId])
+
+                    let selfTfm = getPosition idx
+                    let allTransforms = Array.ofList (selfTfm :: transforms)
+
+                    if allTransforms.Length <= 1 then [||]
+                    else
+                        let meanTfm = mean_rigid_transform allTransforms
+                        allTransforms
+                        |> Array.collect (fun t -> error_between t meanTfm)
+                | Operation _ -> [||])
+
+    // -----------------------------------------------------------------
+    // Gauss-Newton / Levenberg-Marquardt solver
+    // -----------------------------------------------------------------
+
+    type SolverConfig = {
+        maxSteps: int
+        maxRetries: int
+        gradTol: float
+        stepTol: float
+        lamInit: float
+        lamDown: float
+        lamUp: float
+        residualTol: float
+    }
+
+    let defaultConfig = {
+        maxSteps = 40
+        maxRetries = 6
+        gradTol = 1e-10
+        stepTol = 1e-8
+        lamInit = 1e-2
+        lamDown = 0.5
+        lamUp = 2.0
+        residualTol = 1e-6
+    }
+
+    let private wrapAngle v =
+        let pi = System.Math.PI
+        let v' = v + pi - 2.0 * pi * floor ((v + pi) / (2.0 * pi))
+        v' - pi
+
+    let private loss (residual: Dual[]) =
+        residual |> Array.sumBy (fun d -> d.value * d.value)
+
+    /// Solve the system. Returns (values, converged).
+    /// `values` has length numVars + numPositionNodes * 6.
+    /// All variables are free to move (origin is excluded from the state).
+    let solve
+        (residualFn: Dual[] -> Dual[])
+        (initialValues: float[])
+        (config: SolverConfig)
+        : float[] * bool =
+
+        let n = initialValues.Length
+        let mutable x = Array.copy initialValues
+        let mutable lam = config.lamInit
+        let mutable converged = false
+
+        for _step in 0 .. config.maxSteps - 1 do
+            if not converged then
+                let dualX = x |> Array.map constant
+                let r = residualFn dualX
+
+                if r.Length = 0 then
+                    converged <- true
+                else
+                    let jResult = jacobian residualFn dualX
+                    match jResult with
+                    | Error msg -> failwith msg
+                    | Ok j ->
+                        let m = r.Length
+
+                        // J^T J and J^T r
+                        let jtj = Array.init n (fun i -> Array.init n (fun jj ->
+                            let mutable s = 0.0
+                            for k in 0 .. m - 1 do s <- s + j[k][i] * j[k][jj]
+                            s))
+                        let jtr = Array.init n (fun i ->
+                            let mutable s = 0.0
+                            for k in 0 .. m - 1 do s <- s + j[k][i] * r[k].value
+                            s)
+
+                        let gradNorm = jtr |> Array.sumBy (fun v -> v * v) |> sqrt
+                        if gradNorm < config.gradTol then
+                            converged <- true
+                        else
+                            let mutable stepTaken = false
+                            let mutable lamTry = lam
+                            let mutable retries = 0
+                            while not stepTaken && retries < config.maxRetries do
+                                // H = J^T J + λ I
+                                let h = jtj |> Array.mapi (fun i row ->
+                                    row |> Array.mapi (fun jj v ->
+                                        if i = jj then v + lamTry else v))
+
+                                // Solve H * delta = J^T r  via MathNet
+                                let hMat = Matrix<double>.Build.DenseOfRowArrays(h)
+                                let rVec = Vector<double>.Build.DenseOfArray(jtr)
+                                let delta = hMat.Solve(rVec).ToArray()
+
+                                let xTrial = Array.init n (fun i ->
+                                    wrapAngle (x[i] - delta[i]))
+
+                                let rTrial = residualFn (xTrial |> Array.map constant)
+                                let lossTrial = loss rTrial
+                                let lossCurrent = loss r
+
+                                if System.Double.IsFinite lossTrial && lossTrial < lossCurrent then
+                                    x <- xTrial
+                                    lam <- lamTry * config.lamDown
+                                    stepTaken <- true
+                                    let deltaNorm = delta |> Array.sumBy (fun v -> v * v) |> sqrt
+                                    if deltaNorm < config.stepTol then converged <- true
+                                else
+                                    lamTry <- lamTry * config.lamUp
+
+                                retries <- retries + 1
+
+                            if not stepTaken then converged <- true // stuck
+
+        let finalLoss = loss (residualFn (x |> Array.map constant))
+        x, (converged && finalLoss <= config.residualTol)
+
+    // -----------------------------------------------------------------
+    // Convenience: solve a System
+    // -----------------------------------------------------------------
+
+    /// Build zero initial values for all unknowns.
+    let build_initial_values (system: System) (constants: SolverValues<VarId>) =
+        let constantSet = constants |> Array.map fst |> Set.ofArray
+        let numVars =
+            collect_all_var_ids system
+            |> List.filter (fun vid -> not (Set.contains vid constantSet))
+            |> List.length
+        let numPosNodes = (build_position_node_map system).Count
+        Array.zeroCreate (numVars + numPosNodes * 6)
+
+    /// Solve a system end-to-end: build residual, defaults, run solver.
+    let solve_system (system: System) (constants: SolverValues<VarId>) =
+        let residualFn = make_residual_fn system constants
+        let initValues = build_initial_values system constants
+        solve residualFn initValues defaultConfig
+
 module testing_pipeline =
-    
+
     open DualNumber
     open DualRigidTransform
     open model
@@ -714,8 +1020,12 @@ module testing_pipeline =
     // Now to the actual problem at hand
 
     // This will be an iterative solver to find the values of unknow variables (suing a residual)
-    let value_solver (input: SolverValues<VarId>) : SolverOutput<VarId> =
+    let value_solver (system: System) (constants: SolverValues<VarId>) (initial_values: SolverValues<VarId>) : SolverOutput<VarId> =
         failwith "not implemented"
+    
+    let some_system = { nodes = []; nodeNames = Map.empty; varNames = Map.empty }
+    let some_constants = [||]
+    let curried_value_solver = value_solver some_system some_constants
     
     // This will provide us with the positions given the values of all the variables
     let position_provider (input: SolverValues<VarId>) : SolverOutput<NodeId * TangentType * float> =
@@ -731,7 +1041,7 @@ module testing_pipeline =
             y, j_out
     
     let bound = bind position_provider
-    let total = value_solver >> bound
+    let total = curried_value_solver >> bound
 
     // -------------------------------------------------------------------------
     // Virtual work: force projection
