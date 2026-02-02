@@ -712,11 +712,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
                 let saved = ctx2.env.clone();
                 ctx2.env = captured_env.clone();
                 ctx2.env.insert(param_name.clone(), arg);
-                let mut caller_stack = std::mem::take(&mut ctx2.stack);
                 let out = eval_expr(ctx2, &body);
-                let mut local_stack = std::mem::take(&mut ctx2.stack);
-                caller_stack.append(&mut local_stack);
-                ctx2.stack = caller_stack;
                 ctx2.env = saved;
                 out
             })))
@@ -738,8 +734,8 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             eval_program(ctx, block_prog)?;
             ctx.env = saved_env;
 
-            // Return Unit; the block effects are in stack/env/model.
-            Ok(RtValue::Unit)
+            // Return last stack value from the block, if any.
+            ctx.stack.pop().ok_or("block produced no value".into())
         }
 
         Expr::Infix { lhs, rhs, op } => {

@@ -169,7 +169,7 @@ fn apply_operation_chain(
 
 /// Builds a map from Position node ID to position variable index in the solver state vector
 /// Only Position nodes get position variables allocated
-fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
+pub(crate) fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
     let mut position_map = HashMap::new();
     let mut position_idx = 0;
 
@@ -184,7 +184,7 @@ fn build_position_node_map(system: &System<Unsolved>) -> HashMap<usize, usize> {
 }
 
 /// Builds a map from VarId to variable index in the solver state vector
-fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
+pub(crate) fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
     let mut var_map = HashMap::new();
     let mut var_idx = 0;
     
@@ -233,12 +233,12 @@ fn build_var_map(system: &System<Unsolved>) -> HashMap<VarId, usize> {
     var_map
 }
 
-fn make_residual_fn(
+pub(crate) fn make_residual_fn(
     system: System<Unsolved>,
     var_map: HashMap<VarId, usize>,
     num_vars: usize,
     position_node_map: HashMap<usize, usize>,
-) -> Result<impl Fn(&[Dual]) -> Vec<Dual> + 'static, String> {
+) -> Result<impl Fn(&[Dual]) -> Vec<Dual> + 'static, String> { // input values -> residual values (error)
     let chain_cache = build_operation_chain_map(&system)?;
 
     Ok(move |x: &[Dual]| -> Vec<Dual> {
@@ -283,7 +283,7 @@ fn make_residual_fn(
     })
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SolverConfig {
     pub max_steps: usize,
     pub max_retries: usize,
@@ -497,7 +497,7 @@ pub fn solve_system_best_effort(
     Ok((solved, converged))
 }
 
-fn build_default_solve_data(
+pub(crate) fn build_default_solve_data(
     system: &System<Unsolved>,
     initial_values: Option<&[f64]>,
     solve_mask: Option<&[bool]>,

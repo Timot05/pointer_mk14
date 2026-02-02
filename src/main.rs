@@ -177,7 +177,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Load and solve the system at startup
     println!("Loading system from {}...", file_path);
-    let system = load_and_solve_file(file_path)?;
+    let system = load_and_solve_file(&file_path)?;
     println!("System loaded: {} nodes, {} variables",
         system.nodes.len(),
         system.var_names.len());
