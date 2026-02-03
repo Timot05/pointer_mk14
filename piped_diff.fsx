@@ -703,6 +703,19 @@ module model =
     type SolverJacobian = float[][]
     type SolverOutput<'ValuesType> = SolverValues<'ValuesType> * SolverJacobian
 
+    // useful for output
+    type OutputId =
+        | VarType of VarId
+        | PositionType of NodeId * TangentType
+    
+    and TangentType =
+        | RX
+        | RY
+        | RZ
+        | TX
+        | TY
+        | TZ
+
     type Solver<'ValuesType> = SolverValues<'ValuesType> -> SolverOutput<'ValuesType>
 
 module gradient_solver =
@@ -878,6 +891,62 @@ module gradient_solver =
                         |> Array.collect (fun t -> error_between t meanTfm)
                 | Operation _ -> [||])
 
+    /// Build a residual function parameterized by both x and c.
+    /// c is ordered according to constantVars.
+    let make_residual_fn_param (system: System) (constantVars: VarId[]) : Dual[] -> Dual[] -> Dual[] =
+        let nodes = system.nodes |> List.toArray
+        let posMap = build_position_node_map system
+        let constantIndexMap =
+            constantVars
+            |> Array.mapi (fun i vid -> vid, i)
+            |> Map.ofArray
+
+        let varMap =
+            collect_all_var_ids system
+            |> List.filter (fun vid -> not (Map.containsKey vid constantIndexMap))
+            |> List.mapi (fun i vid -> vid, i)
+            |> Map.ofList
+
+        let numVars = varMap.Count
+        let chains = nodes |> Array.mapi (fun i _ -> build_chain system i)
+
+        fun (x: Dual[]) (c: Dual[]) ->
+            let getValue (varId: VarId) : Dual =
+                match Map.tryFind varId constantIndexMap with
+                | Some idx -> c[idx]
+                | None ->
+                    match Map.tryFind varId varMap with
+                    | Some idx -> x[idx]
+                    | None -> failwith (sprintf "VarId %d not in constants or variables" varId)
+
+            let getPosition (nodeId: NodeId) : RigidTransform =
+                match Map.tryFind nodeId posMap with
+                | Some posIdx ->
+                    let offset = numVars + posIdx * 6
+                    fromTangent [| x[offset]; x[offset+1]; x[offset+2];
+                                   x[offset+3]; x[offset+4]; x[offset+5] |]
+                | None -> identity
+
+            nodes
+            |> Array.indexed
+            |> Array.collect (fun (idx, node) ->
+                match node with
+                | Position (_, prevIds) ->
+                    let transforms =
+                        prevIds
+                        |> List.map (fun prevId ->
+                            apply_chain nodes getValue getPosition chains[prevId])
+
+                    let selfTfm = getPosition idx
+                    let allTransforms = Array.ofList (selfTfm :: transforms)
+
+                    if allTransforms.Length <= 1 then [||]
+                    else
+                        let meanTfm = mean_rigid_transform allTransforms
+                        allTransforms
+                        |> Array.collect (fun t -> error_between t meanTfm)
+                | Operation _ -> [||])
+
     // -----------------------------------------------------------------
     // Gauss-Newton / Levenberg-Marquardt solver
     // -----------------------------------------------------------------
@@ -1005,11 +1074,64 @@ module gradient_solver =
         let numPosNodes = (build_position_node_map system).Count
         Array.zeroCreate (numVars + numPosNodes * 6)
 
-    /// Solve a system end-to-end: build residual, defaults, run solver.
-    let solve_system (system: System) (constants: SolverValues<VarId>) =
-        let residualFn = make_residual_fn system constants
+    // /// Solve a system end-to-end: build residual, defaults, run solver.
+    // let solve_system (system: System) (constants: SolverValues<VarId>) =
+    //     let residualFn = make_residual_fn system constants
+    //     let initValues = build_initial_values system constants
+    //     solve residualFn initValues defaultConfig
+
+    /// Solve and return full Jacobian dx/dc.
+    let solve_system_with_jacobian (system: System) (constants: SolverValues<VarId>) : SolverOutput<OutputId> =
+        let constantVars = constants |> Array.map fst
+        let residualParam = make_residual_fn_param system constantVars
+        let constantDuals = constants |> Array.map (fun (_, v) -> constant v)
+
+        let residualX (x: Dual[]) = residualParam x constantDuals
         let initValues = build_initial_values system constants
-        solve residualFn initValues defaultConfig
+        let xSolved, _ = solve residualX initValues defaultConfig
+
+        let dualXSolved = xSolved |> Array.map constant
+        let jx =
+            match jacobian residualX dualXSolved with
+            | Ok j -> j
+            | Error msg -> failwith msg
+
+        let residualC (c: Dual[]) = residualParam dualXSolved c
+        let jc =
+            match jacobian residualC constantDuals with
+            | Ok j -> j
+            | Error msg -> failwith msg
+
+        let jxMat = Matrix<float>.Build.DenseOfRowArrays(jx)
+        let jcMat = Matrix<float>.Build.DenseOfRowArrays(jc)
+        let dxdcMat = jxMat.Svd(true).Solve(jcMat * -1.0)
+
+        let constantSet = constantVars |> Set.ofArray
+        let varIds =
+            collect_all_var_ids system
+            |> List.filter (fun vid -> not (Set.contains vid constantSet))
+
+        let posMap = build_position_node_map system
+        let posNodesByIndex =
+            posMap
+            |> Map.toList
+            |> List.sortBy snd
+            |> List.map fst
+
+        let tangentOrder = [ TX; TY; TZ; RX; RY; RZ ]
+
+        let outputIds =
+            [|
+                for vid in varIds do
+                    yield VarType vid
+                for nodeId in posNodesByIndex do
+                    for t in tangentOrder do
+                        yield PositionType (nodeId, t)
+            |]
+
+        let values =
+            Array.zip outputIds xSolved
+        values, dxdcMat.ToRowArrays()
 
 module testing_pipeline =
 
@@ -1019,29 +1141,125 @@ module testing_pipeline =
 
     // Now to the actual problem at hand
 
-    // This will be an iterative solver to find the values of unknow variables (suing a residual)
-    let value_solver (system: System) (constants: SolverValues<VarId>) (initial_values: SolverValues<VarId>) : SolverOutput<VarId> =
-        failwith "not implemented"
+    // This will be an iterative solver to find the values of unknown variables
+    // and extend the output with constants (identity Jacobian rows).
+    let value_solver (system: System) (constants: SolverValues<VarId>) : SolverOutput<OutputId> =
+        let values, dxdc = gradient_solver.solve_system_with_jacobian system constants
+        let constOutputs =
+            constants
+            |> Array.map (fun (vid, v) -> VarType vid, v)
+
+        let dxdc_extended =
+            let nConsts = constants.Length
+            let identity =
+                Array.init nConsts (fun i ->
+                    Array.init nConsts (fun j -> if i = j then 1.0 else 0.0))
+            Array.append dxdc identity
+
+        Array.append values constOutputs, dxdc_extended
     
-    let some_system = { nodes = []; nodeNames = Map.empty; varNames = Map.empty }
-    let some_constants = [||]
-    let curried_value_solver = value_solver some_system some_constants
     
     // This will provide us with the positions given the values of all the variables
-    let position_provider (input: SolverValues<VarId>) : SolverOutput<NodeId * TangentType * float> =
-        failwith "not implemented"
+    // Output is the pose tangent per node (TX..RZ) for consistent solver signatures.
+    let position_provider (system: System) (input: SolverValues<OutputId>) : SolverOutput<NodeId * TangentType> =
+        let ids = input |> Array.map fst
+        let values = input |> Array.map snd
+        let idIndex =
+            ids
+            |> Array.mapi (fun i id -> id, i)
+            |> Map.ofArray
+
+        let tangentOrder = [ TX; TY; TZ; RX; RY; RZ ]
+        let nodes = system.nodes |> List.toArray
+
+        let outputIds =
+            [|
+                for nodeId in 0 .. nodes.Length - 1 do
+                    for t in tangentOrder do
+                        yield (nodeId, t)
+            |]
+
+        let compute_positions (inputs: Dual[]) =
+            let getInput id =
+                match Map.tryFind id idIndex with
+                | Some idx -> inputs[idx]
+                | None -> failwith "position_provider: missing input id"
+
+            let getValue (vid: VarId) =
+                getInput (VarType vid)
+
+            let getPosition (nodeId: NodeId) : RigidTransform =
+                if nodeId = 0 then
+                    identity
+                else
+                    let tangent =
+                        [|
+                            getInput (PositionType (nodeId, TX))
+                            getInput (PositionType (nodeId, TY))
+                            getInput (PositionType (nodeId, TZ))
+                            getInput (PositionType (nodeId, RX))
+                            getInput (PositionType (nodeId, RY))
+                            getInput (PositionType (nodeId, RZ))
+                        |]
+                    fromTangent tangent
+
+            let transforms = Array.zeroCreate<RigidTransform> nodes.Length
+            for idx in 0 .. nodes.Length - 1 do
+                match nodes[idx] with
+                | Position _ -> transforms[idx] <- getPosition idx
+                | Operation (op, prev) ->
+                    transforms[idx] <- compose transforms[prev] (gradient_solver.eval_op getValue op)
+
+            outputIds
+            |> Array.collect (fun (nodeId, t) ->
+                let logTfm = DualRigidTransform.log transforms[nodeId]
+                let v =
+                    match t with
+                    | TX -> logTfm[0]
+                    | TY -> logTfm[1]
+                    | TZ -> logTfm[2]
+                    | RX -> logTfm[3]
+                    | RY -> logTfm[4]
+                    | RZ -> logTfm[5]
+                [| v |])
+
+        let dualInputs = values |> Array.map constant
+        let outputDuals = compute_positions dualInputs
+        let jac =
+            match jacobian compute_positions dualInputs with
+            | Ok j -> j
+            | Error msg -> failwith msg
+
+        let outputValues =
+            Array.zip outputIds (outputDuals |> Array.map (fun d -> d.value))
+
+        outputValues, jac
 
     let jacobian_multiply (a: float[][]) (b: float[][]) : float[][] =
-        failwith "not implemented"
+        if a.Length = 0 || b.Length = 0 then [||]
+        else
+            let aRows = a.Length
+            let aCols = a[0].Length
+            let bRows = b.Length
+            let bCols = b[0].Length
+            if aCols <> bRows then failwith "jacobian_multiply: dimension mismatch"
+            Array.init aRows (fun i ->
+                Array.init bCols (fun j ->
+                    let mutable s = 0.0
+                    for k in 0 .. aCols - 1 do
+                        s <- s + a[i][k] * b[k][j]
+                    s))
 
     let bind (fn: SolverValues<'A> -> SolverOutput<'B>) : (SolverOutput<'A> -> SolverOutput<'B>) =
         fun (x, j_in) ->
             let y, j_f = fn x
-            let j_out = jacobian_multiply j_in j_f
+            let j_out = jacobian_multiply j_f j_in
             y, j_out
     
-    let bound = bind position_provider
-    let total = curried_value_solver >> bound
+    let (>>=) (f: SolverValues<'A> -> SolverOutput<'B>) (g: SolverValues<'B> -> SolverOutput<'C>) =
+        fun x ->
+            let y, j = f x
+            bind g (y, j)
 
     // -------------------------------------------------------------------------
     // Virtual work: force projection
@@ -1049,497 +1267,112 @@ module testing_pipeline =
 
     let forces : (NodeId * float[])[] = [||]
 
-    let tangentIndex = function
-        | TX -> 0 | TY -> 1 | TZ -> 2
-        | RX -> 3 | RY -> 4 | RZ -> 5
-
-    /// Compute virtual work W = Σ F_i · p_i and its gradient dW/dp
-    /// using dual numbers for automatic differentiation.
-    let compute_virtual_work
-        (forces: (NodeId * float[])[])
-        (positions: SolverValues<NodeId * TangentType * float>)
-        : SolverOutput<unit> =
+    let virtual_work_vector (forces: (NodeId * float[])[]) (positions: SolverValues<NodeId * TangentType>) : SolverOutput<NodeId * TangentType> =
         let forceMap = forces |> Map.ofArray
-
-        let work_fn (dualPositions: Dual[]) =
+        let outputs =
             positions
-            |> Array.mapi (fun i ((nid, tangent, _), _) ->
-                forceMap
-                |> Map.tryFind nid
-                |> Option.map (fun fv -> mul (constant fv[tangentIndex tangent]) dualPositions[i])
-                |> Option.defaultValue (constant 0.0))
-            |> Array.reduce add
-            |> Array.singleton
-
-        let dualInputs = positions |> Array.map (fun (_, v) -> constant v)
-        let gradient = match jacobian work_fn dualInputs with Ok j -> j | Error e -> failwith e
-        let workResult = work_fn dualInputs
-        let work = workResult[0].value
-
-        [| (), work |], gradient
-
-    let with_forces forces = compute_virtual_work forces |> bind
-    let equilibrium = total >> with_forces forces
-
-
-
-
-
-
-    // // -------------------------
-    // // float vec helpers
-    // // -------------------------
-    // let inline f3 (x,y,z) = (x,y,z)
-
-    // let inline dot3f (ax,ay,az) (bx,by,bz) = ax*bx + ay*by + az*bz
-
-
-    // let inline cross3f (ax,ay,az) (bx,by,bz) =
-    //     ( ay*bz - az*by,
-    //     az*bx - ax*bz,
-    //     ax*by - ay*bx )
-
-    // let inline norm3f (x,y,z) = sqrt (x*x + y*y + z*z)
-
-    // let normalize3f (x,y,z) =
-    //     let n = norm3f (x,y,z)
-    //     if n = 0.0 then invalidArg "axis" "zero-length axis"
-    //     (x/n, y/n, z/n)
-
-    // /// Build an orthonormal basis (u,v,w) where w is the normalized axis.
-    // /// u and v span the plane perpendicular to w.
-    // let basisFromAxis (axis: float*float*float) =
-    //     let w = normalize3f axis
-    //     // pick a helper not parallel to w
-    //     let hx,hy,hz =
-    //         let wx,wy,wz = w
-    //         if abs wx < 0.9 then (1.0,0.0,0.0) else (0.0,1.0,0.0)
-    //     let u = cross3f w (hx,hy,hz) |> normalize3f
-    //     let v = cross3f w u
-    //     u, v, w
-
-    // // -------------------------
-    // // Dual dot with constant float basis
-    // // -------------------------
-    // let dot3DualConst (bx,by,bz) (v: DualNumber.Dual[]) =
-    //     // v length 3
-    //     DualNumber.add
-    //         (DualNumber.add (DualNumber.mul (DualNumber.constant bx) v[0])
-    //                         (DualNumber.mul (DualNumber.constant by) v[1]))
-    //         (DualNumber.mul (DualNumber.constant bz) v[2])
-    // let rotateVecByQuat (q: DualQuaternion.Quaternion) (v: DualNumber.Dual[]) =
-    //     DualQuaternion.rotate q v
-
-    // /// full 6D error [dt; dr] but expressed in `frame` coordinates
-    // let error6_in_frame (frame: DualRigidTransform.RigidTransform)
-    //                     (a: DualRigidTransform.RigidTransform)
-    //                     (b: DualRigidTransform.RigidTransform) : DualNumber.Dual[] =
-    //     let e6 = DualRigidTransform.error_between a b // [dx dy dz rx ry rz] (world-ish)
-
-    //     let invFrameRot = DualQuaternion.conjugate frame.rotation
-
-    //     let dtW = [| e6[0]; e6[1]; e6[2] |]
-    //     let drW = [| e6[3]; e6[4]; e6[5] |]
-
-    //     let dtL = rotateVecByQuat invFrameRot dtW
-    //     let drL = rotateVecByQuat invFrameRot drW
-
-    //     [| dtL[0]; dtL[1]; dtL[2]; drL[0]; drL[1]; drL[2] |]
-
-    // let error_between_constrained
-    //     (frame: DualRigidTransform.RigidTransform)
-    //     (ct: ConstraintType)
-    //     (cs: ConstraintStatus)
-    //     (a: DualRigidTransform.RigidTransform)
-    //     (b: DualRigidTransform.RigidTransform) : DualNumber.Dual[] =
-
-    //     let e6 = error6_in_frame frame a b
-    //     let dt = [| e6[0]; e6[1]; e6[2] |]
-    //     let dr = [| e6[3]; e6[4]; e6[5] |]
-
-    //     // If locked, constrain all DOFs (use FixedConstraint)
-    //     let effective_ct = if cs = Fixed then FixedPosition else ct
-
-    //     match effective_ct with
-    //     | FixedPosition ->
-    //         Array.concat [dt; dr]
-    //     | ThreeDofRotConstraint ->
-    //         // rotation free => constrain translation only
-    //         dt
-
-    //     | TwoDofRotConstraint ->
-    //         // free Rx,Ry (in joint frame) => constrain translation + Rz
-    //         [| dt[0]; dt[1]; dt[2]; dr[2] |]
-
-    //     | OneDofRotConstraint (ax,ay,az) ->
-    //         // free rotation about axis => constrain the two components perpendicular to axis
-    //         let u,v,_w = basisFromAxis (ax,ay,az)
-    //         let rU = dot3DualConst u dr
-    //         let rV = dot3DualConst v dr
-    //         [| dt[0]; dt[1]; dt[2]; rU; rV |]
-
-    //     // -------------------------
-    //     // Translation constraints
-    //     // -------------------------
-    //     | ThreeDofTransConstraint ->
-    //         // translation free => constrain rotation only
-    //         dr
-
-    //     | TwoDofTransConstraint ->
-    //         // free Tx,Ty (in joint frame) => constrain Tz + rotation
-    //         [| dt[2]; dr[0]; dr[1]; dr[2] |]
-
-    //     | OneDofTransConstraint (ax,ay,az) ->
-    //         // free translation along axis => constrain the two components perpendicular to axis
-    //         let u,v,_w = basisFromAxis (ax,ay,az)
-    //         let tU = dot3DualConst u dt
-    //         let tV = dot3DualConst v dt
-    //         [| tU; tV; dr[0]; dr[1]; dr[2] |]
-
-
-    // let op_to_rigid_transform (op: OperationType) : RigidTransform =
-    //     let get_value (value: ValueType) : float =
-    //         match value with
-    //         | Free f -> f
-    //         | Set s -> s
-    //     match op with
-    //     | OneDofRotOp (x, y, z, value) -> fromRotation (fromAxisAngle (x, y, z) (constant (get_value value)))
-    //     | TwoDofRotOp (value1, value2) -> fromRotation (DualQuaternion.exp [| constant (get_value value1); constant (get_value value2); constant 0.0 |])
-    //     | ThreeDofRotOp (value1, value2, value3) -> fromRotation (DualQuaternion.exp [| constant (get_value value1); constant (get_value value2); constant (get_value value3) |])
-    //     | OneDofTransOp (x, y, z, value) -> fromTranslation (fromAxisDisplacement (x, y, z) (get_value value))
-    //     | TwoDofTransOp (value1, value2) -> fromTranslation (DualTranslation.newTranslation (constant (get_value value1)) (constant (get_value value2)) (constant 0.0))
-    //     | ThreeDofTransOp (value1, value2, value3) -> fromTranslation (DualTranslation.newTranslation (constant (get_value value1)) (constant (get_value value2)) (constant (get_value value3)))
-    //     | _ -> failwith (sprintf "can't convert operation to rigid transform")
-
-    // let is_op_free (op: OperationType) : bool =
-    //     match op with 
-    //     | OneDofRotOp (_, _, _, Free _) -> true
-    //     | TwoDofRotOp (Free _, Free _) -> true
-    //     | ThreeDofRotOp (Free _, Free _, Free _) -> true
-    //     | OneDofTransOp (_, _, _, Free _) -> true
-    //     | TwoDofTransOp (Free _, Free _) -> true
-    //     | ThreeDofTransOp (Free _, Free _, Free _) -> true
-    //     | OneDofRotOp (_, _, _, Set _) -> false
-    //     | TwoDofRotOp (Set _, Set _) -> false
-    //     | ThreeDofRotOp (Set _, Set _, Set _) -> false
-    //     | OneDofTransOp (_, _, _, Set _) -> false
-    //     | TwoDofTransOp (Set _, Set _) -> false
-    //     | ThreeDofTransOp (Set _, Set _, Set _) -> false
-    //     | _ -> failwith (sprintf "can't have a set value for a free operation")
-
-    // // Create the list of all input nodes and the list of constraints
-    // let prepare_residual (system: System) : (NodeId[] * (NodeId * NodeId * ConstraintType)[]) =
-    //     let free_node_ids : NodeId[] =
-    //         system.nodes 
-    //         |> Array.indexed
-    //         |> Array.filter (fun (_, (n, _)) -> match n with | Position _ -> false | Operation (op_type, _) -> is_op_free op_type) 
-    //         |> Array.map (fun (nodeId, (n, _)) -> match n with | Operation (_, _) -> Some nodeId | _ -> failwith (sprintf "can only deal with operations at this point"))
-    //         |> Array.choose id
-        
-    //     let position_node_ids : NodeId[] =
-    //         system.nodes 
-    //         |> Array.indexed
-    //         |> Array.filter (fun (nodeId, (n, _)) -> match n with | Position _ when nodeId <> 0 -> true | _ -> false) 
-    //         |> Array.map (fun (nodeId, (n, _)) -> match n with | Position _ -> Some nodeId | _ -> None)
-    //         |> Array.choose id
-        
-    //     let input_node_ids = Array.append free_node_ids position_node_ids
-
-    //     // now, for each node, we want to find the ancestors.
-
-    //     let find_ancestors (node_id: NodeId) : NodeId[] =
-    //         match system.nodes[node_id] with
-    //         | Position (_, prev_ids), _ -> prev_ids |> List.toArray
-    //         | Operation (_, _), _ -> [| node_id |]
-        
-    //     // now, for each node, we should add the constraints it's being subjected to
-
-    //     let get_constraint_type (node_id: NodeId) : ConstraintType =
-    //         match system.nodes[node_id] with
-    //         | Position (_, _), _ -> FixedPosition
-    //         | Operation (op_type, _), _ ->
-    //             match op_type with
-    //             | OneDofRotOp (x, y, z, _) -> OneDofRotConstraint (x, y, z)
-    //             | TwoDofRotOp (_, _) -> TwoDofRotConstraint
-    //             | ThreeDofRotOp (_, _, _) -> ThreeDofRotConstraint
-    //             | OneDofTransOp (x, y, z, _) -> OneDofTransConstraint (x, y, z)
-    //             | TwoDofTransOp (_, _) -> TwoDofTransConstraint
-    //             | ThreeDofTransOp (_, _, _) -> ThreeDofTransConstraint
-    //             | _ -> failwith (sprintf "can't have a constraint type for a free operation")
-
-    //     let constraints : (NodeId * NodeId * ConstraintType)[] =
-    //         input_node_ids
-    //         |> Array.collect (fun node_id ->
-    //             find_ancestors node_id
-    //             |> Array.map (fun ancestor_id -> (node_id, ancestor_id, get_constraint_type node_id))
-    //         )
-        
-    //     input_node_ids, constraints
-    
-    // // // Create the names of the residual input variables and the constraint outputs
-    // // let name_vectors (system: System) (vectors: (NodeId[] * (NodeId * NodeId)[])) : (string[] * string[]) =
-    // //     let get_name (node_id: NodeId) : string =
-    // //         match system.nodes[node_id] with
-    // //         | _, Some name -> name
-    // //         | _, None -> sprintf "node%d" node_id
-        
-    // //     let input_vec, output_vec = vectors
-    // //     let input_names = input_vec |> Array.map get_name
-    // //     let output_names = output_vec |> Array.map (fun (first, second) -> get_name first + " - " + get_name second)
-    // //     input_names, output_names
-
-    // let constraint_component_labels (ct: ConstraintType) : string[] =
-    //     match ct with
-    //     | FixedConstraint -> [| "x"; "y"; "z"; "rx"; "ry"; "rz" |]
-    //     | ThreeDofRotConstraint -> [| "x"; "y"; "z" |]
-    //     | TwoDofRotConstraint   -> [| "x"; "y"; "z"; "rz" |]
-    //     | OneDofRotConstraint _ -> [| "x"; "y"; "z"; "r_perp1"; "r_perp2" |]
-    //     | ThreeDofTransConstraint -> [| "rx"; "ry"; "rz" |]
-    //     | TwoDofTransConstraint   -> [| "z"; "rx"; "ry"; "rz" |]
-    //     | OneDofTransConstraint _ -> [| "t_perp1"; "t_perp2"; "rx"; "ry"; "rz" |]
-
-    // let name_vectors (system: System) (vectors: (NodeId[] * (NodeId * NodeId * ConstraintType)[])) : (string[] * string[]) =
-    //     let get_name (node_id: NodeId) : string =
-    //         match system.nodes[node_id] with
-    //         | _, Some name -> name
-    //         | _, None -> sprintf "node%d" node_id
-
-    //     let input_vec, output_vec = vectors
-    //     let input_names = input_vec |> Array.map get_name
-
-    //     let output_names =
-    //         output_vec
-    //         |> Array.collect (fun (first, second, ct) ->
-    //             let baseName = get_name first + " - " + get_name second
-    //             constraint_component_labels ct
-    //             |> Array.map (fun comp -> sprintf "%s_%s" baseName comp)
-    //         )
-
-    //     input_names, output_names
-
-    // let get_tangent (input_vector_ids: NodeId[]) (input_vector_values: Dual[]) (id: NodeId) : RigidTransform =
-    //     // Node 0 (origin) is fixed and has no disturbance
-    //     if id = 0 then
-    //         DualRigidTransform.identity
-    //     else
-    //         match Array.tryFindIndex (fun x -> x = id) input_vector_ids with
-    //         | Some index ->
-    //             let position = index * 6
-    //             let tangent = input_vector_values[position .. position + 5]
-    //             fromTangent tangent
-    //         | None ->
-    //             failwith (sprintf "Node %d not found in input_vector_ids" id)
-    
-    // let rec get_pos_exact (system: System) (node_id: NodeId) : RigidTransform =
-    //     match system.nodes[node_id] with
-    //     | Position (pos, _), _ -> pos
-    //     | Operation (op_type, prev_node_id), _
-    //     | Operation (op_type, prev_node_id), _ -> compose (get_pos_exact system prev_node_id) (op_to_rigid_transform op_type)
-    
-    // let rec get_pos_disturbed (system: System) (disturbed_tfms: NodeId -> RigidTransform) (node_id: NodeId) : RigidTransform =
-    //     match system.nodes[node_id] with
-    //     | Position (pos, _), _ -> compose pos (disturbed_tfms node_id)
-    //     | Operation (op_type, prev_node_id), _ when is_op_free op_type -> // free operation
-    //         compose (get_pos_exact system prev_node_id) (op_to_rigid_transform op_type)
-    //         |> fun last_tfm -> compose last_tfm (disturbed_tfms node_id)
-    //     | Operation (op_type, prev_node_id), _ -> compose (get_pos_disturbed system disturbed_tfms prev_node_id) (op_to_rigid_transform op_type)
-    
-    // let get_pos_disturbed_tail (system: System) (disturbed_tfms: NodeId -> RigidTransform) (node_id: NodeId) : RigidTransform =
-    //     match system.nodes[node_id] with
-    //     | Position (pos, _), _ -> compose pos (disturbed_tfms node_id)  // For Position nodes, tail is just the disturbed position
-    //     | Operation (op_type, prev_node_id), _ -> compose (get_pos_disturbed system disturbed_tfms prev_node_id) (op_to_rigid_transform op_type)
-    
-    // let build_disturbance_vector (input_vector_ids: NodeId[]) (disturbances: NodeId -> RigidTransform) : Dual[] =
-    //     input_vector_ids
-    //     |> Array.collect (fun id -> disturbances id|> DualRigidTransform.log)
-    
-    // let get_zero_vector (input_vector_ids: NodeId[]) : Dual[] =
-    //     Array.init (6 * input_vector_ids.Length) (fun _ -> constant 0.0)
-
-    // // let build_residual (system: System) (disturbed_tfms: Dual[] -> NodeId -> RigidTransform) (constraints: (NodeId * NodeId)[]) : Dual[] -> Dual[] =
-    // //     fun (q: Dual[]) ->
-    // //         // prepare the functions
-    // //         let disturbances = disturbed_tfms q
-    // //         let get_tail = get_pos_disturbed_tail system disturbances
-    // //         let get_disturbed = get_pos_disturbed system disturbances
-
-    // //         // build the residual
-    // //         constraints
-    // //         |> Array.collect (fun (first, second) ->
-    // //             let error = error_between (get_tail first) (get_disturbed second)
-    // //             error)
-    // let build_residual
-    //     (system: System)
-    //     (disturbed_tfms: Dual[] -> NodeId -> RigidTransform)
-    //     (constraints: (NodeId * NodeId * ConstraintType)[])
-    //     (node_statuses: NodeId -> ConstraintStatus)
-    //     : Dual[] -> Dual[] =
-
-    //     fun (q: Dual[]) ->
-    //         let disturbances = disturbed_tfms q
-    //         let get_tail = get_pos_disturbed_tail system disturbances
-    //         let get_disturbed = get_pos_disturbed system disturbances
-
-    //         constraints
-    //         |> Array.collect (fun (first, second, ctype) ->
-    //             // Pick a frame where the constraint axes live.
-    //             // Usually: the ancestor/joint frame. Here: use the ancestor pose.
-    //             let frame = get_disturbed second
-    //             error_between_constrained frame ctype (node_statuses first) (get_tail first) (get_disturbed second)
-    //         )
-
-    // // -------------------------------------------------------------------------
-    // // Lagrange multiplier solver
-    // // -------------------------------------------------------------------------
-    
-    // let solve_lagrange_multipliers (jacobian: float[][]) (generalized_forces: float[]) : Result<float[], string> =
-    //     if jacobian.Length = 0 then
-    //         Ok [||]
-    //     else
-    //         let rows = jacobian.Length
-    //         let cols = jacobian[0].Length
-            
-    //         if generalized_forces.Length <> cols then
-    //             Error (sprintf "expected %d generalized forces, got %d" cols generalized_forces.Length)
-    //         else
-    //             // Check if all rows have the same length
-    //             let inconsistent = jacobian |> Array.exists (fun row -> row.Length <> cols)
-    //             if inconsistent then
-    //                 Error "jacobian rows have inconsistent lengths"
-    //             else
-    //                 try
-    //                     // Build matrix from jacobian
-    //                     let jMat = Matrix<double>.Build.DenseOfRowArrays(jacobian)
-    //                     let jt = jMat.Transpose()
-                        
-    //                     // Compute lhs = J * J^T
-    //                     let lhs = jMat * jt
-                        
-    //                     // Compute rhs = -J * q
-    //                     let qVec = Vector<double>.Build.DenseOfArray(generalized_forces)
-    //                     let rhs = -(jMat * qVec)
-                        
-    //                     // Solve linear system: lhs * lambda = rhs
-    //                     let lambda = lhs.Solve(rhs)
-                        
-    //                     let residual = lhs * lambda - rhs
-    //                     let residualNorm = residual.L2Norm()
-    //                     if residualNorm < 1e-9 then Ok (lambda.ToArray()) else Error (sprintf "invalid solution, residual = %g" residualNorm)
-    //                 with
-    //                 | ex -> Error (sprintf "failed to solve for reaction loads: %s" ex.Message)
-
-    // // -------------------------------------------------------------------------
-    // // Test: build_residual
-    // // -------------------------------------------------------------------------
-
-    // let test_disturbances_functions () =
-    //     // Build the system
-    //     let origin = Position (DualRigidTransform.identity, []), Some "origin"
-    //     let op1 = Operation (OneDofTransOp (1.0, 0.0, 0.0, Free 1.0), 0), Some "op1"
-    //     let opfixed = Operation (OneDofTransOp (0.0, 1.0, 0.0, Set 1.0), 1), Some "opfixed"
-    //     let op2 = Operation (OneDofTransOp (0.0, 0.0, 1.0, Free 1.0), 2), Some "op2"
-    //     let cap = Position (fromTranslation (DualTranslation.newTranslation (constant 1.0) (constant 1.0) (constant 1.0)), [3]), Some "cap"
-    //     let system = { nodes = [| origin; op1; opfixed; op2; cap |] }
-
-    //     // Test the disturbance functions
-    //     let disturbed_tfms_fn = 
-    //         fun (node_id: NodeId) ->
-    //             match node_id with
-    //             | 4 -> fromTranslation (DualTranslation.newTranslation (constant 0.0) (constant 0.0) (constant -1.0))
-    //             | 3 -> fromTranslation (DualTranslation.newTranslation (constant 0.0) (constant -1.0) (constant 0.0))
-    //             | 1 -> fromTranslation (DualTranslation.newTranslation (constant 0.0) (constant 1.0) (constant 0.0))
-    //             | 0 -> fromTranslation (DualTranslation.newTranslation (constant 0.0) (constant 0.0) (constant 1.0))
-    //             | _ -> failwith (sprintf "Unexpected node, got: %d" node_id)
-        
-        
-    //     let actual_tfm = get_pos_exact system 3
-    //     let disturbed_tfm = get_pos_disturbed system disturbed_tfms_fn 3
-    //     let disturbed_tfm_tail = get_pos_disturbed_tail system disturbed_tfms_fn 3
-
-    //     printfn "actual_tfm: %A" (DualTranslation.print_translation actual_tfm.translation)
-    //     printfn "disturbed_tfm: %A" (DualTranslation.print_translation disturbed_tfm.translation)
-    //     printfn "disturbed_tfm_tail: %A" (DualTranslation.print_translation disturbed_tfm_tail.translation)
-
-    //     let cap_tfm = get_pos_exact system 4
-    //     let cap_disturbed_tfm = get_pos_disturbed system disturbed_tfms_fn 4
-
-    //     printfn "cap_tfm: %A" (DualTranslation.print_translation cap_tfm.translation)
-    //     printfn "cap_disturbed_tfm: %A" (DualTranslation.print_translation cap_disturbed_tfm.translation)
-
-    //     // Build the input vector
-
-    //     let input_vector_ids, constraints = prepare_residual system
-    //     let input_names, output_names = name_vectors system (input_vector_ids, constraints)
-
-    //     let input_vector = build_disturbance_vector input_vector_ids disturbed_tfms_fn
-
-    //     // Build the residual
-    //     let fn = get_tangent input_vector_ids
-    //     let node_status: NodeId -> ConstraintStatus = fun node_id -> match node_id with | 1 -> Fixed | 3 -> Fixed | _ -> Passive
-    //     let residual_fn = build_residual system fn constraints node_status
-    //     let res = residual_fn input_vector
-
-    //     // Print the residual
-    //     output_names
-    //     |> Array.iteri (fun i name ->
-    //         printf "constraint for %s" name
-    //         let position = i * 6
-    //         res[position .. position + 5]
-    //         |> Array.iteri (fun j v ->
-    //             printf " %8.4f" v.value
-    //         )
-    //         printfn ""
-    //         )
-            
-    //     // Build the jacobian
-    //     printfn "Testing jacobian..."
-    //     let zero_vector = get_zero_vector input_vector_ids
-    //     let res = residual_fn zero_vector
-    //     let jacobian = match jacobian residual_fn zero_vector with | Ok jacobian -> jacobian | Error msg -> failwith (sprintf "Failed to compute jacobian: %s" msg)
-
-    //     output_names
-    //     |> Array.iteri (fun i name ->
-    //         printf "constraint for %s" name
-    //         let position = i * 6
-    //         res[position .. position + 5]
-    //         |> Array.iteri (fun j v ->
-    //             printf " %8.4f" v.value
-    //         )
-    //         printfn ""
-    //         )   
-        
-    //     // Generate column labels (input DOFs)
-    //     let dof_names = [| "x"; "y"; "z"; "rx"; "ry"; "rz" |]
-    //     let column_labels = 
-    //         input_names
-    //         |> Array.collect (fun name -> dof_names |> Array.map (fun dof -> sprintf "%s_%s" name dof))
-        
-    //     // Generate row labels (constraint DOFs)
-    //     let row_labels = output_names
-    //         // |> Array.collect (fun name -> dof_names |> Array.map (fun dof -> sprintf "%s_%s" name dof))
-        
-    //     printfn "%s" (string_jacobian jacobian column_labels row_labels)
-
-    //     // Finally, test the lagrange solver
-    //     let disturbed_tfms_fn = 
-    //         fun (node_id: NodeId) ->
-    //             match node_id with
-    //             | 4 -> fromTranslation (DualTranslation.newTranslation (constant 0.0) (constant 0.0) (constant 1.0))
-    //             | _ -> DualRigidTransform.identity
-        
-    //     let generalized_forces = build_disturbance_vector input_vector_ids disturbed_tfms_fn |> Array.map (fun d -> d.value)
-    //     let solution = match solve_lagrange_multipliers jacobian generalized_forces with | Ok solution -> solution | Error msg -> failwith (sprintf "Failed to solve for Lagrange multipliers: %s" msg)
-    //     output_names
-    //     |> Array.iteri (fun i name ->
-    //         printf "constraint for %s" name
-    //         let position = i * 6
-    //         solution[position .. position + 5]
-    //         |> Array.iteri (fun j v ->
-    //             printf " %8.4f" v
-    //         )
-    //         printfn ""
-    //         )
-
-    // test_disturbances_functions () |> ignore
-
-
+            |> Array.map (fun ((nid, t), v) ->
+                let f =
+                    match Map.tryFind nid forceMap with
+                    | Some fv ->
+                        match t with
+                        | TX -> fv[0] | TY -> fv[1] | TZ -> fv[2]
+                        | RX -> fv[3] | RY -> fv[4] | RZ -> fv[5]
+                    | None -> 0.0
+                (nid, t), f * v)
+
+        let n = outputs.Length
+        let jac =
+            Array.init n (fun i ->
+                Array.init n (fun j ->
+                    if i = j then
+                        let ((nid, t), _) = outputs[i]
+                        match Map.tryFind nid forceMap with
+                        | Some fv ->
+                            match t with
+                            | TX -> fv[0] | TY -> fv[1] | TZ -> fv[2]
+                            | RX -> fv[3] | RY -> fv[4] | RZ -> fv[5]
+                        | None -> 0.0
+                    else 0.0))
+
+        outputs, jac
+
+    let summed_virtual_work (positions: SolverValues<NodeId * TangentType>) : SolverOutput<unit> =
+        let total = positions |> Array.sumBy snd
+        let jac = Array.init 1 (fun _ -> positions |> Array.map (fun _ -> 1.0))
+        [| (), total |], jac
+
+
+    // -------------------------------------------------------------------------
+    // Simple tests
+    // -------------------------------------------------------------------------
+
+    let private assert_close (label: string) (expected: float) (actual: float) (eps: float) =
+        if System.Math.Abs(actual - expected) > eps then
+            failwith (sprintf "%s expected %.6f got %.6f" label expected actual)
+
+    /// Simple sanity test for dx/dc on a 1-DOF translation chain:
+    /// var0 should track constant var1, so d(var0)/d(var1) ~= 1.
+    let test_dxdc_simple () =
+        let system =
+            { nodes =
+                [ Position (0, [])
+                  Operation (OneDofTransOp (1.0, 0.0, 0.0, 0), 0)   // var0
+                  Operation (OneDofTransOp (1.0, 0.0, 0.0, 1), 0)   // var1 (constant)
+                  Position (3, [1; 2]) ]
+              nodeNames = Map.empty
+              varNames = Map.empty }
+
+        let constants : SolverValues<VarId> = [| (1, 0.5) |]
+        let values, jac = gradient_solver.solve_system_with_jacobian system constants
+
+        // Expect dx/dc to be (nx x nc)
+        if jac.Length = 0 || jac[0].Length <> 1 then
+            failwith "dxdc has unexpected shape"
+
+        // First row corresponds to var0 (only non-constant var)
+        let dvar0_dconst = jac[0][0]
+        assert_close "dvar0/dconst" 1.0 dvar0_dconst 1e-2
+        printfn "test_dxdc_simple: values=%A" values
+        printfn "test_dxdc_simple: ok (dvar0/dconst=%.4f)" dvar0_dconst
+
+    test_dxdc_simple ()
+
+    /// Slightly more complex chain with two branches collapsed into a position.
+    let test_dxdc_branching () =
+        let system =
+            { nodes =
+                [ Position (0, [])
+                  // Branch A: tx var0
+                  Operation (OneDofTransOp (1.0, 0.0, 0.0, 0), 0)
+                  // Branch B: ty const var1 -> rz var2 -> tx const var3 -> rz var4
+                  Operation (OneDofTransOp (0.0, 1.0, 0.0, 1), 0)
+                  Operation (OneDofRotOp (0.0, 0.0, 1.0, 2), 2)
+                  Operation (OneDofTransOp (1.0, 0.0, 0.0, 3), 3)
+                  Operation (OneDofRotOp (0.0, 0.0, 1.0, 4), 4)
+                  // Collapse
+                  Position (6, [1; 5]) ]
+              nodeNames = Map.empty
+              varNames = Map.empty }
+
+        let constants : SolverValues<VarId> = [| 0, 1.0; 1, 1.0 |]
+
+        // Pipeline test: apply a single force on node 3 (tx)
+        let forces : (NodeId * float[])[] = [| 3, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
+        let pipeline =
+            value_solver system
+            >>= position_provider system
+            >>= virtual_work_vector forces
+            >>= summed_virtual_work
+        let _work, work_jac = pipeline constants
+        if work_jac.Length <> 1 then
+            failwith "pipeline: expected 1xN jacobian"
+        printfn "test_dxdc_branching: pipeline jacobian="
+        for row in work_jac do
+            row
+            |> Array.map (fun v -> sprintf "%12.6f" v)
+            |> String.concat " "
+            |> printfn "%s"
+        printfn "test_dxdc_branching: pipeline ok (work_jac cols=%d)" work_jac[0].Length
+
+    test_dxdc_branching ()
