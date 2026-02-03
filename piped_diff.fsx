@@ -1406,15 +1406,17 @@ module testing_pipeline =
         //     printfn "%-8s %s" label rowStr
         // printfn "test_dxdc_branching: pipeline ok (work_jac cols=%d)" work_jac[0].Length
 
-        let forces : (NodeId * float[])[] = [| 3, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
+        let forces : (NodeId * float[])[] = [| 4, [| 1.0 |] |]
         let pipeline =
             value_solver system
             >>= position_provider system
             >>= virtual_work_vector forces
             >>= summed_virtual_work
-        let _work, work_jac = pipeline constants
-        if work_jac.Length <> 1 then
-            failwith "pipeline: expected 1xN jacobian"
-        printfn "test_dxdc_branching: pipeline ok (work_jac cols=%d)" work_jac[0].Length
+        let work, work_jac = pipeline constants
+
+        let colLabels = constants |> Array.map (fun (vid, _) -> sprintf "Var%d" vid)
+        let rowLabels = [| "Work" |]
+        printfn "%s" (DualNumber.string_jacobian work_jac colLabels rowLabels)
+        printfn "\nVirtual work = %.6f" (work |> Array.sumBy snd)
 
     test_dxdc_branching ()
