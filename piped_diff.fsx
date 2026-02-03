@@ -1398,6 +1398,112 @@ module testing_pipeline =
         let jac = Array.init 1 (fun _ -> positions |> Array.map (fun _ -> 1.0))
         [| (), total |], jac
 
+    // -------------------------------------------------------------------------
+    // DOF direction provider (non-differentiable, just values)
+    // -------------------------------------------------------------------------
+
+    /// Get DOF directions in world coordinates for all operation nodes.
+    /// Returns Map<NodeId, (float[] * bool)> where bool indicates isTranslation.
+    let get_dof_directions (system: System) (positions: SolverValues<NodeId * TangentType>) : Map<NodeId, float[] * bool> =
+        let nodes = system.nodes |> List.toArray
+
+        // Build rotation map from positions
+        let rotationMap =
+            positions
+            |> Array.fold (fun acc ((nid, t), v) ->
+                let current = Map.tryFind nid acc |> Option.defaultValue (0.0, 0.0, 0.0)
+                let rx, ry, rz = current
+                let updated =
+                    match t with
+                    | RX -> (v, ry, rz)
+                    | RY -> (rx, v, rz)
+                    | RZ -> (rx, ry, v)
+                    | _ -> current
+                Map.add nid updated acc) Map.empty
+
+        let getRotation nid =
+            Map.tryFind nid rotationMap |> Option.defaultValue (0.0, 0.0, 0.0)
+
+        // Rotate vector by quaternion from rotation angles
+        let rotateToWorld (rx, ry, rz) (v: float[]) =
+            let q = DualQuaternion.exp [| constant rx; constant ry; constant rz |]
+            let vDual = [| constant v[0]; constant v[1]; constant v[2] |]
+            let rotated = DualQuaternion.rotate q vDual
+            [| rotated[0].value; rotated[1].value; rotated[2].value |]
+
+        nodes
+        |> Array.indexed
+        |> Array.choose (fun (idx, node) ->
+            match node with
+            | Operation (op, prevId) ->
+                let parentRot = getRotation prevId
+                let localAxis, isTrans =
+                    match op with
+                    | OneDofTransOp (ax, ay, az, _) ->
+                        let n = sqrt (ax*ax + ay*ay + az*az)
+                        [| ax/n; ay/n; az/n |], true
+                    | OneDofRotOp (ax, ay, az, _) ->
+                        let n = sqrt (ax*ax + ay*ay + az*az)
+                        [| ax/n; ay/n; az/n |], false
+                    | TwoDofTransOp _ | ThreeDofTransOp _ -> [| 1.0; 0.0; 0.0 |], true
+                    | TwoDofRotOp _ | ThreeDofRotOp _ -> [| 1.0; 0.0; 0.0 |], false
+                let worldDir = rotateToWorld parentRot localAxis
+                Some (idx, (worldDir, isTrans))
+            | Position _ -> None)
+        |> Map.ofArray
+
+    /// Simple virtual work: W = Σ force * (dof_dir · position)
+    /// DOF directions are constants (not differentiated).
+    /// Only position contributes to the gradient.
+    let virtual_work_loss
+        (dofDirs: Map<NodeId, float[] * bool>)
+        (forces: (NodeId * float)[])
+        (positions: SolverValues<NodeId * TangentType>)
+        : SolverOutput<unit> =
+
+        // Build position map
+        let posMap =
+            positions
+            |> Array.fold (fun acc ((nid, t), v) ->
+                let current = Map.tryFind nid acc |> Option.defaultValue [| 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |]
+                let idx = match t with TX -> 0 | TY -> 1 | TZ -> 2 | RX -> 3 | RY -> 4 | RZ -> 5
+                current[idx] <- v
+                Map.add nid current acc) Map.empty
+
+        // Compute virtual work: W = Σ magnitude * (dir · pos)
+        let mutable totalWork = 0.0
+        for (nodeId, magnitude) in forces do
+            match Map.tryFind nodeId dofDirs with
+            | Some (dir, isTrans) ->
+                let pos = Map.tryFind nodeId posMap |> Option.defaultValue [| 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |]
+                let dotProd =
+                    if isTrans then
+                        dir[0] * pos[0] + dir[1] * pos[1] + dir[2] * pos[2]  // dir · translation
+                    else
+                        dir[0] * pos[3] + dir[1] * pos[4] + dir[2] * pos[5]  // axis · rotation
+                totalWork <- totalWork + magnitude * dotProd
+            | None -> ()
+
+        // Jacobian: dW/d(position_i) = magnitude * dir_component (for matching nodes)
+        let forceMap = forces |> Map.ofArray
+        let jac =
+            positions
+            |> Array.map (fun ((nid, t), _) ->
+                match Map.tryFind nid dofDirs, Map.tryFind nid forceMap with
+                | Some (dir, isTrans), Some magnitude ->
+                    let isMatchingComponent =
+                        match t, isTrans with
+                        | (TX | TY | TZ), true -> true
+                        | (RX | RY | RZ), false -> true
+                        | _ -> false
+                    if isMatchingComponent then
+                        let idx = match t with TX | RX -> 0 | TY | RY -> 1 | TZ | RZ -> 2
+                        magnitude * dir[idx]
+                    else 0.0
+                | _ -> 0.0)
+
+        [| (), totalWork |], [| jac |]
+
 
     // -------------------------------------------------------------------------
     // Simple tests
@@ -1449,68 +1555,46 @@ module testing_pipeline =
               nodeNames = Map.empty
               varNames = Map.empty }
 
-        let constants : SolverValues<VarId> = [| 0, 0.1; 1, 1.0 |]
+        let mutable constants : SolverValues<VarId> = [| 0, 1.0; 1, 1.0 |]
 
-        // // Pipeline test: apply a single force on node 4 (tx)
-        // let forces : (NodeId * float[])[] = [| 4, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
-        // let values1, jac1 = value_solver system constants
-        // printfn "pipeline: solver values=%A" values1
-        // printfn "pipeline: solver jac shape=%dx%d" jac1.Length (if jac1.Length = 0 then 0 else jac1[0].Length)
+        let forces : (NodeId * float)[] = [| 4, -1.0 |]
 
-        // let values2, jac2 = position_provider system values1
-        // printfn "pipeline: positions values="
-        // for ((nid, t), v) in values2 do
-        //     printfn "  %d.%A = %.6f" nid t v
-        // printfn "pipeline: positions jac shape=%dx%d" jac2.Length (if jac2.Length = 0 then 0 else jac2[0].Length)
+        let eval_work (consts: SolverValues<VarId>) =
+            let solverOutput = value_solver system consts
+            let positionsOutput = (bind (position_provider system)) solverOutput
+            let positions, posJac = positionsOutput
 
-        // let values3, jac3 = virtual_work_vector forces values2
-        // printfn "pipeline: virtual_work_vector values=%A" values3
-        // printfn "pipeline: virtual_work_vector jac shape=%dx%d" jac3.Length (if jac3.Length = 0 then 0 else jac3[0].Length)
+            let dofDirs = get_dof_directions system positions
+            let workOutput, workJac = virtual_work_loss dofDirs forces positions
+            let fullJac = jacobian_multiply workJac posJac
+            let work = workOutput |> Array.sumBy snd
+            work, fullJac, positions
 
-        // let values4, jac4 = summed_virtual_work values3
-        // printfn "pipeline: summed_virtual_work values=%A" values4
-        // printfn "pipeline: summed_virtual_work jac shape=%dx%d" jac4.Length (if jac4.Length = 0 then 0 else jac4[0].Length)
+        let maxSteps = 6
+        for step in 0 .. maxSteps - 1 do
+            let work, fullJac, _positions = eval_work constants
+            printfn "newton: step=%d work=%.6f constants=%A" step work constants
+            if System.Math.Abs(work) < 1e-6 then
+                printfn "newton: converged"
+            else
+                let jrow = fullJac[0]
+                let denom = jrow |> Array.sumBy (fun v -> v * v)
+                if denom > 1e-12 then
+                    let delta = jrow |> Array.map (fun v -> -v * work / denom)
+                    constants <- constants |> Array.mapi (fun i (vid, v) -> vid, v + delta.[i])
 
-        // let work_jac = (jacobian_multiply jac2 jac1)
-        // printfn "test_dxdc_branching: pipeline jacobian="
-        // let colLabels =
-        //     constants
-        //     |> Array.map (fun (vid, _) -> sprintf "Var%d" vid)
-        // let header =
-        //     colLabels
-        //     |> Array.map (fun label -> sprintf "%12s" label)
-        //     |> String.concat " "
-        // printfn "                 %s" header
-        // let rowLabels =
-        //     [|
-        //         for nodeId in 0 .. system.nodes.Length - 1 do
-        //             yield sprintf "%d.TX" nodeId
-        //             yield sprintf "%d.TY" nodeId
-        //             yield sprintf "%d.TZ" nodeId
-        //             yield sprintf "%d.RX" nodeId
-        //             yield sprintf "%d.RY" nodeId
-        //             yield sprintf "%d.RZ" nodeId
-        //     |]
-        // for i in 0 .. work_jac.Length - 1 do
-        //     let label = if i < rowLabels.Length then rowLabels[i] else sprintf "row%d" i
-        //     let rowStr =
-        //         work_jac[i]
-        //         |> Array.map (fun v -> sprintf "%12.6f" v)
-        //         |> String.concat " "
-        //     printfn "%-8s %s" label rowStr
-        // printfn "test_dxdc_branching: pipeline ok (work_jac cols=%d)" work_jac[0].Length
-
-        let forces : (NodeId * float[])[] = [| 4, [| 1.0 |] |]
-        let pipeline =
-            value_solver system
-            >>= position_provider system
-            >>= virtual_work_vector system forces
-            >>= summed_virtual_work
-        let work, work_jac = pipeline constants
-
+        let work, fullJac, positions = eval_work constants
         let colLabels = constants |> Array.map (fun (vid, _) -> sprintf "Var%d" vid)
         let rowLabels = [| "Work" |]
-        printfn "%s" (DualNumber.string_jacobian work_jac colLabels rowLabels)
-        printfn "\nVirtual work = %.6f" (work |> Array.sumBy snd)
+        printfn "%s" (DualNumber.string_jacobian fullJac colLabels rowLabels)
+        printfn "\nVirtual work = %.6f" work
+
+        // Debug: show DOF direction for node 4
+        let dofDirs = get_dof_directions system positions
+        match Map.tryFind 4 dofDirs with
+        | Some (dir, isTrans) ->
+            printfn "Node 4 DOF direction (world): [%.4f, %.4f, %.4f] (%s)"
+                dir[0] dir[1] dir[2] (if isTrans then "translation" else "rotation")
+        | None -> ()
 
     test_dxdc_branching ()
