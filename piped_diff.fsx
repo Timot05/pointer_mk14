@@ -815,11 +815,12 @@ module gradient_solver =
 
     /// Walk backwards from a node to its starting Position node,
     /// collecting operation nodes along the way.
+    /// Returns (startPositionNode, [ops in forward order]).
     let build_chain (system: System) (nodeId: NodeId) : NodeId * NodeId list =
         let nodes = system.nodes |> List.toArray
         let rec walk nid acc =
             match nodes[nid] with
-            | Position _ -> nid, List.rev acc
+            | Position _ -> nid, acc  // acc is already in correct order (prepending while walking back)
             | Operation (_, prev) -> walk prev (nid :: acc)
         walk nodeId []
 
@@ -1136,6 +1137,7 @@ module gradient_solver =
 module testing_pipeline =
 
     open DualNumber
+    open DualQuaternion
     open DualRigidTransform
     open model
 
@@ -1212,15 +1214,15 @@ module testing_pipeline =
 
             outputIds
             |> Array.collect (fun (nodeId, t) ->
-                let tr = transforms[nodeId].translation
+                let tangent = log transforms[nodeId]
                 let v =
                     match t with
-                    | TX -> tr.x
-                    | TY -> tr.y
-                    | TZ -> tr.z
-                    | RX -> constant 0.0
-                    | RY -> constant 0.0
-                    | RZ -> constant 0.0
+                    | TX -> tangent[0]
+                    | TY -> tangent[1]
+                    | TZ -> tangent[2]
+                    | RX -> tangent[3]
+                    | RY -> tangent[4]
+                    | RZ -> tangent[5]
                 [| v |])
 
         let dualInputs = values |> Array.map constant
@@ -1355,17 +1357,17 @@ module testing_pipeline =
 
         let constants : SolverValues<VarId> = [| 0, 1.0; 1, 1.0 |]
 
-        // Pipeline test: apply a single force on node 4 (tx)
-        let forces : (NodeId * float[])[] = [| 4, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
-        let values1, jac1 = value_solver system constants
-        printfn "pipeline: solver values=%A" values1
-        printfn "pipeline: solver jac shape=%dx%d" jac1.Length (if jac1.Length = 0 then 0 else jac1[0].Length)
+        // // Pipeline test: apply a single force on node 4 (tx)
+        // let forces : (NodeId * float[])[] = [| 4, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
+        // let values1, jac1 = value_solver system constants
+        // printfn "pipeline: solver values=%A" values1
+        // printfn "pipeline: solver jac shape=%dx%d" jac1.Length (if jac1.Length = 0 then 0 else jac1[0].Length)
 
-        let values2, jac2 = position_provider system values1
-        printfn "pipeline: positions values="
-        for ((nid, t), v) in values2 do
-            printfn "  %d.%A = %.6f" nid t v
-        printfn "pipeline: positions jac shape=%dx%d" jac2.Length (if jac2.Length = 0 then 0 else jac2[0].Length)
+        // let values2, jac2 = position_provider system values1
+        // printfn "pipeline: positions values="
+        // for ((nid, t), v) in values2 do
+        //     printfn "  %d.%A = %.6f" nid t v
+        // printfn "pipeline: positions jac shape=%dx%d" jac2.Length (if jac2.Length = 0 then 0 else jac2[0].Length)
 
         // let values3, jac3 = virtual_work_vector forces values2
         // printfn "pipeline: virtual_work_vector values=%A" values3
@@ -1375,33 +1377,44 @@ module testing_pipeline =
         // printfn "pipeline: summed_virtual_work values=%A" values4
         // printfn "pipeline: summed_virtual_work jac shape=%dx%d" jac4.Length (if jac4.Length = 0 then 0 else jac4[0].Length)
 
-        let work_jac = (jacobian_multiply jac2 jac1)
-        printfn "test_dxdc_branching: pipeline jacobian="
-        let colLabels =
-            constants
-            |> Array.map (fun (vid, _) -> sprintf "Var%d" vid)
-        let header =
-            colLabels
-            |> Array.map (fun label -> sprintf "%12s" label)
-            |> String.concat " "
-        printfn "                 %s" header
-        let rowLabels =
-            [|
-                for nodeId in 0 .. system.nodes.Length - 1 do
-                    yield sprintf "%d.TX" nodeId
-                    yield sprintf "%d.TY" nodeId
-                    yield sprintf "%d.TZ" nodeId
-                    yield sprintf "%d.RX" nodeId
-                    yield sprintf "%d.RY" nodeId
-                    yield sprintf "%d.RZ" nodeId
-            |]
-        for i in 0 .. work_jac.Length - 1 do
-            let label = if i < rowLabels.Length then rowLabels[i] else sprintf "row%d" i
-            let rowStr =
-                work_jac[i]
-                |> Array.map (fun v -> sprintf "%12.6f" v)
-                |> String.concat " "
-            printfn "%-8s %s" label rowStr
+        // let work_jac = (jacobian_multiply jac2 jac1)
+        // printfn "test_dxdc_branching: pipeline jacobian="
+        // let colLabels =
+        //     constants
+        //     |> Array.map (fun (vid, _) -> sprintf "Var%d" vid)
+        // let header =
+        //     colLabels
+        //     |> Array.map (fun label -> sprintf "%12s" label)
+        //     |> String.concat " "
+        // printfn "                 %s" header
+        // let rowLabels =
+        //     [|
+        //         for nodeId in 0 .. system.nodes.Length - 1 do
+        //             yield sprintf "%d.TX" nodeId
+        //             yield sprintf "%d.TY" nodeId
+        //             yield sprintf "%d.TZ" nodeId
+        //             yield sprintf "%d.RX" nodeId
+        //             yield sprintf "%d.RY" nodeId
+        //             yield sprintf "%d.RZ" nodeId
+        //     |]
+        // for i in 0 .. work_jac.Length - 1 do
+        //     let label = if i < rowLabels.Length then rowLabels[i] else sprintf "row%d" i
+        //     let rowStr =
+        //         work_jac[i]
+        //         |> Array.map (fun v -> sprintf "%12.6f" v)
+        //         |> String.concat " "
+        //     printfn "%-8s %s" label rowStr
+        // printfn "test_dxdc_branching: pipeline ok (work_jac cols=%d)" work_jac[0].Length
+
+        let forces : (NodeId * float[])[] = [| 3, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
+        let pipeline =
+            value_solver system
+            >>= position_provider system
+            >>= virtual_work_vector forces
+            >>= summed_virtual_work
+        let _work, work_jac = pipeline constants
+        if work_jac.Length <> 1 then
+            failwith "pipeline: expected 1xN jacobian"
         printfn "test_dxdc_branching: pipeline ok (work_jac cols=%d)" work_jac[0].Length
 
     test_dxdc_branching ()
