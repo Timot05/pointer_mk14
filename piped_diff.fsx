@@ -1267,20 +1267,119 @@ module testing_pipeline =
     // Virtual work: force projection
     // -------------------------------------------------------------------------
 
-    let forces : (NodeId * float[])[] = [||]
+    let private normalize3 (x, y, z) =
+        let n = sqrt (x * x + y * y + z * z)
+        if n < 1e-10 then (1.0, 0.0, 0.0)
+        else (x / n, y / n, z / n)
 
-    let virtual_work_vector (forces: (NodeId * float[])[]) (positions: SolverValues<NodeId * TangentType>) : SolverOutput<NodeId * TangentType> =
-        let forceMap = forces |> Map.ofArray
+    /// Get local axis for operation (before rotation to world frame)
+    let private get_local_axis (op: OperationType) : float[] * bool =
+        // Returns (axis, isTranslation)
+        match op with
+        | OneDofTransOp (ax, ay, az, _) ->
+            let nx, ny, nz = normalize3 (ax, ay, az)
+            [| nx; ny; nz |], true
+        | OneDofRotOp (ax, ay, az, _) ->
+            let nx, ny, nz = normalize3 (ax, ay, az)
+            [| nx; ny; nz |], false
+        | TwoDofTransOp _ -> [| 1.0; 0.0; 0.0 |], true  // placeholder
+        | TwoDofRotOp _ -> [| 1.0; 0.0; 0.0 |], false
+        | ThreeDofTransOp _ -> [| 1.0; 0.0; 0.0 |], true
+        | ThreeDofRotOp _ -> [| 1.0; 0.0; 0.0 |], false
+
+    /// Rotate a vector by a quaternion (from rotation angles rx, ry, rz)
+    let private rotate_by_angles (rx: float) (ry: float) (rz: float) (v: float[]) : float[] =
+        let q = DualQuaternion.exp [| DualNumber.constant rx; DualNumber.constant ry; DualNumber.constant rz |]
+        let vDual = [| DualNumber.constant v[0]; DualNumber.constant v[1]; DualNumber.constant v[2] |]
+        let rotated = DualQuaternion.rotate q vDual
+        [| rotated[0].value; rotated[1].value; rotated[2].value |]
+
+    /// Expand a DOF-space force to a 6D generalized force in WORLD coordinates.
+    /// parentRotation is (rx, ry, rz) of the parent node in world frame.
+    let expand_force_to_6d_world (op: OperationType) (parentRotation: float * float * float) (dofForce: float[]) : float[] =
+        let rx, ry, rz = parentRotation
+        match op with
+        | OneDofTransOp (ax, ay, az, _) ->
+            let nx, ny, nz = normalize3 (ax, ay, az)
+            let worldAxis = rotate_by_angles rx ry rz [| nx; ny; nz |]
+            let f = dofForce[0]
+            [| worldAxis[0] * f; worldAxis[1] * f; worldAxis[2] * f; 0.0; 0.0; 0.0 |]
+        | TwoDofTransOp _ ->
+            // Axes are local X and Y, rotated to world
+            let axisX = rotate_by_angles rx ry rz [| 1.0; 0.0; 0.0 |]
+            let axisY = rotate_by_angles rx ry rz [| 0.0; 1.0; 0.0 |]
+            [| axisX[0] * dofForce[0] + axisY[0] * dofForce[1]
+               axisX[1] * dofForce[0] + axisY[1] * dofForce[1]
+               axisX[2] * dofForce[0] + axisY[2] * dofForce[1]
+               0.0; 0.0; 0.0 |]
+        | ThreeDofTransOp _ ->
+            // Full 3D force, rotated to world
+            let worldForce = rotate_by_angles rx ry rz [| dofForce[0]; dofForce[1]; dofForce[2] |]
+            [| worldForce[0]; worldForce[1]; worldForce[2]; 0.0; 0.0; 0.0 |]
+        | OneDofRotOp (ax, ay, az, _) ->
+            let nx, ny, nz = normalize3 (ax, ay, az)
+            let worldAxis = rotate_by_angles rx ry rz [| nx; ny; nz |]
+            let t = dofForce[0]
+            [| 0.0; 0.0; 0.0; worldAxis[0] * t; worldAxis[1] * t; worldAxis[2] * t |]
+        | TwoDofRotOp _ ->
+            let axisX = rotate_by_angles rx ry rz [| 1.0; 0.0; 0.0 |]
+            let axisY = rotate_by_angles rx ry rz [| 0.0; 1.0; 0.0 |]
+            [| 0.0; 0.0; 0.0
+               axisX[0] * dofForce[0] + axisY[0] * dofForce[1]
+               axisX[1] * dofForce[0] + axisY[1] * dofForce[1]
+               axisX[2] * dofForce[0] + axisY[2] * dofForce[1] |]
+        | ThreeDofRotOp _ ->
+            let worldTorque = rotate_by_angles rx ry rz [| dofForce[0]; dofForce[1]; dofForce[2] |]
+            [| 0.0; 0.0; 0.0; worldTorque[0]; worldTorque[1]; worldTorque[2] |]
+
+    let virtual_work_vector (system: System) (forces: (NodeId * float[])[]) (positions: SolverValues<NodeId * TangentType>) : SolverOutput<NodeId * TangentType> =
+        let nodes = system.nodes |> List.toArray
+
+        // Build map from NodeId to its rotation (rx, ry, rz) from positions
+        let posMap =
+            positions
+            |> Array.fold (fun acc ((nid, t), v) ->
+                let current = Map.tryFind nid acc |> Option.defaultValue (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                let tx, ty, tz, rx, ry, rz = current
+                let updated =
+                    match t with
+                    | TX -> (v, ty, tz, rx, ry, rz)
+                    | TY -> (tx, v, tz, rx, ry, rz)
+                    | TZ -> (tx, ty, v, rx, ry, rz)
+                    | RX -> (tx, ty, tz, v, ry, rz)
+                    | RY -> (tx, ty, tz, rx, v, rz)
+                    | RZ -> (tx, ty, tz, rx, ry, v)
+                Map.add nid updated acc) Map.empty
+
+        let getRotation nid =
+            match Map.tryFind nid posMap with
+            | Some (_, _, _, rx, ry, rz) -> (rx, ry, rz)
+            | None -> (0.0, 0.0, 0.0)
+
+        // Expand each DOF force to 6D in world coordinates
+        let force6dMap =
+            forces
+            |> Array.choose (fun (nid, dofForce) ->
+                match nodes[nid] with
+                | Operation (op, prevId) ->
+                    // Force axis is in parent frame, so use parent's rotation
+                    let parentRot = getRotation prevId
+                    Some (nid, expand_force_to_6d_world op parentRot dofForce)
+                | Position _ -> None)
+            |> Map.ofArray
+
+        let getForceComponent (nid: NodeId) (t: TangentType) : float =
+            match Map.tryFind nid force6dMap with
+            | Some f6 ->
+                match t with
+                | TX -> f6[0] | TY -> f6[1] | TZ -> f6[2]
+                | RX -> f6[3] | RY -> f6[4] | RZ -> f6[5]
+            | None -> 0.0
+
         let outputs =
             positions
             |> Array.map (fun ((nid, t), v) ->
-                let f =
-                    match Map.tryFind nid forceMap with
-                    | Some fv ->
-                        match t with
-                        | TX -> fv[0] | TY -> fv[1] | TZ -> fv[2]
-                        | RX -> fv[3] | RY -> fv[4] | RZ -> fv[5]
-                    | None -> 0.0
+                let f = getForceComponent nid t
                 (nid, t), f * v)
 
         let n = outputs.Length
@@ -1289,12 +1388,7 @@ module testing_pipeline =
                 Array.init n (fun j ->
                     if i = j then
                         let ((nid, t), _) = outputs[i]
-                        match Map.tryFind nid forceMap with
-                        | Some fv ->
-                            match t with
-                            | TX -> fv[0] | TY -> fv[1] | TZ -> fv[2]
-                            | RX -> fv[3] | RY -> fv[4] | RZ -> fv[5]
-                        | None -> 0.0
+                        getForceComponent nid t
                     else 0.0))
 
         outputs, jac
@@ -1355,7 +1449,7 @@ module testing_pipeline =
               nodeNames = Map.empty
               varNames = Map.empty }
 
-        let constants : SolverValues<VarId> = [| 0, 1.0; 1, 1.0 |]
+        let constants : SolverValues<VarId> = [| 0, 0.1; 1, 1.0 |]
 
         // // Pipeline test: apply a single force on node 4 (tx)
         // let forces : (NodeId * float[])[] = [| 4, [| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] |]
@@ -1410,7 +1504,7 @@ module testing_pipeline =
         let pipeline =
             value_solver system
             >>= position_provider system
-            >>= virtual_work_vector forces
+            >>= virtual_work_vector system forces
             >>= summed_virtual_work
         let work, work_jac = pipeline constants
 
