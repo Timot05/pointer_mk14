@@ -1,9 +1,11 @@
 use crate::dual::Dual;
 use crate::elements::{axes, normalize3, Line};
-use crate::model::{Node, System};
+use crate::gradient_solver::{build_position_node_map, collect_all_var_ids, eval_op};
+use crate::model::{Node, System, VarId};
 use crate::quaternion::Quaternion;
 use crate::rigid_transform::RigidTransform;
 use crate::translation::Translation;
+use std::collections::HashMap;
 
 pub fn build_render_lines(system: &System, transforms: &[RigidTransform]) -> Vec<Line> {
     let mut lines = Vec::new();
@@ -28,6 +30,98 @@ pub fn build_render_lines(system: &System, transforms: &[RigidTransform]) -> Vec
     }
 
     lines
+}
+
+pub fn build_render_lines_raw(system: &System, constants: &[(VarId, f64)]) -> Vec<Line> {
+    let nodes = &system.nodes;
+    let chains: Vec<_> = (0..nodes.len()).map(|i| build_chain(nodes, i)).collect();
+
+    let constant_map: HashMap<VarId, f64> = constants.iter().cloned().collect();
+    let var_ids: Vec<VarId> = collect_all_var_ids(system)
+        .into_iter()
+        .filter(|vid| !constant_map.contains_key(vid))
+        .collect();
+    let var_map: HashMap<VarId, usize> = var_ids
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, vid)| (vid, i))
+        .collect();
+    let pos_map = build_position_node_map(system);
+
+    let zero_values = vec![0.0; var_ids.len() + pos_map.len() * 6];
+
+    let get_value = |var_id: VarId| -> Dual {
+        if let Some(&v) = constant_map.get(&var_id) {
+            Dual::constant(v)
+        } else if let Some(&idx) = var_map.get(&var_id) {
+            Dual::constant(zero_values[idx])
+        } else {
+            Dual::constant(0.0)
+        }
+    };
+
+    let get_position = |node_id: usize| -> RigidTransform {
+        if let Some(&pos_idx) = pos_map.get(&node_id) {
+            let o = var_ids.len() + pos_idx * 6;
+            RigidTransform::new(
+                Quaternion::exp(&[
+                    Dual::constant(zero_values[o + 3]),
+                    Dual::constant(zero_values[o + 4]),
+                    Dual::constant(zero_values[o + 5]),
+                ]),
+                Translation::new(
+                    Dual::constant(zero_values[o]),
+                    Dual::constant(zero_values[o + 1]),
+                    Dual::constant(zero_values[o + 2]),
+                ),
+            )
+        } else {
+            RigidTransform::identity()
+        }
+    };
+
+    let transforms: Vec<RigidTransform> = (0..nodes.len())
+        .map(|i| {
+            let (start, ref ops) = chains[i];
+            apply_chain(nodes, &get_value, &get_position, start, ops)
+        })
+        .collect();
+
+    build_render_lines(system, &transforms)
+}
+
+fn build_chain(nodes: &[Node], node_id: usize) -> (usize, Vec<usize>) {
+    let mut current = node_id;
+    let mut ops = Vec::new();
+    loop {
+        match &nodes[current] {
+            Node::Position { .. } => {
+                ops.reverse();
+                return (current, ops);
+            }
+            Node::Operation { previous, .. } => {
+                ops.push(current);
+                current = previous.0;
+            }
+        }
+    }
+}
+
+fn apply_chain(
+    nodes: &[Node],
+    get_value: &impl Fn(VarId) -> Dual,
+    get_position: &impl Fn(usize) -> RigidTransform,
+    start_node: usize,
+    op_nodes: &[usize],
+) -> RigidTransform {
+    let mut result = get_position(start_node);
+    for &op_node_id in op_nodes {
+        if let Node::Operation { op_type, .. } = &nodes[op_node_id] {
+            result = result.compose(&eval_op(get_value, op_type));
+        }
+    }
+    result
 }
 
 fn translation_to_vec3(t: &Translation) -> [f32; 3] {

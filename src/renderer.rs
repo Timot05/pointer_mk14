@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{mpsc, Arc, OnceLock},
+    time::Instant,
+};
 
 use bytemuck::{Pod, Zeroable};
 use crate::elements::Line;
@@ -116,20 +119,59 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+enum RenderCommand {
+    Show {
+        lines: Vec<Line>,
+        single_frame: bool,
+        done: mpsc::Sender<()>,
+    },
+    Shutdown,
+}
+
+static HOST_TX: OnceLock<mpsc::Sender<RenderCommand>> = OnceLock::new();
+static HOST_RX: OnceLock<std::sync::Mutex<Option<mpsc::Receiver<RenderCommand>>>> = OnceLock::new();
+
+pub fn init_host() {
+    let (tx, rx) = mpsc::channel();
+    let _ = HOST_TX.set(tx);
+    let _ = HOST_RX.set(std::sync::Mutex::new(Some(rx)));
+}
+
+pub fn shutdown_host() {
+    if let Some(tx) = HOST_TX.get() {
+        let _ = tx.send(RenderCommand::Shutdown);
+    }
+}
+
 pub fn render(lines: Vec<Line>) {
-    run_in_thread(lines, false);
+    render_via_host(lines, false);
 }
 
 pub fn render_once(lines: Vec<Line>) {
-    run_in_thread(lines, true);
+    render_via_host(lines, true);
 }
 
-fn run_in_thread(lines: Vec<Line>, single_frame: bool) {
-    std::thread::spawn(move || {
+fn render_via_host(lines: Vec<Line>, single_frame: bool) {
+    if let Some(tx) = HOST_TX.get() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let _ = tx.send(RenderCommand::Show {
+            lines,
+            single_frame,
+            done: done_tx,
+        });
+        let _ = done_rx.recv();
+    } else {
         pollster::block_on(run(lines, single_frame));
-    })
-    .join()
-    .expect("renderer thread panicked");
+    }
+}
+
+pub fn run_host() {
+    let rx = HOST_RX
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|mut guard| guard.take())
+        .expect("render host not initialized");
+    pollster::block_on(run_host_async(rx));
 }
 
 async fn run(mut lines: Vec<Line>, single_frame: bool) {
@@ -368,6 +410,313 @@ async fn run(mut lines: Vec<Line>, single_frame: bool) {
                     }
                 } else {
                     window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    })
+    .unwrap();
+}
+
+struct ActiveRender {
+    window: Arc<winit::window::Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    _line_buf: wgpu::Buffer,
+    uni_buf: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    pipeline: wgpu::RenderPipeline,
+    line_count: usize,
+    single_frame: bool,
+    rendered: bool,
+    done: mpsc::Sender<()>,
+}
+
+async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
+    let el = EventLoop::new().unwrap();
+
+    let instance = wgpu::Instance::default();
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        })
+        .await
+        .unwrap();
+
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor::default(), None)
+        .await
+        .unwrap();
+
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shader"),
+        source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+    });
+
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+
+    let pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("pipe_layout"),
+        bind_group_layouts: &[&layout],
+        push_constant_ranges: &[],
+    });
+
+    let start = Instant::now();
+    let mut frame_count: u32 = 0;
+    let mut last_fps_time = Instant::now();
+    let mut active: Option<ActiveRender> = None;
+
+    el.run(move |event, target| {
+        match event {
+            Event::WindowEvent { event, window_id } => match event {
+                WindowEvent::CloseRequested => {
+                    if let Some(ar) = active.take() {
+                        if ar.window.id() == window_id {
+                            let _ = ar.done.send(());
+                        } else {
+                            active = Some(ar);
+                        }
+                    }
+                }
+                WindowEvent::Resized(sz) => {
+                    if let Some(ar) = active.as_mut() {
+                        if ar.window.id() == window_id && sz.width > 0 && sz.height > 0 {
+                            ar.config.width = sz.width;
+                            ar.config.height = sz.height;
+                            ar.surface.configure(&device, &ar.config);
+                        }
+                    }
+                }
+                WindowEvent::RedrawRequested => {
+                    if let Some(ar) = active.as_mut() {
+                        if ar.window.id() != window_id {
+                            return;
+                        }
+
+                        if ar.single_frame && ar.rendered {
+                            return;
+                        }
+
+                        let frame = match ar.surface.get_current_texture() {
+                            Ok(f) => f,
+                            Err(_) => {
+                                ar.surface.configure(&device, &ar.config);
+                                return;
+                            }
+                        };
+
+                        let time = start.elapsed().as_secs_f32();
+                        let uni = Uniforms {
+                            res_time_thick: [
+                                ar.config.width as f32,
+                                ar.config.height as f32,
+                                time,
+                                0.008,
+                            ],
+                            cam_smin: [0.0, -2.0, -0.5, 0.0],
+                            rayparams: [100.0, 0.9, ar.line_count as f32, 0.0],
+                        };
+                        queue.write_buffer(&ar.uni_buf, 0, bytemuck::bytes_of(&uni));
+
+                        let view = frame
+                            .texture
+                            .create_view(&wgpu::TextureViewDescriptor::default());
+                        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: None,
+                        });
+                        {
+                            let mut rpass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: None,
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &view,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: None,
+                                occlusion_query_set: None,
+                                timestamp_writes: None,
+                            });
+                            rpass.set_pipeline(&ar.pipeline);
+                            rpass.set_bind_group(0, &ar.bind, &[]);
+                            rpass.draw(0..3, 0..1);
+                        }
+                        queue.submit(Some(enc.finish()));
+                        frame.present();
+
+                        frame_count += 1;
+                        let elapsed = last_fps_time.elapsed().as_secs_f64();
+                        if elapsed >= 0.5 {
+                            let fps = frame_count as f64 / elapsed;
+                            ar.window.set_title(&format!(
+                                "wgpu: {} lines | {:.0} fps",
+                                ar.line_count, fps
+                            ));
+                            frame_count = 0;
+                            last_fps_time = Instant::now();
+                        }
+
+                        if ar.single_frame {
+                            ar.rendered = true;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::AboutToWait => {
+                if active.is_none() {
+                    match rx.try_recv() {
+                        Ok(RenderCommand::Show {
+                            mut lines,
+                            single_frame,
+                            done,
+                        }) => {
+                            if lines.len() > MAX_LINES {
+                                eprintln!(
+                                    "Line count {} exceeds MAX_LINES ({}); truncating.",
+                                    lines.len(),
+                                    MAX_LINES
+                                );
+                                lines.truncate(MAX_LINES);
+                            }
+
+                            let window = Arc::new(
+                                WindowBuilder::new()
+                                    .with_title("wgpu: kinematic viewer")
+                                    .with_inner_size(PhysicalSize::new(1280, 720))
+                                    .build(target)
+                                    .unwrap(),
+                            );
+
+                            let surface = unsafe {
+                                std::mem::transmute::<wgpu::Surface, wgpu::Surface<'static>>(
+                                    instance.create_surface(window.clone()).unwrap(),
+                                )
+                            };
+
+                            let caps = surface.get_capabilities(&adapter);
+                            let size = window.inner_size();
+                            let format = caps.formats[0];
+                            let config = wgpu::SurfaceConfiguration {
+                                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                                format,
+                                width: size.width.max(1),
+                                height: size.height.max(1),
+                                present_mode: caps.present_modes[0],
+                                alpha_mode: caps.alpha_modes[0],
+                                view_formats: vec![],
+                                desired_maximum_frame_latency: 2,
+                            };
+                            surface.configure(&device, &config);
+
+                            let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("lines"),
+                                size: (MAX_LINES * std::mem::size_of::<Line>()) as u64,
+                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            queue.write_buffer(&line_buf, 0, bytemuck::cast_slice(&lines));
+
+                            let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("uniforms"),
+                                size: std::mem::size_of::<Uniforms>() as u64,
+                                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+
+                            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("bind"),
+                                layout: &layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: uni_buf.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: line_buf.as_entire_binding(),
+                                    },
+                                ],
+                            });
+
+                            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                label: Some("pipeline"),
+                                layout: Some(&pipe_layout),
+                                vertex: wgpu::VertexState {
+                                    module: &shader,
+                                    entry_point: "vs",
+                                    buffers: &[],
+                                },
+                                fragment: Some(wgpu::FragmentState {
+                                    module: &shader,
+                                    entry_point: "fs",
+                                    targets: &[Some(wgpu::ColorTargetState {
+                                        format,
+                                        blend: None,
+                                        write_mask: wgpu::ColorWrites::ALL,
+                                    })],
+                                }),
+                                primitive: wgpu::PrimitiveState::default(),
+                                depth_stencil: None,
+                                multisample: wgpu::MultisampleState::default(),
+                                multiview: None,
+                            });
+
+                            active = Some(ActiveRender {
+                                window,
+                                surface,
+                                config,
+                                _line_buf: line_buf,
+                                uni_buf,
+                                bind,
+                                pipeline,
+                                line_count: lines.len(),
+                                single_frame,
+                                rendered: false,
+                                done,
+                            });
+                        }
+                        Ok(RenderCommand::Shutdown) => target.exit(),
+                        Err(_) => {}
+                    }
+                }
+
+                if let Some(ar) = active.as_ref() {
+                    if ar.single_frame {
+                        if !ar.rendered {
+                            ar.window.request_redraw();
+                        }
+                    } else {
+                        ar.window.request_redraw();
+                    }
                 }
             }
             _ => {}

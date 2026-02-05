@@ -562,11 +562,7 @@ fn builtin_show() -> RtValue {
             _ => return Err("show expects unit `()`".into()),
         }
         let (system, constants) = ctx.builder.snapshot();
-        let solved = crate::gradient_solver::solve_system(&system, &constants);
-        if !solved.converged {
-            return Err("show: solver did not converge".into());
-        }
-        let lines = crate::render_model::build_render_lines(&system, &solved.node_transforms);
+        let lines = crate::render_model::build_render_lines_raw(&system, &constants);
         crate::renderer::render_once(lines);
         Ok(RtValue::Unit)
     }))
