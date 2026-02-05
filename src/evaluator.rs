@@ -1,4 +1,4 @@
-// This module is responsible for evaluation the AST and produce the initial unsolved model.
+// This module is responsible for evaluation the AST and produce the model.
 
 // AST definition
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,22 +52,22 @@ pub type Block = Program;
 
 // Evaluator
 
-use crate::model::{System, Unsolved, Value, Node, OperationType, NodeId, VarId};
-use std::{collections::HashMap, rc::Rc, fmt};
+use crate::model::{System, Node, OperationType, NodeId, VarId};
+use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
 #[derive(Clone)]
 pub enum RtValue {
-    Scalar(Value),     // Value::Const / Value::Var
-    Pose(NodeId),      // a reference to a node that represents a pose
-    Func(Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>), // unary, curried
+    Scalar(VarId, Option<f64>),  // (id, Some(v)) = constant, (id, None) = unknown
+    Pose(NodeId),
+    Func(Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>),
     Unit,
 }
 
 impl fmt::Debug for RtValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RtValue::Scalar(v) => write!(f, "Scalar({:?})", v),
+            RtValue::Scalar(vid, val) => write!(f, "Scalar({:?}, {:?})", vid, val),
             RtValue::Pose(id) => write!(f, "Pose({:?})", id),
             RtValue::Func(_) => write!(f, "Func(<function>)"),
             RtValue::Unit => write!(f, "Unit"),
@@ -81,6 +81,7 @@ pub struct Ctx {
     pub stack: Vec<RtValue>,
     pub builder: ModelBuilder,
     pub next_var: usize,
+    pub free_vars: HashSet<VarId>,
 }
 
 impl Ctx {
@@ -90,6 +91,7 @@ impl Ctx {
             stack: vec![],
             builder: ModelBuilder::new(),
             next_var: 0,
+            free_vars: HashSet::new(),
         }
     }
 
@@ -101,9 +103,10 @@ impl Ctx {
 }
 
 pub struct ModelBuilder {
-    nodes: Vec<Node<OperationType<Value>, ()>>,
+    nodes: Vec<Node>,
     node_names: HashMap<NodeId, String>,
     var_names: HashMap<VarId, String>,
+    constants: Vec<(VarId, f64)>,
 }
 
 impl ModelBuilder {
@@ -112,16 +115,21 @@ impl ModelBuilder {
             nodes: vec![],
             node_names: HashMap::new(),
             var_names: HashMap::new(),
+            constants: vec![],
         }
     }
 
-    pub fn push_named(&mut self, name: Option<String>, node: Node<OperationType<Value>, ()>) -> NodeId {
+    pub fn push_named(&mut self, name: Option<String>, node: Node) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(node);
         if let Some(n) = name {
             self.node_names.insert(id, n);
         }
         id
+    }
+
+    pub fn add_constant(&mut self, var_id: VarId, value: f64) {
+        self.constants.push((var_id, value));
     }
 
     pub fn name_var(&mut self, var_id: VarId, name: String) {
@@ -132,46 +140,58 @@ impl ModelBuilder {
         self.node_names.insert(node_id, name);
     }
 
-    pub fn finish(self) -> System<Unsolved> {
-        System::new_unsolved(self.nodes, self.node_names, self.var_names)
+    pub fn finish(self) -> (System, Vec<(VarId, f64)>) {
+        let system = System::new(self.nodes, self.node_names, self.var_names);
+        (system, self.constants)
+    }
+
+    pub fn snapshot(&self) -> (System, Vec<(VarId, f64)>) {
+        let system = System::new(
+            self.nodes.clone(),
+            self.node_names.clone(),
+            self.var_names.clone(),
+        );
+        (system, self.constants.clone())
+    }
+
+    pub fn set_constants(&mut self, constants: Vec<(VarId, f64)>) {
+        self.constants = constants;
     }
 }
 
 fn as_const(v: RtValue, what: &str) -> Result<f64, String> {
     match v {
-        RtValue::Scalar(Value::Const(_, x)) => Ok(x),
-        RtValue::Scalar(Value::Var(_)) => Err(format!("{what} must be a constant (got free variable)")),
+        RtValue::Scalar(_, Some(x)) => Ok(x),
+        RtValue::Scalar(_, None) => Err(format!("{what} must be a constant (got free variable)")),
         _ => Err(format!("{what} must be a scalar constant")),
     }
 }
 
-fn as_scalar(v: RtValue, what: &str) -> Result<Value, String> {
+fn as_scalar(v: RtValue, what: &str) -> Result<VarId, String> {
     match v {
-        RtValue::Scalar(s) => Ok(s),
+        RtValue::Scalar(vid, _) => Ok(vid),
         _ => Err(format!("{what} must be a scalar")),
     }
 }
 
 fn builtin_unknown() -> RtValue {
     RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
-        let v = Value::Var(ctx.fresh_var());
-        Ok(RtValue::Scalar(v))
+        let vid = ctx.fresh_var();
+        ctx.free_vars.insert(vid);
+        Ok(RtValue::Scalar(vid, None))
     }))
 }
 
 fn builtin_linear_translation() -> RtValue {
-    use std::rc::Rc;
-
     RtValue::Func(Rc::new(|_ctx, x| {
         let x = as_const(x, "x")?;
         Ok(RtValue::Func(Rc::new(move |_ctx, y| {
             let y = as_const(y, "y")?;
             Ok(RtValue::Func(Rc::new(move |_ctx, z| {
                 let z = as_const(z, "z")?;
-                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, value| {
+                Ok(RtValue::Func(Rc::new(move |_ctx: &mut Ctx, value| {
                     let dist = as_scalar(value, "value")?;
 
-                    // return: pose -> pose
                     Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
                         let base = match base {
                             RtValue::Pose(id) => id,
@@ -180,7 +200,7 @@ fn builtin_linear_translation() -> RtValue {
 
                         let op = OperationType::OneDofTrans {
                             axis: [x, y, z],
-                            dist: dist.clone(), // Const or Var allowed here
+                            dist,
                         };
 
                         let nid = ctx.builder.push_named(
@@ -197,8 +217,6 @@ fn builtin_linear_translation() -> RtValue {
 }
 
 fn builtin_one_dof_rotation() -> RtValue {
-    use std::rc::Rc;
-
     RtValue::Func(Rc::new(|_ctx, x| {
         let x = as_const(x, "x")?;
         Ok(RtValue::Func(Rc::new(move |_ctx, y| {
@@ -211,7 +229,7 @@ fn builtin_one_dof_rotation() -> RtValue {
                         _ => return Err(format!("one_dof_rotation expects a pose, but got {:?}", base)),
                     };
 
-                    let angle = Value::Free(ctx.fresh_var());
+                    let angle = ctx.fresh_var();
                     let op = OperationType::OneDofRot {
                         axis: [x, y, z],
                         angle,
@@ -230,8 +248,6 @@ fn builtin_one_dof_rotation() -> RtValue {
 }
 
 fn builtin_two_dof_translation() -> RtValue {
-    use std::rc::Rc;
-
     RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
@@ -239,8 +255,8 @@ fn builtin_two_dof_translation() -> RtValue {
         };
 
         let op = OperationType::TwoDofTrans {
-            a: Value::Free(ctx.fresh_var()),
-            b: Value::Free(ctx.fresh_var()),
+            a: ctx.fresh_var(),
+            b: ctx.fresh_var(),
         };
 
         let nid = ctx.builder.push_named(
@@ -253,8 +269,6 @@ fn builtin_two_dof_translation() -> RtValue {
 }
 
 fn builtin_three_dof_translation() -> RtValue {
-    use std::rc::Rc;
-
     RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
@@ -262,9 +276,9 @@ fn builtin_three_dof_translation() -> RtValue {
         };
 
         let op = OperationType::ThreeDofTrans {
-            a: Value::Free(ctx.fresh_var()),
-            b: Value::Free(ctx.fresh_var()),
-            c: Value::Free(ctx.fresh_var()),
+            a: ctx.fresh_var(),
+            b: ctx.fresh_var(),
+            c: ctx.fresh_var(),
         };
 
         let nid = ctx.builder.push_named(
@@ -277,8 +291,6 @@ fn builtin_three_dof_translation() -> RtValue {
 }
 
 fn builtin_two_dof_rotation() -> RtValue {
-    use std::rc::Rc;
-
     RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
@@ -286,8 +298,8 @@ fn builtin_two_dof_rotation() -> RtValue {
         };
 
         let op = OperationType::TwoDofRot {
-            a: Value::Free(ctx.fresh_var()),
-            b: Value::Free(ctx.fresh_var()),
+            a: ctx.fresh_var(),
+            b: ctx.fresh_var(),
         };
 
         let nid = ctx.builder.push_named(
@@ -300,8 +312,6 @@ fn builtin_two_dof_rotation() -> RtValue {
 }
 
 fn builtin_three_dof_rotation() -> RtValue {
-    use std::rc::Rc;
-
     RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
@@ -309,9 +319,9 @@ fn builtin_three_dof_rotation() -> RtValue {
         };
 
         let op = OperationType::ThreeDofRot {
-            a: Value::Free(ctx.fresh_var()),
-            b: Value::Free(ctx.fresh_var()),
-            c: Value::Free(ctx.fresh_var()),
+            a: ctx.fresh_var(),
+            b: ctx.fresh_var(),
+            c: ctx.fresh_var(),
         };
 
         let nid = ctx.builder.push_named(
@@ -324,10 +334,8 @@ fn builtin_three_dof_rotation() -> RtValue {
 }
 
 fn builtin_tx() -> RtValue {
-    use std::rc::Rc;
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
         let dist = as_scalar(value, "value")?;
-        let dist_captured = dist.clone();
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
@@ -335,7 +343,7 @@ fn builtin_tx() -> RtValue {
             };
             let op = OperationType::OneDofTrans {
                 axis: [1.0, 0.0, 0.0],
-                dist: dist_captured.clone(),
+                dist,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -344,10 +352,8 @@ fn builtin_tx() -> RtValue {
 }
 
 fn builtin_ty() -> RtValue {
-    use std::rc::Rc;
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
         let dist = as_scalar(value, "value")?;
-        let dist_captured = dist.clone();
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
@@ -355,7 +361,7 @@ fn builtin_ty() -> RtValue {
             };
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 1.0, 0.0],
-                dist: dist_captured.clone(),
+                dist,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -364,10 +370,8 @@ fn builtin_ty() -> RtValue {
 }
 
 fn builtin_tz() -> RtValue {
-    use std::rc::Rc;
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
         let dist = as_scalar(value, "value")?;
-        let dist_captured = dist.clone();
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
@@ -375,7 +379,7 @@ fn builtin_tz() -> RtValue {
             };
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 0.0, 1.0],
-                dist: dist_captured.clone(),
+                dist,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -384,10 +388,8 @@ fn builtin_tz() -> RtValue {
 }
 
 fn builtin_rx() -> RtValue {
-    use std::rc::Rc;
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
-        let angle_captured = angle.clone();
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
@@ -395,7 +397,7 @@ fn builtin_rx() -> RtValue {
             };
             let op = OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0],
-                angle: angle_captured.clone(),
+                angle,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -404,10 +406,8 @@ fn builtin_rx() -> RtValue {
 }
 
 fn builtin_ry() -> RtValue {
-    use std::rc::Rc;
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
-        let angle_captured = angle.clone();
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
@@ -415,7 +415,7 @@ fn builtin_ry() -> RtValue {
             };
             let op = OperationType::OneDofRot {
                 axis: [0.0, 1.0, 0.0],
-                angle: angle_captured.clone(),
+                angle,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -424,10 +424,8 @@ fn builtin_ry() -> RtValue {
 }
 
 fn builtin_rz() -> RtValue {
-    use std::rc::Rc;
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
-        let angle_captured = angle.clone();
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
@@ -435,7 +433,7 @@ fn builtin_rz() -> RtValue {
             };
             let op = OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
-                angle: angle_captured.clone(),
+                angle,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -453,7 +451,7 @@ fn builtin_txfree() -> RtValue {
         };
         let op = OperationType::OneDofTrans {
             axis: [1.0, 0.0, 0.0],
-            dist: Value::Free(ctx.fresh_var()),
+            dist: ctx.fresh_var(),
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -468,7 +466,7 @@ fn builtin_tyfree() -> RtValue {
         };
         let op = OperationType::OneDofTrans {
             axis: [0.0, 1.0, 0.0],
-            dist: Value::Free(ctx.fresh_var()),
+            dist: ctx.fresh_var(),
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -483,7 +481,7 @@ fn builtin_tzfree() -> RtValue {
         };
         let op = OperationType::OneDofTrans {
             axis: [0.0, 0.0, 1.0],
-            dist: Value::Free(ctx.fresh_var()),
+            dist: ctx.fresh_var(),
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -498,7 +496,7 @@ fn builtin_rxfree() -> RtValue {
         };
         let op = OperationType::OneDofRot {
             axis: [1.0, 0.0, 0.0],
-            angle: Value::Free(ctx.fresh_var()),
+            angle: ctx.fresh_var(),
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -513,7 +511,7 @@ fn builtin_ryfree() -> RtValue {
         };
         let op = OperationType::OneDofRot {
             axis: [0.0, 1.0, 0.0],
-            angle: Value::Free(ctx.fresh_var()),
+            angle: ctx.fresh_var(),
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -528,7 +526,7 @@ fn builtin_rzfree() -> RtValue {
         };
         let op = OperationType::OneDofRot {
             axis: [0.0, 0.0, 1.0],
-            angle: Value::Free(ctx.fresh_var()),
+            angle: ctx.fresh_var(),
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -536,8 +534,6 @@ fn builtin_rzfree() -> RtValue {
 }
 
 fn builtin_collapse() -> RtValue {
-    // collapse(operation1, operation2) - creates a position node with both operations as previous nodes
-    // Takes two operations (poses) and creates a position node where they converge
     RtValue::Func(Rc::new(|_ctx, op1| {
         Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op2| {
             let op1_id = match op1 {
@@ -548,21 +544,75 @@ fn builtin_collapse() -> RtValue {
                 RtValue::Pose(id) => id,
                 _ => return Err("collapse expects an operation (pose) as second argument".into()),
             };
-            
-            // Create a position node where both operations converge
+
             let pos_node = Node::Position {
-                pose: (),
                 previous: vec![op1_id, op2_id],
             };
-            
+
             let nid = ctx.builder.push_named(None, pos_node);
             Ok(RtValue::Pose(nid))
         })))
     }))
 }
 
+fn builtin_show() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Unit => {}
+            _ => return Err("show expects unit `()`".into()),
+        }
+        let (system, constants) = ctx.builder.snapshot();
+        let solved = crate::gradient_solver::solve_system(&system, &constants);
+        if !solved.converged {
+            return Err("show: solver did not converge".into());
+        }
+        let lines = crate::render_model::build_render_lines(&system, &solved.node_transforms);
+        crate::renderer::render_once(lines);
+        Ok(RtValue::Unit)
+    }))
+}
+
+fn builtin_solve() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Unit => {}
+            _ => return Err("solve expects unit `()`".into()),
+        }
+
+        let (system, constants) = ctx.builder.snapshot();
+        let filtered_constants: Vec<(VarId, f64)> = constants
+            .into_iter()
+            .filter(|(vid, _)| !ctx.free_vars.contains(vid))
+            .collect();
+
+        let solved = crate::gradient_solver::solve_system(&system, &filtered_constants);
+        if !solved.converged {
+            return Err("solve: solver did not converge".into());
+        }
+
+        let mut new_constants: Vec<(VarId, f64)> = solved
+            .values
+            .iter()
+            .map(|(&vid, &val)| (vid, val))
+            .collect();
+        new_constants.sort_by_key(|(vid, _)| vid.0);
+        ctx.builder.set_constants(new_constants);
+
+        for value in ctx.env.values_mut() {
+            if let RtValue::Scalar(vid, slot) = value {
+                if let Some(v) = solved.values.get(vid) {
+                    *slot = Some(*v);
+                }
+            }
+        }
+
+        println!("solve: converged ({} variables)", solved.values.len());
+        Ok(RtValue::Unit)
+    }))
+}
+
 fn define_origin(ctx: &mut Ctx) -> NodeId {
-    ctx.builder.push_named(Some("origin".into()), Node::Position { pose: (), previous: vec![] })
+    ctx.builder.push_named(Some("origin".into()), Node::Position { previous: vec![] })
 }
 
 pub fn initial_ctx() -> Ctx {
@@ -592,16 +642,16 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("ryfree".into(), builtin_ryfree());
     ctx.env.insert("rzfree".into(), builtin_rzfree());
     ctx.env.insert("collapse".into(), builtin_collapse());
+    ctx.env.insert("show".into(), builtin_show());
+    ctx.env.insert("solve".into(), builtin_solve());
 
     ctx
 }
 
-pub fn eval_to_unsolved(program: &Program) -> Result<System<Unsolved>, String> {
+pub fn eval_to_system(program: &Program) -> Result<(System, Vec<(VarId, f64)>), String> {
     let mut ctx = initial_ctx();
     eval_program(&mut ctx, program)?;
-    let sys = ctx.builder.finish();
-    sys.validate()?;
-    Ok(sys)
+    Ok(ctx.builder.finish())
 }
 
 pub fn eval_program(ctx: &mut Ctx, prog: &Program) -> Result<(), String> {
@@ -617,12 +667,8 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
             let val = eval_expr(ctx, &lb.node.value)?;
             let name = lb.node.name.name.clone();
 
-            // Name variables and nodes based on what's being bound
             match &val {
-                RtValue::Scalar(Value::Var(var_id)) => {
-                    ctx.builder.name_var(*var_id, name.clone());
-                }
-                RtValue::Scalar(Value::Const(var_id, _)) => {
+                RtValue::Scalar(var_id, _) => {
                     ctx.builder.name_var(*var_id, name.clone());
                 }
                 RtValue::Pose(node_id) => {
@@ -636,8 +682,6 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
         }
         Item::Expr(e) => {
             let val = eval_expr(ctx, e)?;
-            // In your "module"/stack-based regions, you likely want expressions to push.
-            // At top-level you might want to ignore, but pushing is useful for now.
             ctx.stack.push(val);
             Ok(())
         }
@@ -663,9 +707,6 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
                 return Err("rotate: stack underflow (need at least 3 elements)".into());
             }
             let len = ctx.stack.len();
-            // Rotate: a b c -> b c a (top is last)
-            // stack: [..., a, b, c] where c is top
-            // After: [..., b, c, a]
             let a = ctx.stack.remove(len - 3);
             ctx.stack.push(a);
             Ok(())
@@ -677,10 +718,10 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
     match &e.node {
         Expr::Literal(Literal::Number(x)) => {
             let var_id = ctx.fresh_var();
-            Ok(RtValue::Scalar(Value::Const(var_id, *x)))
+            ctx.builder.add_constant(var_id, *x);
+            Ok(RtValue::Scalar(var_id, Some(*x)))
         }
         Expr::Literal(Literal::String(_s)) => {
-            // If you need strings at runtime, add RtValue::Str(String).
             Err("strings not supported in runtime yet".into())
         }
         Expr::Literal(Literal::Unit) => Ok(RtValue::Unit),
@@ -689,8 +730,6 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             .ok_or_else(|| format!("unknown identifier '{}'", id.name)),
 
         Expr::Path(parts) => {
-            // Minimal: treat "a.b.c" as "a" for now, until you add modules.
-            // Better: implement Module(RtValue) and field lookup.
             if parts.len() == 1 {
                 let id = &parts[0];
                 ctx.env.get(&id.name).cloned()
@@ -703,7 +742,6 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
         Expr::StackTop => ctx.stack.pop().ok_or("stack underflow on '.'".into()),
 
         Expr::Lambda(param, body) => {
-            // Capture environment (simple capture-by-value)
             let captured_env = ctx.env.clone();
             let param_name = param.name.clone();
             let body = body.clone();
@@ -728,13 +766,9 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
         }
 
         Expr::Block(block_prog) => {
-            // Execute nested block in same ctx (shares stack/env/builder).
-            // If you want lexical scoping, snapshot env and restore.
             let saved_env = ctx.env.clone();
             eval_program(ctx, block_prog)?;
             ctx.env = saved_env;
-
-            // Return last stack value from the block, if any.
             ctx.stack.pop().ok_or("block produced no value".into())
         }
 
@@ -750,7 +784,8 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
                 InfixOp::Div => ax / bx,
             };
             let var_id = ctx.fresh_var();
-            Ok(RtValue::Scalar(Value::Const(var_id, out)))
+            ctx.builder.add_constant(var_id, out);
+            Ok(RtValue::Scalar(var_id, Some(out)))
         }
     }
 }
@@ -758,7 +793,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Node, OperationType, Value, NodeId, VarId};
+    use crate::model::{Node, OperationType, NodeId, VarId};
 
     fn sp<T>(node: T) -> S<T> {
         S {
@@ -793,7 +828,7 @@ mod tests {
     #[test]
     fn function_appends_local_stack_to_caller() {
         let mut ctx = Ctx::new();
-        ctx.stack.push(RtValue::Scalar(Value::Const(VarId(0), 10.0)));
+        ctx.stack.push(RtValue::Scalar(VarId(0), Some(10.0)));
 
         let lambda = Expr::Lambda(
             ident("x"),
@@ -809,11 +844,11 @@ mod tests {
 
         assert_eq!(ctx.stack.len(), 2, "caller stack + function result");
         match ctx.stack.pop().expect("function result") {
-            RtValue::Scalar(Value::Const(_, v)) => assert!((v - 3.0).abs() < 1e-9),
+            RtValue::Scalar(_, Some(v)) => assert!((v - 3.0).abs() < 1e-9),
             other => panic!("unexpected result value: {:?}", other),
         }
         match ctx.stack.pop().expect("caller value") {
-            RtValue::Scalar(Value::Const(_, v)) => assert!((v - 10.0).abs() < 1e-9),
+            RtValue::Scalar(_, Some(v)) => assert!((v - 10.0).abs() < 1e-9),
             other => panic!("unexpected caller value: {:?}", other),
         }
     }
@@ -827,33 +862,30 @@ let myVar = ?
 let myNode = tx ? origin
 "#;
         let program = dsl_parser::parse(source).expect("parse should succeed");
-        let system = eval_to_unsolved(&program).expect("eval should succeed");
+        let (system, _constants) = eval_to_system(&program).expect("eval should succeed");
 
-        // Check variable naming - myVar should be named
         assert!(system.var_names.values().any(|name| name == "myVar"),
                 "myVar should be in var_names");
 
-        // Check node naming - myNode should be named
         let my_node_found = system.node_names.values().any(|name| name == "myNode");
         assert!(my_node_found, "myNode should be named in the system");
 
-        // Origin should also be named
         let origin_found = system.node_names.values().any(|name| name == "origin");
         assert!(origin_found, "origin should be named in the system");
     }
 
     #[test]
-    fn builds_unsolved_model_with_free_translation() {
-        // let d = free ()
-        let free_call = apply(var("free"), unit());
-        let let_d = Item::Let(sp(LetBinding { name: ident("d"), value: free_call }));
+    fn builds_model_with_translation() {
+        // let d = unknown ()
+        let unknown_call = apply(var("unknown"), unit());
+        let let_d = Item::Let(sp(LetBinding { name: ident("d"), value: unknown_call }));
 
         // let move = linear_translation 1 0 0 d
         let lt = var("linear_translation");
         let lt1 = apply(lt, num(1.0));
         let lt2 = apply(lt1, num(0.0));
         let lt3 = apply(lt2, num(0.0));
-        let lt4 = apply(lt3, var("d")); // value argument: d (Var)
+        let lt4 = apply(lt3, var("d")); // value argument: d (unknown)
         let let_move = Item::Let(sp(LetBinding { name: ident("move"), value: lt4 }));
 
         // move origin
@@ -863,27 +895,28 @@ let myNode = tx ? origin
             items: vec![let_d, let_move, move_origin],
         };
 
-        let sys = eval_to_unsolved(&program).expect("eval_to_unsolved failed");
+        let (sys, _constants) = eval_to_system(&program).expect("eval_to_system failed");
 
         // We expect 2 nodes: origin position + one operation node
         assert_eq!(sys.nodes.len(), 2);
 
         // Node 0: origin position
         match &sys.nodes[0] {
-            Node::Position { pose: (), previous } => {
+            Node::Position { previous } => {
                 assert!(previous.is_empty());
             }
             other => panic!("expected origin Position node, got {:?}", other),
         }
 
-        // Node 1: operation one-dof translation with Var(0), previous = 0
+        // Node 1: operation one-dof translation, previous = 0
         match &sys.nodes[1] {
             Node::Operation { op_type, previous } => {
                 assert_eq!(*previous, NodeId(0));
                 match op_type {
                     OperationType::OneDofTrans { axis, dist } => {
                         assert_eq!(axis, &[1.0, 0.0, 0.0]);
-                        assert_eq!(dist, &Value::Var(VarId(0)));
+                        // dist is a VarId — the unknown created by `unknown()`
+                        assert_eq!(*dist, VarId(0));
                     }
                     other => panic!("expected OneDofTrans, got {:?}", other),
                 }

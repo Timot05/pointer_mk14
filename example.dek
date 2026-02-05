@@ -60,6 +60,10 @@ ry kneePitch knee
 ry -0.3490658504 pop
 let thighOrigin = tz 0.5 pop
 
+// Debug: show current structure
+solve ()
+show ()
+
 // Thigh piston
 ry -0.3 thighOrigin
 tz -0.08 pop
@@ -67,3 +71,5 @@ ryfree pop
 let thighPistonRod = tzfree pop
 ryfree thighPistonRod
 let thighPiston = collapse patellaOrigin pop
+
+show ()
