@@ -4,7 +4,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use crate::elements::Line;
+use crate::elements::{Line, Line2D};
 use winit::{
     dpi::PhysicalSize,
     event::{Event, WindowEvent},
@@ -24,6 +24,7 @@ struct Uniforms {
 }
 
 const MAX_LINES: usize = 4096;
+const MAX_LINES_2D: usize = 2048;
 
 const WGSL: &str = r#"
 struct Uniforms {
@@ -38,8 +39,15 @@ struct Line {
   color       : vec4<f32>,
 };
 
+struct Line2D {
+  origin_dmin : vec4<f32>,
+  dir_dmax    : vec4<f32>,
+  color       : vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> U : Uniforms;
 @group(0) @binding(1) var<storage, read> Lines : array<Line>;
+@group(0) @binding(2) var<storage, read> Lines2D : array<Line2D>;
 
 struct VsOut { @builtin(position) pos: vec4<f32> };
 
@@ -92,6 +100,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let smax  = U.rayparams.x;
   let fov   = U.rayparams.y;
   let n     = u32(U.rayparams.z);
+  let n2    = u32(U.rayparams.w);
 
   let frag = in.pos.xy;
   let uv = (frag - 0.5*res) / res.y;
@@ -103,7 +112,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let rd = normalize(forward + right*(uv.x*fov) + up*(uv.y*fov));
 
-  var col = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  var col = vec4<f32>(0.0, 0.0, 0.0, 0.0);
   for (var i: u32 = 0u; i < n; i = i + 1u) {
     let L = Lines[i];
     let lo   = L.origin_dmin.xyz;
@@ -115,18 +124,36 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if dist <= thick { col = L.color; break; }
   }
 
-  return col;
+  if col.a > 0.0 { return col; }
+
+  let p = uv;
+  for (var j: u32 = 0u; j < n2; j = j + 1u) {
+    let L2 = Lines2D[j];
+    let o = L2.origin_dmin.xy;
+    let dmin = L2.origin_dmin.w;
+    let d = normalize(L2.dir_dmax.xy);
+    let dmax = L2.dir_dmax.w;
+    let v = p - o;
+    let t = clamp(dot(v, d), dmin, dmax);
+    let q = o + d * t;
+    let dist = length(p - q);
+    if dist <= thick { return L2.color; }
+  }
+
+  return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
 "#;
 
 enum RenderCommand {
     Show {
         lines: Vec<Line>,
+        lines2d: Vec<Line2D>,
         single_frame: bool,
         done: mpsc::Sender<()>,
     },
     Frame {
         lines: Vec<Line>,
+        lines2d: Vec<Line2D>,
         done: mpsc::Sender<()>,
     },
     Shutdown,
@@ -148,28 +175,37 @@ pub fn shutdown_host() {
 }
 
 pub fn render(lines: Vec<Line>) {
-    render_via_host(lines, false);
+    render_via_host(lines, Vec::new(), false);
 }
 
 pub fn render_once(lines: Vec<Line>) {
-    render_via_host(lines, true);
+    render_via_host(lines, Vec::new(), true);
+}
+
+pub fn render_once_with_2d(lines: Vec<Line2D>) {
+    render_via_host(Vec::new(), lines, true);
 }
 
 pub fn render_frame(lines: Vec<Line>) {
+    render_frame_with_2d(lines, Vec::new());
+}
+
+pub fn render_frame_with_2d(lines: Vec<Line>, lines2d: Vec<Line2D>) {
     if let Some(tx) = HOST_TX.get() {
         let (done_tx, done_rx) = mpsc::channel();
-        let _ = tx.send(RenderCommand::Frame { lines, done: done_tx });
+        let _ = tx.send(RenderCommand::Frame { lines, lines2d, done: done_tx });
         let _ = done_rx.recv();
     } else {
         pollster::block_on(run(lines, true));
     }
 }
 
-fn render_via_host(lines: Vec<Line>, single_frame: bool) {
+fn render_via_host(lines: Vec<Line>, lines2d: Vec<Line2D>, single_frame: bool) {
     if let Some(tx) = HOST_TX.get() {
         let (done_tx, done_rx) = mpsc::channel();
         let _ = tx.send(RenderCommand::Show {
             lines,
+            lines2d,
             single_frame,
             done: done_tx,
         });
@@ -250,6 +286,13 @@ async fn run(mut lines: Vec<Line>, single_frame: bool) {
         mapped_at_creation: false,
     });
 
+    let line2d_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("lines2d"),
+        size: (MAX_LINES_2D * std::mem::size_of::<Line2D>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
     let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("uniforms"),
         size: std::mem::size_of::<Uniforms>() as u64,
@@ -280,6 +323,16 @@ async fn run(mut lines: Vec<Line>, single_frame: bool) {
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ],
     });
 
@@ -294,6 +347,10 @@ async fn run(mut lines: Vec<Line>, single_frame: bool) {
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: line_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: line2d_buf.as_entire_binding(),
             },
         ],
     });
@@ -437,10 +494,12 @@ struct ActiveRender {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     _line_buf: wgpu::Buffer,
+    _line2d_buf: wgpu::Buffer,
     uni_buf: wgpu::Buffer,
     bind: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
     line_count: usize,
+    line2d_count: usize,
     single_frame: bool,
     rendered: bool,
     done: mpsc::Sender<()>,
@@ -486,6 +545,16 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -556,7 +625,12 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                 0.008,
                             ],
                             cam_smin: [0.0, -2.0, -0.5, 0.0],
-                            rayparams: [100.0, 0.9, ar.line_count as f32, 0.0],
+                            rayparams: [
+                                100.0,
+                                0.9,
+                                ar.line_count as f32,
+                                ar.line2d_count as f32,
+                            ],
                         };
                         queue.write_buffer(&ar.uni_buf, 0, bytemuck::bytes_of(&uni));
 
@@ -617,6 +691,7 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                     match cmd {
                         RenderCommand::Show {
                             mut lines,
+                            mut lines2d,
                             single_frame,
                             done,
                         } => {
@@ -627,6 +702,14 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                     MAX_LINES
                                 );
                                 lines.truncate(MAX_LINES);
+                            }
+                            if lines2d.len() > MAX_LINES_2D {
+                                eprintln!(
+                                    "2D line count {} exceeds MAX_LINES_2D ({}); truncating.",
+                                    lines2d.len(),
+                                    MAX_LINES_2D
+                                );
+                                lines2d.truncate(MAX_LINES_2D);
                             }
 
                             let window = Arc::new(
@@ -666,6 +749,14 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                             });
                             queue.write_buffer(&line_buf, 0, bytemuck::cast_slice(&lines));
 
+                            let line2d_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                label: Some("lines2d"),
+                                size: (MAX_LINES_2D * std::mem::size_of::<Line2D>()) as u64,
+                                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                                mapped_at_creation: false,
+                            });
+                            queue.write_buffer(&line2d_buf, 0, bytemuck::cast_slice(&lines2d));
+
                             let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {
                                 label: Some("uniforms"),
                                 size: std::mem::size_of::<Uniforms>() as u64,
@@ -684,6 +775,10 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                     wgpu::BindGroupEntry {
                                         binding: 1,
                                         resource: line_buf.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 2,
+                                        resource: line2d_buf.as_entire_binding(),
                                     },
                                 ],
                             });
@@ -716,10 +811,12 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                 surface,
                                 config,
                                 _line_buf: line_buf,
+                                _line2d_buf: line2d_buf,
                                 uni_buf,
                                 bind,
                                 pipeline,
                                 line_count: lines.len(),
+                                line2d_count: lines2d.len(),
                                 single_frame,
                                 rendered: false,
                                 done,
@@ -727,7 +824,7 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                 needs_redraw: true,
                             });
                         }
-                        RenderCommand::Frame { mut lines, done } => {
+                        RenderCommand::Frame { mut lines, mut lines2d, done } => {
                             if lines.len() > MAX_LINES {
                                 eprintln!(
                                     "Line count {} exceeds MAX_LINES ({}); truncating.",
@@ -736,10 +833,20 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                 );
                                 lines.truncate(MAX_LINES);
                             }
+                            if lines2d.len() > MAX_LINES_2D {
+                                eprintln!(
+                                    "2D line count {} exceeds MAX_LINES_2D ({}); truncating.",
+                                    lines2d.len(),
+                                    MAX_LINES_2D
+                                );
+                                lines2d.truncate(MAX_LINES_2D);
+                            }
 
                             if let Some(ar) = active.as_mut() {
                                 ar.line_count = lines.len();
                                 queue.write_buffer(&ar._line_buf, 0, bytemuck::cast_slice(&lines));
+                                ar.line2d_count = lines2d.len();
+                                queue.write_buffer(&ar._line2d_buf, 0, bytemuck::cast_slice(&lines2d));
                                 ar.frame_done = Some(done);
                                 ar.needs_redraw = true;
                             } else {
@@ -781,6 +888,14 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                 });
                                 queue.write_buffer(&line_buf, 0, bytemuck::cast_slice(&lines));
 
+                                let line2d_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                    label: Some("lines2d"),
+                                    size: (MAX_LINES_2D * std::mem::size_of::<Line2D>()) as u64,
+                                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                                    mapped_at_creation: false,
+                                });
+                                queue.write_buffer(&line2d_buf, 0, bytemuck::cast_slice(&lines2d));
+
                                 let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {
                                     label: Some("uniforms"),
                                     size: std::mem::size_of::<Uniforms>() as u64,
@@ -799,6 +914,10 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                         wgpu::BindGroupEntry {
                                             binding: 1,
                                             resource: line_buf.as_entire_binding(),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 2,
+                                            resource: line2d_buf.as_entire_binding(),
                                         },
                                     ],
                                 });
@@ -832,10 +951,12 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                     surface,
                                     config,
                                     _line_buf: line_buf,
+                                    _line2d_buf: line2d_buf,
                                     uni_buf,
                                     bind,
                                     pipeline,
                                     line_count: lines.len(),
+                                    line2d_count: lines2d.len(),
                                     single_frame: false,
                                     rendered: false,
                                     done: done_for_close,

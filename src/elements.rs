@@ -8,6 +8,14 @@ pub struct Line {
     pub color: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+pub struct Line2D {
+    pub origin_dmin: [f32; 4],
+    pub dir_dmax: [f32; 4],
+    pub color: [f32; 4],
+}
+
 pub fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
     [v[0] / len, v[1] / len, v[2] / len]
@@ -49,4 +57,21 @@ pub fn rot(axis: [f32; 3], angle: f32) -> [[f32; 3]; 3] {
         [t * a[0] * a[1] - s * a[2], t * a[1] * a[1] + c,        t * a[1] * a[2] + s * a[0]],
         [t * a[0] * a[2] + s * a[1], t * a[1] * a[2] - s * a[0], t * a[2] * a[2] + c],
     ]
+}
+
+/// 2D axes in screen space centered at `origin` with given `size`.
+/// X = red, Y = green.
+pub fn axes2d(origin: [f32; 2], size: f32) -> Vec<Line2D> {
+    let colors = [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+    ];
+    let dirs = [[1.0, 0.0], [0.0, 1.0]];
+    (0..2)
+        .map(|i| Line2D {
+            origin_dmin: [origin[0], origin[1], 0.0, 0.0],
+            dir_dmax: [dirs[i][0], dirs[i][1], 0.0, size],
+            color: colors[i],
+        })
+        .collect()
 }

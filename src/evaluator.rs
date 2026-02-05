@@ -32,6 +32,8 @@ pub enum Expr {
     Lambda(Ident, Box<S<Expr>>), // unnary lambda
     Apply(Box<S<Expr>>, Box<S<Expr>>), // unary application
     Block(Block),
+    List(Vec<S<Expr>>),
+    Tuple(Vec<S<Expr>>),
     Infix { lhs: Box<S<Expr>>, rhs: Box<S<Expr>>, op: InfixOp },
 }
 
@@ -52,6 +54,7 @@ pub type Block = Program;
 
 // Evaluator
 
+use crate::elements::axes2d;
 use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef};
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
@@ -61,6 +64,8 @@ pub enum RtValue {
     Scalar(VarId, Option<f64>, Option<String>),  // (id, Some(v)) = constant, (id, None) = unknown
     Pose(NodeId),
     Func(Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>),
+    List(Vec<RtValue>),
+    Tuple(Vec<RtValue>),
     Unit,
 }
 
@@ -70,6 +75,8 @@ impl fmt::Debug for RtValue {
             RtValue::Scalar(vid, val, name) => write!(f, "Scalar({:?}, {:?}, {:?})", vid, val, name),
             RtValue::Pose(id) => write!(f, "Pose({:?})", id),
             RtValue::Func(_) => write!(f, "Func(<function>)"),
+            RtValue::List(items) => write!(f, "List(len={})", items.len()),
+            RtValue::Tuple(items) => write!(f, "Tuple(len={})", items.len()),
             RtValue::Unit => write!(f, "Unit"),
         }
     }
@@ -632,6 +639,128 @@ fn builtin_show_frame() -> RtValue {
     }))
 }
 
+fn builtin_plot() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value: RtValue| {
+        let RtValue::List(points) = value else {
+            return Err("plot expects a list of (x, y) tuples".into());
+        };
+        let mut lines2d = axes2d([0.0, 0.0], 0.8);
+        let mut prev: Option<[f32; 2]> = None;
+        for point in points {
+            let RtValue::Tuple(items) = point else {
+                return Err("plot expects a list of (x, y) tuples".into());
+            };
+            if items.len() != 2 {
+                return Err("plot expects 2-tuples".into());
+            }
+            let x = scalar_value(&items[0])?;
+            let y = scalar_value(&items[1])?;
+            let p = [x as f32, y as f32];
+            if let Some(prev_p) = prev {
+                if let Some(line) = line2d_from_points(prev_p, p) {
+                    lines2d.push(line);
+                }
+            }
+            prev = Some(p);
+        }
+        crate::renderer::render_once_with_2d(lines2d);
+        Ok(RtValue::Unit)
+    }))
+}
+
+fn builtin_len() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
+        let RtValue::List(items) = value else {
+            return Err("len expects a list".into());
+        };
+        let var_id = ctx.fresh_var();
+        let n = items.len() as f64;
+        ctx.builder.add_constant(var_id, n);
+        Ok(RtValue::Scalar(var_id, Some(n), None))
+    }))
+}
+
+fn builtin_head() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value: RtValue| {
+        let RtValue::List(items) = value else {
+            return Err("head expects a list".into());
+        };
+        items.into_iter().next().ok_or("head: empty list".into())
+    }))
+}
+
+fn builtin_tail() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value: RtValue| {
+        let RtValue::List(items) = value else {
+            return Err("tail expects a list".into());
+        };
+        if items.is_empty() {
+            return Err("tail: empty list".into());
+        }
+        Ok(RtValue::List(items.into_iter().skip(1).collect()))
+    }))
+}
+
+fn builtin_nth() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, list| {
+        let RtValue::List(items) = list else {
+            return Err("nth expects a list".into());
+        };
+        Ok(RtValue::Func(Rc::new(move |_ctx: &mut Ctx, idx| {
+            let idx = as_const(idx, "index")?;
+            let i = idx as isize;
+            if i < 0 || (i as usize) >= items.len() {
+                return Err("nth: index out of bounds".into());
+            }
+            Ok(items[i as usize].clone())
+        })))
+    }))
+}
+
+fn builtin_map() -> RtValue {
+    RtValue::Func(Rc::new(|ctx: &mut Ctx, func| {
+        let RtValue::Func(f) = func else {
+            return Err("map expects a function".into());
+        };
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, list| {
+            let RtValue::List(items) = list else {
+                return Err("map expects a list".into());
+            };
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(f(ctx, item)?);
+            }
+            Ok(RtValue::List(out))
+        })))
+    }))
+}
+
+fn builtin_fold() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, func| {
+        let RtValue::Func(f) = func else {
+            return Err("fold expects a function".into());
+        };
+        let f_outer = f.clone();
+        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, init| {
+            let f_inner = f_outer.clone();
+            Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, list| {
+                let RtValue::List(items) = list else {
+                    return Err("fold expects a list".into());
+                };
+                let mut acc = init.clone();
+                for item in items {
+                    let step = f_inner(ctx, acc)?;
+                    let RtValue::Func(step2) = step else {
+                        return Err("fold expects a curried function".into());
+                    };
+                    acc = step2(ctx, item)?;
+                }
+                Ok(acc)
+            })))
+        })))
+    }))
+}
+
 fn builtin_solve() -> RtValue {
     RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
         match value {
@@ -702,6 +831,28 @@ fn build_value_map(ctx: &Ctx, constants: &[(VarId, f64)]) -> HashMap<VarId, f64>
         }
     }
     values
+}
+
+fn scalar_value(value: &RtValue) -> Result<f64, String> {
+    match value {
+        RtValue::Scalar(_, Some(v), _) => Ok(*v),
+        RtValue::Scalar(_, None, _) => Err("plot: value is not resolved".into()),
+        _ => Err("plot: expected scalar".into()),
+    }
+}
+
+fn line2d_from_points(start: [f32; 2], end: [f32; 2]) -> Option<crate::elements::Line2D> {
+    let dir = [end[0] - start[0], end[1] - start[1]];
+    let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+    if len < 1e-6 {
+        return None;
+    }
+    let ndir = [dir[0] / len, dir[1] / len];
+    Some(crate::elements::Line2D {
+        origin_dmin: [start[0], start[1], 0.0, 0.0],
+        dir_dmax: [ndir[0], ndir[1], 0.0, len],
+        color: [0.9, 0.9, 0.2, 1.0],
+    })
 }
 
 fn resolve_system(system: &System, name_map: &HashMap<String, VarId>) -> Result<System, String> {
@@ -798,6 +949,13 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("show_frame".into(), builtin_show_frame());
+    ctx.env.insert("plot".into(), builtin_plot());
+    ctx.env.insert("len".into(), builtin_len());
+    ctx.env.insert("head".into(), builtin_head());
+    ctx.env.insert("tail".into(), builtin_tail());
+    ctx.env.insert("nth".into(), builtin_nth());
+    ctx.env.insert("map".into(), builtin_map());
+    ctx.env.insert("fold".into(), builtin_fold());
     ctx.env.insert("solve".into(), builtin_solve());
 
     ctx
@@ -929,6 +1087,20 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             eval_program(ctx, block_prog)?;
             ctx.env = saved_env;
             ctx.stack.pop().ok_or("block produced no value".into())
+        }
+        Expr::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(eval_expr(ctx, item)?);
+            }
+            Ok(RtValue::List(values))
+        }
+        Expr::Tuple(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(eval_expr(ctx, item)?);
+            }
+            Ok(RtValue::Tuple(values))
         }
 
         Expr::Infix { lhs, rhs, op } => {
