@@ -464,7 +464,7 @@ impl Parser {
                     }
 
                     let start_span = self.get_current_span();
-                    let expr = self.parse_expr()?;
+                    let expr = self.parse_binary_expr()?;
                     let end_span = self.get_current_span();
                     items.push(S { node: expr, span: Span { start: start_span.start, end: end_span.end } });
 
@@ -770,6 +770,54 @@ mod tests {
             } else {
                 panic!("Expected Apply expression");
             }
+        }
+    }
+
+    #[test]
+    fn test_parse_list_literal() {
+        let input = "let xs = [1 2 3]";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        let Item::Let(binding) = &program.items[0] else {
+            panic!("Expected Let item");
+        };
+        match &binding.node.value.node {
+            Expr::List(items) => assert_eq!(items.len(), 3),
+            other => panic!("Expected List, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_tuple_literal() {
+        let input = "let p = (1, 2)";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        let Item::Let(binding) = &program.items[0] else {
+            panic!("Expected Let item");
+        };
+        match &binding.node.value.node {
+            Expr::Tuple(items) => assert_eq!(items.len(), 2),
+            other => panic!("Expected Tuple, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_paren_grouping_not_tuple() {
+        let input = "let x = (1)";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        let Item::Let(binding) = &program.items[0] else {
+            panic!("Expected Let item");
+        };
+        match &binding.node.value.node {
+            Expr::Literal(Literal::Number(n)) => assert!((*n - 1.0).abs() < 1e-9),
+            other => panic!("Expected grouped literal, got {:?}", other),
         }
     }
 }
