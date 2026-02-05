@@ -125,6 +125,10 @@ enum RenderCommand {
         single_frame: bool,
         done: mpsc::Sender<()>,
     },
+    Frame {
+        lines: Vec<Line>,
+        done: mpsc::Sender<()>,
+    },
     Shutdown,
 }
 
@@ -149,6 +153,16 @@ pub fn render(lines: Vec<Line>) {
 
 pub fn render_once(lines: Vec<Line>) {
     render_via_host(lines, true);
+}
+
+pub fn render_frame(lines: Vec<Line>) {
+    if let Some(tx) = HOST_TX.get() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let _ = tx.send(RenderCommand::Frame { lines, done: done_tx });
+        let _ = done_rx.recv();
+    } else {
+        pollster::block_on(run(lines, true));
+    }
 }
 
 fn render_via_host(lines: Vec<Line>, single_frame: bool) {
@@ -430,6 +444,8 @@ struct ActiveRender {
     single_frame: bool,
     rendered: bool,
     done: mpsc::Sender<()>,
+    frame_done: Option<mpsc::Sender<()>>,
+    needs_redraw: bool,
 }
 
 async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
@@ -587,18 +603,23 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                         if ar.single_frame {
                             ar.rendered = true;
                         }
+
+                        if let Some(done) = ar.frame_done.take() {
+                            let _ = done.send(());
+                            ar.needs_redraw = false;
+                        }
                     }
                 }
                 _ => {}
             },
             Event::AboutToWait => {
-                if active.is_none() {
-                    match rx.try_recv() {
-                        Ok(RenderCommand::Show {
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        RenderCommand::Show {
                             mut lines,
                             single_frame,
                             done,
-                        }) => {
+                        } => {
                             if lines.len() > MAX_LINES {
                                 eprintln!(
                                     "Line count {} exceeds MAX_LINES ({}); truncating.",
@@ -702,19 +723,133 @@ async fn run_host_async(rx: mpsc::Receiver<RenderCommand>) {
                                 single_frame,
                                 rendered: false,
                                 done,
+                                frame_done: None,
+                                needs_redraw: true,
                             });
                         }
-                        Ok(RenderCommand::Shutdown) => target.exit(),
-                        Err(_) => {}
+                        RenderCommand::Frame { mut lines, done } => {
+                            if lines.len() > MAX_LINES {
+                                eprintln!(
+                                    "Line count {} exceeds MAX_LINES ({}); truncating.",
+                                    lines.len(),
+                                    MAX_LINES
+                                );
+                                lines.truncate(MAX_LINES);
+                            }
+
+                            if let Some(ar) = active.as_mut() {
+                                ar.line_count = lines.len();
+                                queue.write_buffer(&ar._line_buf, 0, bytemuck::cast_slice(&lines));
+                                ar.frame_done = Some(done);
+                                ar.needs_redraw = true;
+                            } else {
+                                // Create a new window and keep it open for subsequent frames.
+                                let window = Arc::new(
+                                    WindowBuilder::new()
+                                        .with_title("wgpu: kinematic viewer")
+                                        .with_inner_size(PhysicalSize::new(1280, 720))
+                                        .build(target)
+                                        .unwrap(),
+                                );
+
+                                let surface = unsafe {
+                                    std::mem::transmute::<wgpu::Surface, wgpu::Surface<'static>>(
+                                        instance.create_surface(window.clone()).unwrap(),
+                                    )
+                                };
+
+                                let caps = surface.get_capabilities(&adapter);
+                                let size = window.inner_size();
+                                let format = caps.formats[0];
+                                let config = wgpu::SurfaceConfiguration {
+                                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                                    format,
+                                    width: size.width.max(1),
+                                    height: size.height.max(1),
+                                    present_mode: caps.present_modes[0],
+                                    alpha_mode: caps.alpha_modes[0],
+                                    view_formats: vec![],
+                                    desired_maximum_frame_latency: 2,
+                                };
+                                surface.configure(&device, &config);
+
+                                let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                    label: Some("lines"),
+                                    size: (MAX_LINES * std::mem::size_of::<Line>()) as u64,
+                                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                                    mapped_at_creation: false,
+                                });
+                                queue.write_buffer(&line_buf, 0, bytemuck::cast_slice(&lines));
+
+                                let uni_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                                    label: Some("uniforms"),
+                                    size: std::mem::size_of::<Uniforms>() as u64,
+                                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                                    mapped_at_creation: false,
+                                });
+
+                                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some("bind"),
+                                    layout: &layout,
+                                    entries: &[
+                                        wgpu::BindGroupEntry {
+                                            binding: 0,
+                                            resource: uni_buf.as_entire_binding(),
+                                        },
+                                        wgpu::BindGroupEntry {
+                                            binding: 1,
+                                            resource: line_buf.as_entire_binding(),
+                                        },
+                                    ],
+                                });
+
+                                let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                                    label: Some("pipeline"),
+                                    layout: Some(&pipe_layout),
+                                    vertex: wgpu::VertexState {
+                                        module: &shader,
+                                        entry_point: "vs",
+                                        buffers: &[],
+                                    },
+                                    fragment: Some(wgpu::FragmentState {
+                                        module: &shader,
+                                        entry_point: "fs",
+                                        targets: &[Some(wgpu::ColorTargetState {
+                                            format,
+                                            blend: None,
+                                            write_mask: wgpu::ColorWrites::ALL,
+                                        })],
+                                    }),
+                                    primitive: wgpu::PrimitiveState::default(),
+                                    depth_stencil: None,
+                                    multisample: wgpu::MultisampleState::default(),
+                                    multiview: None,
+                                });
+
+                                let done_for_close = done.clone();
+                                active = Some(ActiveRender {
+                                    window,
+                                    surface,
+                                    config,
+                                    _line_buf: line_buf,
+                                    uni_buf,
+                                    bind,
+                                    pipeline,
+                                    line_count: lines.len(),
+                                    single_frame: false,
+                                    rendered: false,
+                                    done: done_for_close,
+                                    frame_done: Some(done),
+                                    needs_redraw: true,
+                                });
+                            }
+                        }
+                        RenderCommand::Shutdown => target.exit(),
                     }
                 }
 
                 if let Some(ar) = active.as_ref() {
-                    if ar.single_frame {
-                        if !ar.rendered {
-                            ar.window.request_redraw();
-                        }
-                    } else {
+                    if ar.needs_redraw || (!ar.single_frame && !ar.rendered) {
                         ar.window.request_redraw();
                     }
                 }

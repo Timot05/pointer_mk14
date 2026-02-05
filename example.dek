@@ -68,9 +68,483 @@ let thighPistonRod = tzfree pop
 ryfree thighPistonRod
 let thighPiston = collapse patellaOrigin pop
 
+// show_frame can be called in a user-defined loop if desired
+let kneePitch = 0.000000
 solve ()
-show ()
+show_frame ()
 
-let kneePitch = 0.4
+let kneePitch = 0.006723
 solve ()
-show ()
+show_frame ()
+
+let kneePitch = 0.013445
+solve ()
+show_frame ()
+
+let kneePitch = 0.020168
+solve ()
+show_frame ()
+
+let kneePitch = 0.026891
+solve ()
+show_frame ()
+
+let kneePitch = 0.033613
+solve ()
+show_frame ()
+
+let kneePitch = 0.040336
+solve ()
+show_frame ()
+
+let kneePitch = 0.047059
+solve ()
+show_frame ()
+
+let kneePitch = 0.053782
+solve ()
+show_frame ()
+
+let kneePitch = 0.060504
+solve ()
+show_frame ()
+
+let kneePitch = 0.067227
+solve ()
+show_frame ()
+
+let kneePitch = 0.073950
+solve ()
+show_frame ()
+
+let kneePitch = 0.080672
+solve ()
+show_frame ()
+
+let kneePitch = 0.087395
+solve ()
+show_frame ()
+
+let kneePitch = 0.094118
+solve ()
+show_frame ()
+
+let kneePitch = 0.100840
+solve ()
+show_frame ()
+
+let kneePitch = 0.107563
+solve ()
+show_frame ()
+
+let kneePitch = 0.114286
+solve ()
+show_frame ()
+
+let kneePitch = 0.121008
+solve ()
+show_frame ()
+
+let kneePitch = 0.127731
+solve ()
+show_frame ()
+
+let kneePitch = 0.134454
+solve ()
+show_frame ()
+
+let kneePitch = 0.141176
+solve ()
+show_frame ()
+
+let kneePitch = 0.147899
+solve ()
+show_frame ()
+
+let kneePitch = 0.154622
+solve ()
+show_frame ()
+
+let kneePitch = 0.161345
+solve ()
+show_frame ()
+
+let kneePitch = 0.168067
+solve ()
+show_frame ()
+
+let kneePitch = 0.174790
+solve ()
+show_frame ()
+
+let kneePitch = 0.181513
+solve ()
+show_frame ()
+
+let kneePitch = 0.188235
+solve ()
+show_frame ()
+
+let kneePitch = 0.194958
+solve ()
+show_frame ()
+
+let kneePitch = 0.201681
+solve ()
+show_frame ()
+
+let kneePitch = 0.208403
+solve ()
+show_frame ()
+
+let kneePitch = 0.215126
+solve ()
+show_frame ()
+
+let kneePitch = 0.221849
+solve ()
+show_frame ()
+
+let kneePitch = 0.228571
+solve ()
+show_frame ()
+
+let kneePitch = 0.235294
+solve ()
+show_frame ()
+
+let kneePitch = 0.242017
+solve ()
+show_frame ()
+
+let kneePitch = 0.248739
+solve ()
+show_frame ()
+
+let kneePitch = 0.255462
+solve ()
+show_frame ()
+
+let kneePitch = 0.262185
+solve ()
+show_frame ()
+
+let kneePitch = 0.268908
+solve ()
+show_frame ()
+
+let kneePitch = 0.275630
+solve ()
+show_frame ()
+
+let kneePitch = 0.282353
+solve ()
+show_frame ()
+
+let kneePitch = 0.289076
+solve ()
+show_frame ()
+
+let kneePitch = 0.295798
+solve ()
+show_frame ()
+
+let kneePitch = 0.302521
+solve ()
+show_frame ()
+
+let kneePitch = 0.309244
+solve ()
+show_frame ()
+
+let kneePitch = 0.315966
+solve ()
+show_frame ()
+
+let kneePitch = 0.322689
+solve ()
+show_frame ()
+
+let kneePitch = 0.329412
+solve ()
+show_frame ()
+
+let kneePitch = 0.336134
+solve ()
+show_frame ()
+
+let kneePitch = 0.342857
+solve ()
+show_frame ()
+
+let kneePitch = 0.349580
+solve ()
+show_frame ()
+
+let kneePitch = 0.356303
+solve ()
+show_frame ()
+
+let kneePitch = 0.363025
+solve ()
+show_frame ()
+
+let kneePitch = 0.369748
+solve ()
+show_frame ()
+
+let kneePitch = 0.376471
+solve ()
+show_frame ()
+
+let kneePitch = 0.383193
+solve ()
+show_frame ()
+
+let kneePitch = 0.389916
+solve ()
+show_frame ()
+
+let kneePitch = 0.396639
+solve ()
+show_frame ()
+
+let kneePitch = 0.403361
+solve ()
+show_frame ()
+
+let kneePitch = 0.410084
+solve ()
+show_frame ()
+
+let kneePitch = 0.416807
+solve ()
+show_frame ()
+
+let kneePitch = 0.423529
+solve ()
+show_frame ()
+
+let kneePitch = 0.430252
+solve ()
+show_frame ()
+
+let kneePitch = 0.436975
+solve ()
+show_frame ()
+
+let kneePitch = 0.443697
+solve ()
+show_frame ()
+
+let kneePitch = 0.450420
+solve ()
+show_frame ()
+
+let kneePitch = 0.457143
+solve ()
+show_frame ()
+
+let kneePitch = 0.463866
+solve ()
+show_frame ()
+
+let kneePitch = 0.470588
+solve ()
+show_frame ()
+
+let kneePitch = 0.477311
+solve ()
+show_frame ()
+
+let kneePitch = 0.484034
+solve ()
+show_frame ()
+
+let kneePitch = 0.490756
+solve ()
+show_frame ()
+
+let kneePitch = 0.497479
+solve ()
+show_frame ()
+
+let kneePitch = 0.504202
+solve ()
+show_frame ()
+
+let kneePitch = 0.510924
+solve ()
+show_frame ()
+
+let kneePitch = 0.517647
+solve ()
+show_frame ()
+
+let kneePitch = 0.524370
+solve ()
+show_frame ()
+
+let kneePitch = 0.531092
+solve ()
+show_frame ()
+
+let kneePitch = 0.537815
+solve ()
+show_frame ()
+
+let kneePitch = 0.544538
+solve ()
+show_frame ()
+
+let kneePitch = 0.551261
+solve ()
+show_frame ()
+
+let kneePitch = 0.557983
+solve ()
+show_frame ()
+
+let kneePitch = 0.564706
+solve ()
+show_frame ()
+
+let kneePitch = 0.571429
+solve ()
+show_frame ()
+
+let kneePitch = 0.578151
+solve ()
+show_frame ()
+
+let kneePitch = 0.584874
+solve ()
+show_frame ()
+
+let kneePitch = 0.591597
+solve ()
+show_frame ()
+
+let kneePitch = 0.598319
+solve ()
+show_frame ()
+
+let kneePitch = 0.605042
+solve ()
+show_frame ()
+
+let kneePitch = 0.611765
+solve ()
+show_frame ()
+
+let kneePitch = 0.618487
+solve ()
+show_frame ()
+
+let kneePitch = 0.625210
+solve ()
+show_frame ()
+
+let kneePitch = 0.631933
+solve ()
+show_frame ()
+
+let kneePitch = 0.638655
+solve ()
+show_frame ()
+
+let kneePitch = 0.645378
+solve ()
+show_frame ()
+
+let kneePitch = 0.652101
+solve ()
+show_frame ()
+
+let kneePitch = 0.658824
+solve ()
+show_frame ()
+
+let kneePitch = 0.665546
+solve ()
+show_frame ()
+
+let kneePitch = 0.672269
+solve ()
+show_frame ()
+
+let kneePitch = 0.678992
+solve ()
+show_frame ()
+
+let kneePitch = 0.685714
+solve ()
+show_frame ()
+
+let kneePitch = 0.692437
+solve ()
+show_frame ()
+
+let kneePitch = 0.699160
+solve ()
+show_frame ()
+
+let kneePitch = 0.705882
+solve ()
+show_frame ()
+
+let kneePitch = 0.712605
+solve ()
+show_frame ()
+
+let kneePitch = 0.719328
+solve ()
+show_frame ()
+
+let kneePitch = 0.726050
+solve ()
+show_frame ()
+
+let kneePitch = 0.732773
+solve ()
+show_frame ()
+
+let kneePitch = 0.739496
+solve ()
+show_frame ()
+
+let kneePitch = 0.746218
+solve ()
+show_frame ()
+
+let kneePitch = 0.752941
+solve ()
+show_frame ()
+
+let kneePitch = 0.759664
+solve ()
+show_frame ()
+
+let kneePitch = 0.766387
+solve ()
+show_frame ()
+
+let kneePitch = 0.773109
+solve ()
+show_frame ()
+
+let kneePitch = 0.779832
+solve ()
+show_frame ()
+
+let kneePitch = 0.786555
+solve ()
+show_frame ()
+
+let kneePitch = 0.793277
+solve ()
+show_frame ()
+
+let kneePitch = 0.800000
+solve ()
+show_frame ()

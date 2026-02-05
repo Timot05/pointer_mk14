@@ -32,15 +32,11 @@ pub fn build_render_lines(system: &System, transforms: &[RigidTransform]) -> Vec
     lines
 }
 
-pub fn build_render_lines_raw(system: &System, constants: &[(VarId, f64)]) -> Vec<Line> {
+pub fn build_render_lines_values(system: &System, values: &HashMap<VarId, f64>) -> Vec<Line> {
     let nodes = &system.nodes;
     let chains: Vec<_> = (0..nodes.len()).map(|i| build_chain(nodes, i)).collect();
 
-    let constant_map: HashMap<VarId, f64> = constants.iter().cloned().collect();
-    let var_ids: Vec<VarId> = collect_all_var_ids(system)
-        .into_iter()
-        .filter(|vid| !constant_map.contains_key(vid))
-        .collect();
+    let var_ids: Vec<VarId> = collect_all_var_ids(system);
     let var_map: HashMap<VarId, usize> = var_ids
         .iter()
         .copied()
@@ -52,13 +48,12 @@ pub fn build_render_lines_raw(system: &System, constants: &[(VarId, f64)]) -> Ve
     let zero_values = vec![0.0; var_ids.len() + pos_map.len() * 6];
 
     let get_value = |var_id: VarId| -> Dual {
-        if let Some(&v) = constant_map.get(&var_id) {
-            Dual::constant(v)
-        } else if let Some(&idx) = var_map.get(&var_id) {
-            Dual::constant(zero_values[idx])
-        } else {
-            Dual::constant(0.0)
-        }
+        values
+            .get(&var_id)
+            .copied()
+            .map(Dual::constant)
+            .or_else(|| var_map.get(&var_id).map(|&idx| Dual::constant(zero_values[idx])))
+            .unwrap_or_else(|| Dual::constant(0.0))
     };
 
     let get_position = |node_id: usize| -> RigidTransform {
