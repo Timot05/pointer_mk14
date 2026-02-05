@@ -7,19 +7,25 @@ pub struct NodeId(pub usize);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VarId(pub usize);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VarRef {
+    Id(VarId),
+    Name(String),
+}
+
 // -------------------------------------------------------------------------
-// Operation types — always reference VarId directly
+// Operation types — reference VarId directly or by name (late binding)
 // -------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum OperationType {
-    OneDofRot { axis: [f64; 3], angle: VarId },
-    TwoDofRot { a: VarId, b: VarId },
-    ThreeDofRot { a: VarId, b: VarId, c: VarId },
+    OneDofRot { axis: [f64; 3], angle: VarRef },
+    TwoDofRot { a: VarRef, b: VarRef },
+    ThreeDofRot { a: VarRef, b: VarRef, c: VarRef },
 
-    OneDofTrans { axis: [f64; 3], dist: VarId },
-    TwoDofTrans { a: VarId, b: VarId },
-    ThreeDofTrans { a: VarId, b: VarId, c: VarId },
+    OneDofTrans { axis: [f64; 3], dist: VarRef },
+    TwoDofTrans { a: VarRef, b: VarRef },
+    ThreeDofTrans { a: VarRef, b: VarRef, c: VarRef },
 }
 
 // -------------------------------------------------------------------------

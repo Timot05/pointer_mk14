@@ -52,13 +52,13 @@ pub type Block = Program;
 
 // Evaluator
 
-use crate::model::{System, Node, OperationType, NodeId, VarId};
+use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef};
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
 #[derive(Clone)]
 pub enum RtValue {
-    Scalar(VarId, Option<f64>),  // (id, Some(v)) = constant, (id, None) = unknown
+    Scalar(VarId, Option<f64>, Option<String>),  // (id, Some(v)) = constant, (id, None) = unknown
     Pose(NodeId),
     Func(Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>),
     Unit,
@@ -67,7 +67,7 @@ pub enum RtValue {
 impl fmt::Debug for RtValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RtValue::Scalar(vid, val) => write!(f, "Scalar({:?}, {:?})", vid, val),
+            RtValue::Scalar(vid, val, name) => write!(f, "Scalar({:?}, {:?}, {:?})", vid, val, name),
             RtValue::Pose(id) => write!(f, "Pose({:?})", id),
             RtValue::Func(_) => write!(f, "Func(<function>)"),
             RtValue::Unit => write!(f, "Unit"),
@@ -161,15 +161,16 @@ impl ModelBuilder {
 
 fn as_const(v: RtValue, what: &str) -> Result<f64, String> {
     match v {
-        RtValue::Scalar(_, Some(x)) => Ok(x),
-        RtValue::Scalar(_, None) => Err(format!("{what} must be a constant (got free variable)")),
+        RtValue::Scalar(_, Some(x), _) => Ok(x),
+        RtValue::Scalar(_, None, _) => Err(format!("{what} must be a constant (got free variable)")),
         _ => Err(format!("{what} must be a scalar constant")),
     }
 }
 
-fn as_scalar(v: RtValue, what: &str) -> Result<VarId, String> {
+fn as_scalar(v: RtValue, what: &str) -> Result<VarRef, String> {
     match v {
-        RtValue::Scalar(vid, _) => Ok(vid),
+        RtValue::Scalar(_vid, _, Some(name)) => Ok(VarRef::Name(name)),
+        RtValue::Scalar(vid, _, None) => Ok(VarRef::Id(vid)),
         _ => Err(format!("{what} must be a scalar")),
     }
 }
@@ -178,7 +179,7 @@ fn builtin_unknown() -> RtValue {
     RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
         let vid = ctx.fresh_var();
         ctx.free_vars.insert(vid);
-        Ok(RtValue::Scalar(vid, None))
+        Ok(RtValue::Scalar(vid, None, None))
     }))
 }
 
@@ -200,7 +201,7 @@ fn builtin_linear_translation() -> RtValue {
 
                         let op = OperationType::OneDofTrans {
                             axis: [x, y, z],
-                            dist,
+                            dist: dist.clone(),
                         };
 
                         let nid = ctx.builder.push_named(
@@ -232,7 +233,7 @@ fn builtin_one_dof_rotation() -> RtValue {
                     let angle = ctx.fresh_var();
                     let op = OperationType::OneDofRot {
                         axis: [x, y, z],
-                        angle,
+                        angle: VarRef::Id(angle),
                     };
 
                     let nid = ctx.builder.push_named(
@@ -255,8 +256,8 @@ fn builtin_two_dof_translation() -> RtValue {
         };
 
         let op = OperationType::TwoDofTrans {
-            a: ctx.fresh_var(),
-            b: ctx.fresh_var(),
+            a: VarRef::Id(ctx.fresh_var()),
+            b: VarRef::Id(ctx.fresh_var()),
         };
 
         let nid = ctx.builder.push_named(
@@ -276,9 +277,9 @@ fn builtin_three_dof_translation() -> RtValue {
         };
 
         let op = OperationType::ThreeDofTrans {
-            a: ctx.fresh_var(),
-            b: ctx.fresh_var(),
-            c: ctx.fresh_var(),
+            a: VarRef::Id(ctx.fresh_var()),
+            b: VarRef::Id(ctx.fresh_var()),
+            c: VarRef::Id(ctx.fresh_var()),
         };
 
         let nid = ctx.builder.push_named(
@@ -298,8 +299,8 @@ fn builtin_two_dof_rotation() -> RtValue {
         };
 
         let op = OperationType::TwoDofRot {
-            a: ctx.fresh_var(),
-            b: ctx.fresh_var(),
+            a: VarRef::Id(ctx.fresh_var()),
+            b: VarRef::Id(ctx.fresh_var()),
         };
 
         let nid = ctx.builder.push_named(
@@ -319,9 +320,9 @@ fn builtin_three_dof_rotation() -> RtValue {
         };
 
         let op = OperationType::ThreeDofRot {
-            a: ctx.fresh_var(),
-            b: ctx.fresh_var(),
-            c: ctx.fresh_var(),
+            a: VarRef::Id(ctx.fresh_var()),
+            b: VarRef::Id(ctx.fresh_var()),
+            c: VarRef::Id(ctx.fresh_var()),
         };
 
         let nid = ctx.builder.push_named(
@@ -343,7 +344,7 @@ fn builtin_tx() -> RtValue {
             };
             let op = OperationType::OneDofTrans {
                 axis: [1.0, 0.0, 0.0],
-                dist,
+                dist: dist.clone(),
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -361,7 +362,7 @@ fn builtin_ty() -> RtValue {
             };
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 1.0, 0.0],
-                dist,
+                dist: dist.clone(),
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -379,7 +380,7 @@ fn builtin_tz() -> RtValue {
             };
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 0.0, 1.0],
-                dist,
+                dist: dist.clone(),
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -397,7 +398,7 @@ fn builtin_rx() -> RtValue {
             };
             let op = OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0],
-                angle,
+                angle: angle.clone(),
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -415,7 +416,7 @@ fn builtin_ry() -> RtValue {
             };
             let op = OperationType::OneDofRot {
                 axis: [0.0, 1.0, 0.0],
-                angle,
+                angle: angle.clone(),
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -433,7 +434,7 @@ fn builtin_rz() -> RtValue {
             };
             let op = OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
-                angle,
+                angle: angle.clone(),
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -449,10 +450,10 @@ fn builtin_txfree() -> RtValue {
             RtValue::Pose(id) => id,
             _ => return Err("txfree expects a pose".into()),
         };
-        let op = OperationType::OneDofTrans {
-            axis: [1.0, 0.0, 0.0],
-            dist: ctx.fresh_var(),
-        };
+            let op = OperationType::OneDofTrans {
+                axis: [1.0, 0.0, 0.0],
+                dist: VarRef::Id(ctx.fresh_var()),
+            };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
     }))
@@ -464,10 +465,10 @@ fn builtin_tyfree() -> RtValue {
             RtValue::Pose(id) => id,
             _ => return Err("tyfree expects a pose".into()),
         };
-        let op = OperationType::OneDofTrans {
-            axis: [0.0, 1.0, 0.0],
-            dist: ctx.fresh_var(),
-        };
+            let op = OperationType::OneDofTrans {
+                axis: [0.0, 1.0, 0.0],
+                dist: VarRef::Id(ctx.fresh_var()),
+            };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
     }))
@@ -479,10 +480,10 @@ fn builtin_tzfree() -> RtValue {
             RtValue::Pose(id) => id,
             _ => return Err("tzfree expects a pose".into()),
         };
-        let op = OperationType::OneDofTrans {
-            axis: [0.0, 0.0, 1.0],
-            dist: ctx.fresh_var(),
-        };
+            let op = OperationType::OneDofTrans {
+                axis: [0.0, 0.0, 1.0],
+                dist: VarRef::Id(ctx.fresh_var()),
+            };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
     }))
@@ -494,10 +495,10 @@ fn builtin_rxfree() -> RtValue {
             RtValue::Pose(id) => id,
             _ => return Err("rxfree expects a pose".into()),
         };
-        let op = OperationType::OneDofRot {
-            axis: [1.0, 0.0, 0.0],
-            angle: ctx.fresh_var(),
-        };
+            let op = OperationType::OneDofRot {
+                axis: [1.0, 0.0, 0.0],
+                angle: VarRef::Id(ctx.fresh_var()),
+            };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
     }))
@@ -509,10 +510,10 @@ fn builtin_ryfree() -> RtValue {
             RtValue::Pose(id) => id,
             _ => return Err("ryfree expects a pose".into()),
         };
-        let op = OperationType::OneDofRot {
-            axis: [0.0, 1.0, 0.0],
-            angle: ctx.fresh_var(),
-        };
+            let op = OperationType::OneDofRot {
+                axis: [0.0, 1.0, 0.0],
+                angle: VarRef::Id(ctx.fresh_var()),
+            };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
     }))
@@ -524,10 +525,10 @@ fn builtin_rzfree() -> RtValue {
             RtValue::Pose(id) => id,
             _ => return Err("rzfree expects a pose".into()),
         };
-        let op = OperationType::OneDofRot {
-            axis: [0.0, 0.0, 1.0],
-            angle: ctx.fresh_var(),
-        };
+            let op = OperationType::OneDofRot {
+                axis: [0.0, 0.0, 1.0],
+                angle: VarRef::Id(ctx.fresh_var()),
+            };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
     }))
@@ -562,7 +563,9 @@ fn builtin_show() -> RtValue {
             _ => return Err("show expects unit `()`".into()),
         }
         let (system, constants) = ctx.builder.snapshot();
-        let lines = crate::render_model::build_render_lines_raw(&system, &constants);
+        let name_map = build_name_map(ctx);
+        let resolved = resolve_system(&system, &name_map)?;
+        let lines = crate::render_model::build_render_lines_raw(&resolved, &constants);
         crate::renderer::render_once(lines);
         Ok(RtValue::Unit)
     }))
@@ -575,14 +578,18 @@ fn builtin_solve() -> RtValue {
             _ => return Err("solve expects unit `()`".into()),
         }
 
+        println!("solve: starting");
         let (system, constants) = ctx.builder.snapshot();
+        let name_map = build_name_map(ctx);
+        let resolved = resolve_system(&system, &name_map)?;
         let filtered_constants: Vec<(VarId, f64)> = constants
             .into_iter()
             .filter(|(vid, _)| !ctx.free_vars.contains(vid))
             .collect();
 
-        let solved = crate::gradient_solver::solve_system(&system, &filtered_constants);
+        let solved = crate::gradient_solver::solve_system(&resolved, &filtered_constants);
         if !solved.converged {
+            println!("solve: did not converge");
             return Err("solve: solver did not converge".into());
         }
 
@@ -595,7 +602,7 @@ fn builtin_solve() -> RtValue {
         ctx.builder.set_constants(new_constants);
 
         for value in ctx.env.values_mut() {
-            if let RtValue::Scalar(vid, slot) = value {
+            if let RtValue::Scalar(vid, slot, _) = value {
                 if let Some(v) = solved.values.get(vid) {
                     *slot = Some(*v);
                 }
@@ -605,6 +612,80 @@ fn builtin_solve() -> RtValue {
         println!("solve: converged ({} variables)", solved.values.len());
         Ok(RtValue::Unit)
     }))
+}
+
+fn build_name_map(ctx: &Ctx) -> HashMap<String, VarId> {
+    ctx.env
+        .iter()
+        .filter_map(|(name, value)| {
+            if let RtValue::Scalar(vid, _, _) = value {
+                Some((name.clone(), *vid))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn resolve_system(system: &System, name_map: &HashMap<String, VarId>) -> Result<System, String> {
+    let mut nodes = Vec::with_capacity(system.nodes.len());
+    for node in &system.nodes {
+        let resolved = match node {
+            Node::Position { previous } => Node::Position { previous: previous.clone() },
+            Node::Operation { op_type, previous } => {
+                let op_type = resolve_op(op_type, name_map)?;
+                Node::Operation { op_type, previous: *previous }
+            }
+        };
+        nodes.push(resolved);
+    }
+    Ok(System::new(
+        nodes,
+        system.node_names.clone(),
+        system.var_names.clone(),
+    ))
+}
+
+fn resolve_var(var: &VarRef, name_map: &HashMap<String, VarId>) -> Result<VarRef, String> {
+    match var {
+        VarRef::Id(id) => Ok(VarRef::Id(*id)),
+        VarRef::Name(name) => name_map
+            .get(name)
+            .copied()
+            .map(VarRef::Id)
+            .ok_or_else(|| format!("unbound variable name '{}'", name)),
+    }
+}
+
+fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<OperationType, String> {
+    Ok(match op {
+        OperationType::OneDofRot { axis, angle } => OperationType::OneDofRot {
+            axis: *axis,
+            angle: resolve_var(angle, name_map)?,
+        },
+        OperationType::TwoDofRot { a, b } => OperationType::TwoDofRot {
+            a: resolve_var(a, name_map)?,
+            b: resolve_var(b, name_map)?,
+        },
+        OperationType::ThreeDofRot { a, b, c } => OperationType::ThreeDofRot {
+            a: resolve_var(a, name_map)?,
+            b: resolve_var(b, name_map)?,
+            c: resolve_var(c, name_map)?,
+        },
+        OperationType::OneDofTrans { axis, dist } => OperationType::OneDofTrans {
+            axis: *axis,
+            dist: resolve_var(dist, name_map)?,
+        },
+        OperationType::TwoDofTrans { a, b } => OperationType::TwoDofTrans {
+            a: resolve_var(a, name_map)?,
+            b: resolve_var(b, name_map)?,
+        },
+        OperationType::ThreeDofTrans { a, b, c } => OperationType::ThreeDofTrans {
+            a: resolve_var(a, name_map)?,
+            b: resolve_var(b, name_map)?,
+            c: resolve_var(c, name_map)?,
+        },
+    })
 }
 
 fn define_origin(ctx: &mut Ctx) -> NodeId {
@@ -664,7 +745,7 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
             let name = lb.node.name.name.clone();
 
             match &val {
-                RtValue::Scalar(var_id, _) => {
+                RtValue::Scalar(var_id, _, _) => {
                     ctx.builder.name_var(*var_id, name.clone());
                 }
                 RtValue::Pose(node_id) => {
@@ -673,6 +754,10 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
                 _ => {}
             }
 
+            let val = match val {
+                RtValue::Scalar(var_id, value, _) => RtValue::Scalar(var_id, value, Some(name.clone())),
+                other => other,
+            };
             ctx.env.insert(name, val);
             Ok(())
         }
@@ -715,7 +800,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
         Expr::Literal(Literal::Number(x)) => {
             let var_id = ctx.fresh_var();
             ctx.builder.add_constant(var_id, *x);
-            Ok(RtValue::Scalar(var_id, Some(*x)))
+            Ok(RtValue::Scalar(var_id, Some(*x), None))
         }
         Expr::Literal(Literal::String(_s)) => {
             Err("strings not supported in runtime yet".into())
@@ -781,7 +866,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             };
             let var_id = ctx.fresh_var();
             ctx.builder.add_constant(var_id, out);
-            Ok(RtValue::Scalar(var_id, Some(out)))
+            Ok(RtValue::Scalar(var_id, Some(out), None))
         }
     }
 }
@@ -789,7 +874,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Node, OperationType, NodeId, VarId};
+    use crate::model::{Node, OperationType, NodeId, VarId, VarRef};
 
     fn sp<T>(node: T) -> S<T> {
         S {
@@ -824,7 +909,7 @@ mod tests {
     #[test]
     fn function_appends_local_stack_to_caller() {
         let mut ctx = Ctx::new();
-        ctx.stack.push(RtValue::Scalar(VarId(0), Some(10.0)));
+        ctx.stack.push(RtValue::Scalar(VarId(0), Some(10.0), None));
 
         let lambda = Expr::Lambda(
             ident("x"),
@@ -840,11 +925,11 @@ mod tests {
 
         assert_eq!(ctx.stack.len(), 2, "caller stack + function result");
         match ctx.stack.pop().expect("function result") {
-            RtValue::Scalar(_, Some(v)) => assert!((v - 3.0).abs() < 1e-9),
+            RtValue::Scalar(_, Some(v), _) => assert!((v - 3.0).abs() < 1e-9),
             other => panic!("unexpected result value: {:?}", other),
         }
         match ctx.stack.pop().expect("caller value") {
-            RtValue::Scalar(_, Some(v)) => assert!((v - 10.0).abs() < 1e-9),
+            RtValue::Scalar(_, Some(v), _) => assert!((v - 10.0).abs() < 1e-9),
             other => panic!("unexpected caller value: {:?}", other),
         }
     }
@@ -911,8 +996,8 @@ let myNode = tx ? origin
                 match op_type {
                     OperationType::OneDofTrans { axis, dist } => {
                         assert_eq!(axis, &[1.0, 0.0, 0.0]);
-                        // dist is a VarId — the unknown created by `unknown()`
-                        assert_eq!(*dist, VarId(0));
+                        // dist is name-bound to "d"
+                        assert_eq!(dist, &VarRef::Name("d".into()));
                     }
                     other => panic!("expected OneDofTrans, got {:?}", other),
                 }
