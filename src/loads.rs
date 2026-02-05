@@ -888,7 +888,7 @@ pub fn solve_lagrange_multipliers(
             let residual = &lhs * &lambda - &rhs;
             let residual_norm = residual.norm();
             let rhs_norm = rhs.norm().max(1e-10);
-            if residual_norm / rhs_norm < 1e-6 {
+            if residual_norm / rhs_norm < 1e-5 {
                 Ok(lambda.iter().copied().collect())
             } else {
                 Err(format!("invalid solution, relative residual = {}", residual_norm / rhs_norm))

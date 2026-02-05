@@ -16,6 +16,8 @@ use tokio::sync::broadcast;
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 use tower_http::cors::CorsLayer;
 
+use serde::{Deserialize, Serialize};
+
 use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_unsolved;
 use pointer_mk14::gradient_solver::solve_system;
@@ -171,6 +173,134 @@ async fn updates(
     )
 }
 
+// -------------------------------------------------------------------------
+// Experiment endpoint (temporary feature)
+// -------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ExperimentConfig {
+    /// First runtime variable name and its range [min, max]
+    var1: (String, f64, f64),
+    /// Optional second runtime variable name and its range [min, max]
+    var2: Option<(String, f64, f64)>,
+    /// Name of the output value from load resolving (e.g., "joint_name")
+    output_name: String,
+    /// Load config for computing forces
+    load_config: LoadConfig,
+}
+
+#[derive(Serialize)]
+struct ExperimentResult {
+    /// For 1D: vec of (x, y) pairs. For 2D: vec of (x1, x2, y) triples.
+    samples: Vec<Vec<f64>>,
+    /// Labels for the columns
+    labels: Vec<String>,
+}
+
+async fn run_experiment(
+    State(state): State<Arc<RwLock<AppState>>>,
+    Json(config): Json<ExperimentConfig>,
+) -> impl IntoResponse {
+    let system = {
+        let state = state.read().await;
+        state.system.clone()
+    };
+
+    let num_samples = 20;
+    let mut samples = Vec::new();
+
+    let (var1_name, var1_min, var1_max) = &config.var1;
+
+    match &config.var2 {
+        // 2D experiment: 10x10 grid
+        Some((var2_name, var2_min, var2_max)) => {
+            for i in 0..num_samples {
+                let v1 = var1_min + (var1_max - var1_min) * (i as f64) / ((num_samples - 1) as f64);
+                for j in 0..num_samples {
+                    let v2 = var2_min + (var2_max - var2_min) * (j as f64) / ((num_samples - 1) as f64);
+
+                    // Build runtime config: use vars_offset to set values (not free_vars)
+                    let mut vars_offset = std::collections::HashMap::new();
+                    vars_offset.insert(var1_name.clone(), v1);
+                    vars_offset.insert(var2_name.clone(), v2);
+                    let runtime_config = RuntimeConfig {
+                        free_vars: vec![],  // Don't free them, just offset
+                        vars_offset,
+                    };
+
+                    // Solve and compute loads
+                    match run_single_sample(&system, &runtime_config, &config.load_config, &config.output_name) {
+                        Ok(output_val) => samples.push(vec![v1, v2, output_val]),
+                        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+                    }
+                }
+            }
+
+            let result = ExperimentResult {
+                samples,
+                labels: vec![var1_name.clone(), var2_name.clone(), config.output_name.clone()],
+            };
+            Json(result).into_response()
+        }
+
+        // 1D experiment: 10 samples
+        None => {
+            for i in 0..num_samples {
+                let v1 = var1_min + (var1_max - var1_min) * (i as f64) / ((num_samples - 1) as f64);
+
+                // Build runtime config: use vars_offset to set values (not free_vars)
+                let mut vars_offset = std::collections::HashMap::new();
+                vars_offset.insert(var1_name.clone(), v1);
+                let runtime_config = RuntimeConfig {
+                    free_vars: vec![],  // Don't free them, just offset
+                    vars_offset,
+                };
+
+                // Solve and compute loads
+                match run_single_sample(&system, &runtime_config, &config.load_config, &config.output_name) {
+                    Ok(output_val) => samples.push(vec![v1, output_val]),
+                    Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+                }
+            }
+
+            let result = ExperimentResult {
+                samples,
+                labels: vec![var1_name.clone(), config.output_name.clone()],
+            };
+            Json(result).into_response()
+        }
+    }
+}
+
+fn run_single_sample(
+    system: &System<Solved>,
+    runtime_config: &RuntimeConfig,
+    load_config: &LoadConfig,
+    output_name: &str,
+) -> Result<f64, String> {
+    // Prepare and solve with runtime config
+    let (unsolved, report) = prepare_runtime_solve(system, runtime_config)
+        .map_err(|e| format!("Runtime config error: {}", e))?;
+
+    let solved = solve_system(&unsolved, None, None, None)
+        .map_err(|e| format!("Solver error: {}", e))?;
+
+    // Compute load forces
+    let forces = compute_fixed_operation_forces(&solved, load_config, Some(&report))
+        .map_err(|e| format!("Load computation error: {}", e))?;
+
+    // Extract the requested output value
+    let output_vec = forces
+        .get(output_name)
+        .ok_or_else(|| format!("Output '{}' not found in load results", output_name))?;
+
+    // Return first component (for 1-DOF operations)
+    output_vec
+        .first()
+        .copied()
+        .ok_or_else(|| format!("Output '{}' has no values", output_name))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let file_path = "example.dek";
@@ -184,12 +314,33 @@ async fn main() -> anyhow::Result<()> {
     println!("Named nodes: {:?}", system.node_names.values().collect::<Vec<_>>());
     println!("Named variables: {:?}", system.var_names.values().collect::<Vec<_>>());
 
+    // Also run runtime model with empty config so it's available at startup
+    let default_runtime_config = RuntimeConfig {
+        free_vars: vec![],
+        vars_offset: std::collections::HashMap::new(),
+    };
+    let (runtime_report, runtime_solved) = match prepare_runtime_solve(&system, &default_runtime_config) {
+        Ok((unsolved, report)) => {
+            match solve_system(&unsolved, None, None, None) {
+                Ok(solved) => (Some(report), Some(solved)),
+                Err(e) => {
+                    eprintln!("Initial runtime solve failed: {}", e);
+                    (None, None)
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("Initial runtime prepare failed: {}", e);
+            (None, None)
+        }
+    };
+
     let (sse_tx, _sse_rx) = broadcast::channel(32);
     let state = Arc::new(RwLock::new(AppState {
         system,
         sse_tx: sse_tx.clone(),
-        runtime_report: None,
-        runtime_solved: None,
+        runtime_report,
+        runtime_solved,
     }));
 
     let watch_state = Arc::clone(&state);
@@ -213,10 +364,32 @@ async fn main() -> anyhow::Result<()> {
         while let Some(()) = rx.recv().await {
             match load_and_solve_file(&file_path_string) {
                 Ok(new_system) => {
+                    // Also run runtime model with empty config so it's available
+                    let default_runtime_config = RuntimeConfig {
+                        free_vars: vec![],
+                        vars_offset: std::collections::HashMap::new(),
+                    };
+                    let (runtime_report, runtime_solved) =
+                        match prepare_runtime_solve(&new_system, &default_runtime_config) {
+                            Ok((unsolved, report)) => {
+                                match solve_system(&unsolved, None, None, None) {
+                                    Ok(solved) => (Some(report), Some(solved)),
+                                    Err(e) => {
+                                        eprintln!("Runtime solve failed: {}", e);
+                                        (None, None)
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("Runtime prepare failed: {}", e);
+                                (None, None)
+                            }
+                        };
+
                     let mut state_guard = watch_state.write().await;
                     state_guard.system = new_system;
-                    state_guard.runtime_report = None;
-                    state_guard.runtime_solved = None;
+                    state_guard.runtime_report = runtime_report;
+                    state_guard.runtime_solved = runtime_solved;
                     let _ = state_guard.sse_tx.send("update".to_string());
                     println!("Reloaded {}", file_path_string);
                 }
@@ -233,6 +406,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/loadtime_inputs", get(loadtime_inputs))
         .route("/runtime_model", post(runtime_model))
         .route("/loadtime_model", post(loadtime_model))
+        .route("/experiment", post(run_experiment))
         .route("/updates", get(updates))
         .with_state(state)
         .layer(CorsLayer::permissive());
