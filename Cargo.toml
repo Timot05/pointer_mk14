@@ -35,6 +35,3 @@ winit = "0.29"
 [[bin]]
 name = "pointer_mk14"
 path = "src/main.rs"
-
-[features]
-loads = []
