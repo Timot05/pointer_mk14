@@ -877,8 +877,19 @@ mod tests {
         let mut row_idx = 0;
         for row in &plan.rows {
             for (label_idx, label) in row.labels.iter().enumerate() {
-                let first_name = system.node_names.get(&row.first).cloned().unwrap_or_else(|| format!("n{}", row.first.0));
-                print!("{:>6} ", format!("{}:{}", &first_name[..first_name.len().min(3)], label));
+                let first_name = system
+                    .node_names
+                    .get(&row.first)
+                    .cloned()
+                    .unwrap_or_else(|| format!("n{}", row.first.0));
+                let second_name = system
+                    .node_names
+                    .get(&row.second)
+                    .cloned()
+                    .unwrap_or_else(|| format!("n{}", row.second.0));
+                let lhs = &first_name[..first_name.len().min(3)];
+                let rhs = &second_name[..second_name.len().min(3)];
+                print!("{:>12} ", format!("{}-{}:{}", lhs, rhs, label));
                 for val in &jacobian[row_idx + label_idx] {
                     if val.abs() < 1e-10 {
                         print!("{:>8}", ".");
@@ -937,8 +948,8 @@ mod tests {
         ];
 
         let mut node_names = HashMap::new();
-        node_names.insert(NodeId(1), "anchor".to_string());
-        node_names.insert(NodeId(2), "active".to_string());
+        node_names.insert(NodeId(1), "f".to_string());
+        node_names.insert(NodeId(2), "a".to_string());
         let system = System::new(nodes, node_names, HashMap::new());
 
         let mut values = HashMap::new();
@@ -953,7 +964,7 @@ mod tests {
 
         println!("reactions: {:?}", reactions);
 
-        let anchor = reactions.get("anchor").expect("anchor reaction");
+        let anchor = reactions.get("f").expect("f reaction");
         let f = anchor[0].abs();
         assert!((f - 5.0).abs() < 1e-6, "expected |reaction| ~= 5, got {f}");
     }
