@@ -20,7 +20,6 @@ tracing-subscriber = "0.3"
 rhai = "1.19"
 notify = "6"
 anyhow = "1"
-bevy = { version = "0.17", default-features = true, features = ["bevy_gizmos", "bevy_pbr", "bevy_core_pipeline"] }
 reqwest = { version = "0.12", features = ["json", "blocking"]}
 crossbeam-channel = { version = "0.5"}
 tap = "1.0"
@@ -31,6 +30,7 @@ bytemuck = { version = "1.15", features = ["derive"] }
 pollster = "0.3"
 wgpu = "0.19"
 winit = "0.29"
+fidget = "0.4.1"
 
 [[bin]]
 name = "pointer_mk14"

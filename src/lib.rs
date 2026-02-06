@@ -3,7 +3,6 @@ pub mod dual;
 pub mod evaluator;
 pub mod gradient_solver;
 pub mod elements;
-pub mod frontend;
 pub mod loads;
 pub mod quaternion;
 pub mod render_model;
