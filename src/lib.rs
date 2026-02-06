@@ -13,3 +13,4 @@ pub mod dsl_token;
 pub mod dsl_parser;
 pub mod runtime;
 pub mod model_exporter;
+pub mod lines_to_tree;

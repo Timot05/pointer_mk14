@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 glam = "0.25"
-nalgebra = "0.32"
+nalgebra = "0.34"
 ratatui = "0.25"
 crossterm = "0.27"
 axum = "0.7"
@@ -30,8 +30,15 @@ bytemuck = { version = "1.15", features = ["derive"] }
 pollster = "0.3"
 wgpu = "0.19"
 winit = "0.29"
-fidget = "0.4.1"
+fidget = { path = "vendor/fidget/fidget" }
+eframe = { version = "0.31", features = ["wgpu"] }
+log = "0.4"
+env_logger = "0.11"
 
 [[bin]]
 name = "pointer_mk14"
 path = "src/main.rs"
+
+[[bin]]
+name = "fidget_viewer"
+path = "src/fidget_viewer.rs"

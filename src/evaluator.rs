@@ -54,9 +54,9 @@ pub type Block = Program;
 
 // Evaluator
 
-use crate::elements::axes2d;
+use crate::elements::{axes2d, Line};
 use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus, InputType};
-use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
+use std::{collections::{HashMap, HashSet}, rc::Rc, fmt, sync::{Arc, Mutex}};
 
 // Runtime value types
 #[derive(Clone)]
@@ -1206,6 +1206,75 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             Ok(RtValue::Scalar(var_id, Some(out), None))
         }
     }
+}
+
+// --- Capturing evaluation for fidget viewer ---
+
+fn builtin_show_capture(frames: Arc<Mutex<Vec<Vec<Line>>>>) -> RtValue {
+    RtValue::Func(Rc::new(move |ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Unit => {}
+            _ => return Err("show expects unit `()`".into()),
+        }
+        let (system, constants) = ctx.builder.snapshot();
+        let name_map = build_name_map(ctx);
+        let resolved = resolve_system(&system, &name_map)?;
+        let values = build_value_map(ctx, &constants);
+        let lines = crate::render_model::build_render_lines_values(&resolved, &values);
+        frames.lock().unwrap().push(lines);
+        Ok(RtValue::Unit)
+    }))
+}
+
+fn builtin_show_frame_capture(frames: Arc<Mutex<Vec<Vec<Line>>>>) -> RtValue {
+    RtValue::Func(Rc::new(move |ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Unit => {}
+            _ => return Err("show_frame expects unit `()`".into()),
+        }
+        let (system, constants) = ctx.builder.snapshot();
+        let name_map = build_name_map(ctx);
+        let resolved = resolve_system(&system, &name_map)?;
+        let values = build_value_map(ctx, &constants);
+        let lines = crate::render_model::build_render_lines_values(&resolved, &values);
+        frames.lock().unwrap().push(lines);
+        Ok(RtValue::Unit)
+    }))
+}
+
+fn builtin_plot_noop() -> RtValue {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, _value: RtValue| {
+        Ok(RtValue::Unit)
+    }))
+}
+
+pub fn eval_to_lines(program: &Program) -> Result<Vec<Vec<Line>>, String> {
+    let frames: Arc<Mutex<Vec<Vec<Line>>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let mut ctx = initial_ctx();
+
+    // Replace rendering builtins with capturing versions
+    ctx.env.insert("show".into(), builtin_show_capture(frames.clone()));
+    ctx.env.insert("show_frame".into(), builtin_show_frame_capture(frames.clone()));
+    ctx.env.insert("plot".into(), builtin_plot_noop());
+
+    eval_program(&mut ctx, program)?;
+
+    let result = Arc::try_unwrap(frames)
+        .map(|mutex| mutex.into_inner().unwrap())
+        .unwrap_or_else(|arc| arc.lock().unwrap().clone());
+
+    // If no frames were captured via show/show_frame, produce one from final state
+    if result.is_empty() {
+        let (system, constants) = ctx.builder.snapshot();
+        let name_map = build_name_map(&ctx);
+        let resolved = resolve_system(&system, &name_map)?;
+        let values = build_value_map(&ctx, &constants);
+        let lines = crate::render_model::build_render_lines_values(&resolved, &values);
+        return Ok(vec![lines]);
+    }
+
+    Ok(result)
 }
 
 #[cfg(test)]
