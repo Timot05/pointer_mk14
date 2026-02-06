@@ -10,6 +10,10 @@ use crate::model::{
     ConstraintStatus, InputType, Node, NodeId, OperationType, System, VarId, VarRef,
 };
 
+// -------------------------
+// float vec helpers
+// -------------------------
+
 fn normalize3f(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     let n = (x * x + y * y + z * z).sqrt();
     if n == 0.0 {
@@ -17,35 +21,6 @@ fn normalize3f(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     }
     (x / n, y / n, z / n)
 }
-
-fn fixed_status() -> ConstraintStatus {
-    // Placeholder input; Fixed does not consume it in loads.
-    ConstraintStatus::Fixed(InputType::OneDofInput(VarRef::Id(VarId(usize::MAX))))
-}
-
-/// Build node statuses directly from the system's constraint_status fields.
-pub fn build_node_statuses_from_system(system: &System) -> HashMap<NodeId, ConstraintStatus> {
-    let mut statuses = HashMap::new();
-    for (idx, node) in system.nodes.iter().enumerate() {
-        let status = match node {
-            Node::Position { .. } => fixed_status(),
-            Node::Operation { op_type, .. } => match op_type {
-                OperationType::OneDofRot { constraint_status, .. }
-                | OperationType::TwoDofRot { constraint_status, .. }
-                | OperationType::ThreeDofRot { constraint_status, .. }
-                | OperationType::OneDofTrans { constraint_status, .. }
-                | OperationType::TwoDofTrans { constraint_status, .. }
-                | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status.clone(),
-            },
-        };
-        statuses.insert(NodeId(idx), status);
-    }
-    statuses
-}
-
-// -------------------------
-// float vec helpers
-// -------------------------
 
 fn cross3f(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> (f64, f64, f64) {
     (
@@ -55,25 +30,17 @@ fn cross3f(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> (f64, f64, f
     )
 }
 
-fn norm3f(x: f64, y: f64, z: f64) -> f64 {
-    (x * x + y * y + z * z).sqrt()
-}
-
-fn normalize3f_safe(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
-    let n = norm3f(x, y, z);
-    if n == 0.0 {
-        panic!("zero-length axis");
-    }
-    (x / n, y / n, z / n)
-}
-
 /// Build an orthonormal basis (u,v,w) where w is the normalized axis.
 /// u and v span the plane perpendicular to w.
 fn basis_from_axis(axis: (f64, f64, f64)) -> ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) {
-    let w = normalize3f_safe(axis.0, axis.1, axis.2);
-    let h = if w.0.abs() < 0.9 { (1.0, 0.0, 0.0) } else { (0.0, 1.0, 0.0) };
+    let w = normalize3f(axis.0, axis.1, axis.2);
+    let h = if w.0.abs() < 0.9 {
+        (1.0, 0.0, 0.0)
+    } else {
+        (0.0, 1.0, 0.0)
+    };
     let cross_result = cross3f(w.0, w.1, w.2, h.0, h.1, h.2);
-    let u = normalize3f_safe(cross_result.0, cross_result.1, cross_result.2);
+    let u = normalize3f(cross_result.0, cross_result.1, cross_result.2);
     let v = cross3f(w.0, w.1, w.2, u.0, u.1, u.2);
     (u, v, w)
 }
@@ -184,8 +151,134 @@ fn project_wrench(op: &OperationType, force: &[f64; 3], torque: &[f64; 3]) -> Ve
     }
 }
 
+// -------------------------
+// Transform computation from system + values
+// -------------------------
+
+/// Build a RigidTransform from an operation type and variable values
+fn op_to_transform(op: &OperationType, values: &HashMap<VarId, f64>) -> Result<RigidTransform, String> {
+    match op {
+        OperationType::OneDofRot { axis, angle, .. } => {
+            let angle_val = var_value(values, angle)?;
+            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            let half_angle = Dual::constant(angle_val / 2.0);
+            let w = half_angle.cos();
+            let sin_half = half_angle.sin();
+            let quat = Quaternion::new(
+                w,
+                sin_half * Dual::constant(axis_norm.0),
+                sin_half * Dual::constant(axis_norm.1),
+                sin_half * Dual::constant(axis_norm.2),
+            );
+            Ok(RigidTransform::from_rotation(quat))
+        }
+        OperationType::TwoDofRot { a, b, .. } => {
+            let a_val = var_value(values, a)?;
+            let b_val = var_value(values, b)?;
+            Ok(RigidTransform::from_rotation(Quaternion::exp(&[
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(0.0),
+            ])))
+        }
+        OperationType::ThreeDofRot { a, b, c, .. } => {
+            let a_val = var_value(values, a)?;
+            let b_val = var_value(values, b)?;
+            let c_val = var_value(values, c)?;
+            Ok(RigidTransform::from_rotation(Quaternion::exp(&[
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(c_val),
+            ])))
+        }
+        OperationType::OneDofTrans { axis, dist, .. } => {
+            let dist_val = var_value(values, dist)?;
+            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            Ok(RigidTransform::from_translation(DualTranslation::new(
+                Dual::constant(axis_norm.0 * dist_val),
+                Dual::constant(axis_norm.1 * dist_val),
+                Dual::constant(axis_norm.2 * dist_val),
+            )))
+        }
+        OperationType::TwoDofTrans { a, b, .. } => {
+            let a_val = var_value(values, a)?;
+            let b_val = var_value(values, b)?;
+            Ok(RigidTransform::from_translation(DualTranslation::new(
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(0.0),
+            )))
+        }
+        OperationType::ThreeDofTrans { a, b, c, .. } => {
+            let a_val = var_value(values, a)?;
+            let b_val = var_value(values, b)?;
+            let c_val = var_value(values, c)?;
+            Ok(RigidTransform::from_translation(DualTranslation::new(
+                Dual::constant(a_val),
+                Dual::constant(b_val),
+                Dual::constant(c_val),
+            )))
+        }
+    }
+}
+
+/// Compute base transforms for all nodes from the system and values
+fn compute_base_transforms(
+    system: &System,
+    values: &HashMap<VarId, f64>,
+) -> Result<Vec<RigidTransform>, String> {
+    let mut transforms = vec![RigidTransform::identity(); system.nodes.len()];
+
+    for (idx, node) in system.nodes.iter().enumerate() {
+        match node {
+            Node::Position { previous } => {
+                if previous.is_empty() {
+                    // Origin node - start at identity
+                    transforms[idx] = RigidTransform::identity();
+                } else {
+                    // Position node with previous nodes - use first previous node's position
+                    // (all previous should meet at the same point due to constraints)
+                    transforms[idx] = transforms[previous[0].0];
+                }
+            }
+            Node::Operation { op_type, previous } => {
+                let prev_transform = transforms[previous.0];
+                let op_transform = op_to_transform(op_type, values)?;
+                transforms[idx] = prev_transform.compose(&op_transform);
+            }
+        }
+    }
+
+    Ok(transforms)
+}
+
+/// Build node statuses directly from the system's constraint_status fields.
+pub fn build_node_statuses_from_system(system: &System) -> HashMap<NodeId, ConstraintStatus> {
+    let mut statuses = HashMap::new();
+    for (idx, node) in system.nodes.iter().enumerate() {
+        let status = match node {
+            Node::Position { .. } => ConstraintStatus::Fixed(InputType::OneDofInput(VarRef::Id(VarId(usize::MAX)))),
+            Node::Operation { op_type, .. } => match op_type {
+                OperationType::OneDofRot { constraint_status, .. }
+                | OperationType::TwoDofRot { constraint_status, .. }
+                | OperationType::ThreeDofRot { constraint_status, .. }
+                | OperationType::OneDofTrans { constraint_status, .. }
+                | OperationType::TwoDofTrans { constraint_status, .. }
+                | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status.clone(),
+            },
+        };
+        statuses.insert(NodeId(idx), status);
+    }
+    statuses
+}
+
+/// A constraint specification: (first, second, is_collapse_point)
+/// is_collapse_point indicates the constraint comes from a Position node with multiple previous
+type ConstraintSpec = (NodeId, NodeId, bool);
+
 /// Create the list of all input nodes and the list of constraints
-fn collect_constraints(system: &System) -> (Vec<NodeId>, Vec<(NodeId, NodeId)>) {
+fn collect_constraints(system: &System) -> (Vec<NodeId>, Vec<ConstraintSpec>) {
+    // Operation nodes are DOFs (can be disturbed)
     let op_node_ids: Vec<NodeId> = system
         .nodes
         .iter()
@@ -196,39 +289,50 @@ fn collect_constraints(system: &System) -> (Vec<NodeId>, Vec<(NodeId, NodeId)>) 
         })
         .collect();
 
-    let position_node_ids: Vec<NodeId> = system
+    // Only origin Position nodes (no previous) are DOFs
+    // Position nodes with previous are pure constraints (collapse points)
+    let origin_node_ids: Vec<NodeId> = system
         .nodes
         .iter()
         .enumerate()
         .filter_map(|(idx, n)| match n {
-            Node::Position { .. } => Some(NodeId(idx)),
+            Node::Position { previous } if previous.is_empty() => Some(NodeId(idx)),
             _ => None,
         })
         .collect();
 
-    let input_node_ids: Vec<NodeId> = [op_node_ids, position_node_ids].concat();
+    let input_node_ids: Vec<NodeId> = [op_node_ids, origin_node_ids].concat();
 
-    let find_ancestors = |node_id: NodeId| -> Vec<NodeId> {
-        match &system.nodes[node_id.0] {
-            Node::Position { previous } => previous.clone(),
-            Node::Operation { previous, .. } => vec![*previous],
-        }
-    };
+    // Build constraints for all nodes
+    let mut constraints: Vec<ConstraintSpec> = Vec::new();
 
-    let constraints: Vec<(NodeId, NodeId)> = input_node_ids
-        .iter()
-        .flat_map(|&node_id| {
-            let ancestors = find_ancestors(node_id);
-            if ancestors.is_empty() {
-                vec![(node_id, node_id)]
-            } else {
-                ancestors
-                    .into_iter()
-                    .map(|ancestor_id| (node_id, ancestor_id))
-                    .collect()
+    for (idx, node) in system.nodes.iter().enumerate() {
+        let node_id = NodeId(idx);
+        match node {
+            Node::Position { previous } => {
+                if previous.is_empty() {
+                    // Origin node: self-constraint to world frame
+                    constraints.push((node_id, node_id, false));
+                } else if previous.len() == 1 {
+                    // Single previous: constraint to parent
+                    constraints.push((node_id, previous[0], false));
+                } else {
+                    // Multiple previous (collapse point):
+                    // For each pair of adjacent previous nodes, add a constraint
+                    // that they meet at the same point
+                    for i in 1..previous.len() {
+                        // Constraint: previous[i] tail == previous[0] tail
+                        // Mark as collapse point constraint (all 6 DOFs constrained)
+                        constraints.push((previous[i], previous[0], true));
+                    }
+                }
             }
-        })
-        .collect();
+            Node::Operation { previous, .. } => {
+                // Operation node: constraint to parent
+                constraints.push((node_id, *previous, false));
+            }
+        }
+    }
 
     (input_node_ids, constraints)
 }
@@ -239,18 +343,19 @@ pub struct RowSpec {
     pub row_len: usize,
     pub first: NodeId,
     pub second: NodeId,
+    pub is_collapse_point: bool,
     pub labels: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConstraintPlan {
     pub input_vector_ids: Vec<NodeId>,
-    pub constraints: Vec<(NodeId, NodeId)>,
+    pub constraints: Vec<ConstraintSpec>,
     pub rows: Vec<RowSpec>,
     pub total_rows: usize,
 }
 
-fn operation_for_node<'a>(system: &'a System, node_id: NodeId) -> Option<&'a OperationType> {
+fn operation_for_node(system: &System, node_id: NodeId) -> Option<&OperationType> {
     match &system.nodes[node_id.0] {
         Node::Operation { op_type, .. } => Some(op_type),
         Node::Position { .. } => None,
@@ -266,12 +371,24 @@ pub fn build_constraint_plan(
     let mut rows = Vec::new();
     let mut row_start = 0usize;
 
-    for (first, second) in constraints.iter().cloned() {
-        let status = node_statuses
-            .get(&first)
-            .cloned()
-            .unwrap_or(ConstraintStatus::Passive);
-        let labels = constraint_component_labels(system, &first, &status);
+    for (first, second, is_collapse_point) in constraints.iter().cloned() {
+        // For collapse point constraints, always use full 6DOF constraint
+        let labels = if is_collapse_point {
+            vec![
+                "x".to_string(),
+                "y".to_string(),
+                "z".to_string(),
+                "rx".to_string(),
+                "ry".to_string(),
+                "rz".to_string(),
+            ]
+        } else {
+            let status = node_statuses
+                .get(&first)
+                .cloned()
+                .unwrap_or(ConstraintStatus::Passive);
+            constraint_component_labels(system, &first, &status)
+        };
         let row_len = labels.len();
 
         rows.push(RowSpec {
@@ -279,6 +396,7 @@ pub fn build_constraint_plan(
             row_len,
             first,
             second,
+            is_collapse_point,
             labels,
         });
         row_start += row_len;
@@ -406,20 +524,6 @@ pub fn get_pos_disturbed_tail(
     get_pos_disturbed(system, base_transforms, disturbed_tfms, node_statuses, node_id)
 }
 
-/// Build disturbance vector from input vector IDs and disturbance function
-pub fn build_disturbance_vector(
-    input_vector_ids: &[NodeId],
-    disturbances: &dyn Fn(NodeId) -> RigidTransform,
-) -> Vec<Dual> {
-    input_vector_ids
-        .iter()
-        .flat_map(|&id| {
-            let log = disturbances(id).log();
-            vec![log[0], log[1], log[2], log[3], log[4], log[5]]
-        })
-        .collect()
-}
-
 /// Get zero vector for input vector IDs
 pub fn get_zero_vector(input_vector_ids: &[NodeId]) -> Vec<Dual> {
     vec![Dual::constant(0.0); 6 * input_vector_ids.len()]
@@ -450,10 +554,15 @@ pub fn build_residual_from_plan<'a>(
                         Node::Position { previous, .. } if previous.is_empty()
                     );
                 let op = operation_for_node(system, row.first);
-                let status = node_statuses
-                    .get(&row.first)
-                    .cloned()
-                    .unwrap_or(ConstraintStatus::Passive);
+                // For collapse point constraints, use Fixed status to constrain all 6 DOFs
+                let status = if row.is_collapse_point {
+                    ConstraintStatus::Fixed(InputType::OneDofInput(VarRef::Id(VarId(usize::MAX))))
+                } else {
+                    node_statuses
+                        .get(&row.first)
+                        .cloned()
+                        .unwrap_or(ConstraintStatus::Passive)
+                };
 
                 if is_position_self_constraint {
                     let frame = get_pos_exact(base_transforms, row.first);
@@ -480,8 +589,19 @@ pub fn build_residual_from_plan<'a>(
 }
 
 /// Convert an InputType to a 6-DOF generalized force vector based on operation type
+fn rotate_axis_to_world(q: &Quaternion, axis: [f64; 3]) -> [f64; 3] {
+    let v = [
+        Dual::constant(axis[0]),
+        Dual::constant(axis[1]),
+        Dual::constant(axis[2]),
+    ];
+    let r = q.rotate(&v);
+    [r[0].value(), r[1].value(), r[2].value()]
+}
+
 fn input_to_generalized_force(
     op: &OperationType,
+    parent_rot: &Quaternion,
     input: &InputType,
     values: &HashMap<VarId, f64>,
 ) -> Result<Vec<f64>, String> {
@@ -490,14 +610,15 @@ fn input_to_generalized_force(
     Ok(match (op, input) {
         (OperationType::OneDofRot { axis, .. }, InputType::OneDofInput(_)) => {
             let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            let axis_world = rotate_axis_to_world(parent_rot, [axis_norm.0, axis_norm.1, axis_norm.2]);
             let torque = vals[0];
             vec![
                 0.0,
                 0.0,
                 0.0,
-                axis_norm.0 * torque,
-                axis_norm.1 * torque,
-                axis_norm.2 * torque,
+                axis_world[0] * torque,
+                axis_world[1] * torque,
+                axis_world[2] * torque,
             ]
         }
         (OperationType::TwoDofRot { .. }, InputType::TwoDofInput(_, _)) => {
@@ -508,11 +629,12 @@ fn input_to_generalized_force(
         }
         (OperationType::OneDofTrans { axis, .. }, InputType::OneDofInput(_)) => {
             let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+            let axis_world = rotate_axis_to_world(parent_rot, [axis_norm.0, axis_norm.1, axis_norm.2]);
             let force = vals[0];
             vec![
-                axis_norm.0 * force,
-                axis_norm.1 * force,
-                axis_norm.2 * force,
+                axis_world[0] * force,
+                axis_world[1] * force,
+                axis_world[2] * force,
                 0.0,
                 0.0,
                 0.0,
@@ -531,6 +653,7 @@ fn input_to_generalized_force(
 /// Build generalized forces vector from node statuses
 pub fn build_generalized_forces(
     system: &System,
+    base_transforms: &[RigidTransform],
     input_vector_ids: &[NodeId],
     node_statuses: &HashMap<NodeId, ConstraintStatus>,
     values: &HashMap<VarId, f64>,
@@ -549,7 +672,10 @@ pub fn build_generalized_forces(
             {
                 ConstraintStatus::Active(input) => {
                     match &system.nodes[node_id.0] {
-                        Node::Operation { op_type, .. } => input_to_generalized_force(op_type, &input, values),
+                        Node::Operation { op_type, previous } => {
+                            let parent_rot = &base_transforms[previous.0].rotation;
+                            input_to_generalized_force(op_type, parent_rot, &input, values)
+                        }
                         Node::Position { .. } => Ok(vec![0.0; 6]),
                     }
                 }
@@ -619,16 +745,22 @@ pub fn solve_lagrange_multipliers(
 /// Top-level: compute reaction forces for Fixed operations
 pub fn compute_fixed_operation_forces(
     system: &System,
-    base_transforms: &[RigidTransform],
     values: &HashMap<VarId, f64>,
 ) -> Result<HashMap<String, Vec<f64>>, String> {
+    let base_transforms = compute_base_transforms(system, values)?;
     let node_statuses = build_node_statuses_from_system(system);
     let plan = build_constraint_plan(system, &node_statuses)?;
-    let residual_fn = build_residual_from_plan(system, base_transforms, &plan, &node_statuses);
+    let residual_fn = build_residual_from_plan(system, &base_transforms, &plan, &node_statuses);
     let zero_vector = get_zero_vector(&plan.input_vector_ids);
     let jacobian = dual::jacobian(&residual_fn, &zero_vector)
         .map_err(|err| format!("failed to compute jacobian: {err}"))?;
-    let generalized_forces = build_generalized_forces(system, &plan.input_vector_ids, &node_statuses, values)?;
+    let generalized_forces = build_generalized_forces(
+        system,
+        &base_transforms,
+        &plan.input_vector_ids,
+        &node_statuses,
+        values,
+    )?;
     let lambda = solve_lagrange_multipliers(&jacobian, &generalized_forces)?;
 
     let mut output = HashMap::new();
@@ -663,36 +795,114 @@ pub fn compute_fixed_operation_forces(
     Ok(output)
 }
 
-/// Utility to build a 1-DOF rotation transform from a value.
-#[allow(dead_code)]
-fn one_dof_rot_from_value(axis: [f64; 3], angle: f64) -> RigidTransform {
-    let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
-    let half_angle = Dual::constant(angle / 2.0);
-    let w = half_angle.cos();
-    let sin_half = half_angle.sin();
-    let quat = Quaternion::new(
-        w,
-        sin_half * Dual::constant(axis_norm.0),
-        sin_half * Dual::constant(axis_norm.1),
-        sin_half * Dual::constant(axis_norm.2),
-    );
-    RigidTransform::from_rotation(quat)
-}
-
-/// Utility to build a 1-DOF translation transform from a value.
-#[allow(dead_code)]
-fn one_dof_trans_from_value(axis: [f64; 3], dist: f64) -> RigidTransform {
-    let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
-    RigidTransform::from_translation(DualTranslation::new(
-        Dual::constant(axis_norm.0 * dist),
-        Dual::constant(axis_norm.1 * dist),
-        Dual::constant(axis_norm.2 * dist),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Utility to build a 1-DOF rotation transform from a value.
+    fn one_dof_rot_from_value(axis: [f64; 3], angle: f64) -> RigidTransform {
+        let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+        let half_angle = Dual::constant(angle / 2.0);
+        let w = half_angle.cos();
+        let sin_half = half_angle.sin();
+        let quat = Quaternion::new(
+            w,
+            sin_half * Dual::constant(axis_norm.0),
+            sin_half * Dual::constant(axis_norm.1),
+            sin_half * Dual::constant(axis_norm.2),
+        );
+        RigidTransform::from_rotation(quat)
+    }
+
+    /// Utility to build a 1-DOF translation transform from a value.
+    fn one_dof_trans_from_value(axis: [f64; 3], dist: f64) -> RigidTransform {
+        let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
+        RigidTransform::from_translation(DualTranslation::new(
+            Dual::constant(axis_norm.0 * dist),
+            Dual::constant(axis_norm.1 * dist),
+            Dual::constant(axis_norm.2 * dist),
+        ))
+    }
+
+    fn print_jacobian_debug(
+        system: &System,
+        values: &HashMap<VarId, f64>,
+        test_name: &str,
+    ) {
+        use crate::dual;
+
+        let base_transforms = compute_base_transforms(system, values).unwrap();
+        let node_statuses = build_node_statuses_from_system(system);
+        let plan = build_constraint_plan(system, &node_statuses).unwrap();
+        let residual_fn = build_residual_from_plan(system, &base_transforms, &plan, &node_statuses);
+        let zero_vector = get_zero_vector(&plan.input_vector_ids);
+        let jacobian = dual::jacobian(&residual_fn, &zero_vector).unwrap();
+        let generalized_forces = build_generalized_forces(
+            system,
+            &base_transforms,
+            &plan.input_vector_ids,
+            &node_statuses,
+            values,
+        ).unwrap();
+
+        println!("\n=== {} ===", test_name);
+        println!("Input vector IDs: {:?}", plan.input_vector_ids);
+        println!("Constraint rows: {}", plan.total_rows);
+        println!("Input DOFs: {} (6 per node)", plan.input_vector_ids.len() * 6);
+
+        // Print row specs
+        println!("\nRow specs:");
+        for (i, row) in plan.rows.iter().enumerate() {
+            let first_name = system.node_names.get(&row.first).cloned().unwrap_or_else(|| format!("node{}", row.first.0));
+            let second_name = system.node_names.get(&row.second).cloned().unwrap_or_else(|| format!("node{}", row.second.0));
+            println!("  Row {}: {} <-> {} (rows {}..{}, collapse={})",
+                i, first_name, second_name, row.row_start, row.row_start + row.row_len, row.is_collapse_point);
+            println!("    Labels: {:?}", row.labels);
+        }
+
+        // Print Jacobian matrix
+        println!("\nJacobian ({} rows x {} cols):", jacobian.len(), if jacobian.is_empty() { 0 } else { jacobian[0].len() });
+
+        // Print column headers (input vector DOFs)
+        print!("      ");
+        for (i, node_id) in plan.input_vector_ids.iter().enumerate() {
+            let name = system.node_names.get(node_id).cloned().unwrap_or_else(|| format!("n{}", node_id.0));
+            for dof in ["tx", "ty", "tz", "rx", "ry", "rz"] {
+                print!("{:>8}", format!("{}:{}", &name[..name.len().min(3)], dof));
+            }
+        }
+        println!();
+
+        // Print rows
+        let mut row_idx = 0;
+        for row in &plan.rows {
+            for (label_idx, label) in row.labels.iter().enumerate() {
+                let first_name = system.node_names.get(&row.first).cloned().unwrap_or_else(|| format!("n{}", row.first.0));
+                print!("{:>6} ", format!("{}:{}", &first_name[..first_name.len().min(3)], label));
+                for val in &jacobian[row_idx + label_idx] {
+                    if val.abs() < 1e-10 {
+                        print!("{:>8}", ".");
+                    } else {
+                        print!("{:>8.3}", val);
+                    }
+                }
+                println!();
+            }
+            row_idx += row.row_len;
+        }
+
+        // Print generalized forces
+        println!("\nGeneralized forces (Q):");
+        for (i, node_id) in plan.input_vector_ids.iter().enumerate() {
+            let name = system.node_names.get(node_id).cloned().unwrap_or_else(|| format!("node{}", node_id.0));
+            let start = i * 6;
+            let chunk = &generalized_forces[start..start + 6];
+            if chunk.iter().any(|v| v.abs() > 1e-10) {
+                println!("  {}: {:?}", name, chunk);
+            }
+        }
+        println!();
+    }
 
     #[test]
     fn test_simple_fixed_reaction_loop() {
@@ -728,6 +938,7 @@ mod tests {
 
         let mut node_names = HashMap::new();
         node_names.insert(NodeId(1), "anchor".to_string());
+        node_names.insert(NodeId(2), "active".to_string());
         let system = System::new(nodes, node_names, HashMap::new());
 
         let mut values = HashMap::new();
@@ -735,19 +946,134 @@ mod tests {
         values.insert(VarId(1), 1.0);
         values.insert(VarId(2), 5.0);
 
-        let t0 = RigidTransform::identity();
-        let t1 = t0.compose(&one_dof_trans_from_value([1.0, 0.0, 0.0], 1.0));
-        let t2 = t0.compose(&one_dof_trans_from_value([1.0, 0.0, 0.0], 1.0));
-        let t3 = t1;
-        let base_transforms = vec![t0, t1, t2, t3];
+        print_jacobian_debug(&system, &values, "test_simple_fixed_reaction_loop");
 
         let reactions =
-            compute_fixed_operation_forces(&system, &base_transforms, &values).expect("reactions");
+            compute_fixed_operation_forces(&system, &values).expect("reactions");
 
         println!("reactions: {:?}", reactions);
 
         let anchor = reactions.get("anchor").expect("anchor reaction");
         let f = anchor[0].abs();
         assert!((f - 5.0).abs() < 1e-6, "expected |reaction| ~= 5, got {f}");
+    }
+
+    #[test]
+    fn test_branching_loads_fixed_active() {
+        // Model similar to test_dxdc_branching with extra TY on branch A.
+        // Branch A: tx var0 -> ty var5 (both Fixed)
+        // Branch B: ty var1 -> rz var2 -> tx var3 -> rz var4
+        // Node 5 (tx in branch B) is Active with 1N force.
+        let nodes = vec![
+            Node::Position { previous: vec![] }, // 0 origin
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarRef::Id(VarId(0)),
+                    constraint_status: ConstraintStatus::Fixed(InputType::OneDofInput(
+                        VarRef::Id(VarId(10)),
+                    )),
+                },
+                previous: NodeId(0),
+            }, // 1 branch A tx
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: VarRef::Id(VarId(5)),
+                    constraint_status: ConstraintStatus::Fixed(InputType::OneDofInput(
+                        VarRef::Id(VarId(11)),
+                    )),
+                },
+                previous: NodeId(1),
+            }, // 2 branch A ty
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: VarRef::Id(VarId(1)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(0),
+            }, // 3 branch B ty
+            Node::Operation {
+                op_type: OperationType::OneDofRot {
+                    axis: [0.0, 0.0, 1.0],
+                    angle: VarRef::Id(VarId(2)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(3),
+            }, // 4 branch B rz
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: VarRef::Id(VarId(3)),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(12)),
+                    )),
+                },
+                previous: NodeId(4),
+            }, // 5 branch B tx (active)
+            Node::Operation {
+                op_type: OperationType::OneDofRot {
+                    axis: [0.0, 0.0, 1.0],
+                    angle: VarRef::Id(VarId(4)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(5),
+            }, // 6 branch B rz
+            Node::Position {
+                previous: vec![NodeId(2), NodeId(6)],
+            }, // 7 collapse
+        ];
+
+        let mut node_names = HashMap::new();
+        node_names.insert(NodeId(1), "branchA_tx".to_string());
+        node_names.insert(NodeId(2), "branchA_ty".to_string());
+        let system = System::new(nodes, node_names, HashMap::new());
+
+        let mut values = HashMap::new();
+        values.insert(VarId(0), 1.0);
+        values.insert(VarId(5), 0.0);
+        values.insert(VarId(1), 1.0);
+        values.insert(VarId(2), std::f64::consts::FRAC_PI_4);
+        values.insert(VarId(3), -2.0_f64.sqrt());
+        values.insert(VarId(4), -std::f64::consts::FRAC_PI_4);
+        values.insert(VarId(10), 0.0);
+        values.insert(VarId(11), 0.0);
+        values.insert(VarId(12), 1.0);
+
+        // Verify branches meet at the same point
+        let base_transforms = compute_base_transforms(&system, &values).unwrap();
+        let end_a = &base_transforms[2];
+        let end_b = &base_transforms[6];
+        let e = rigid_transform::error_between(end_a, end_b);
+        let diff = [
+            e[0].value().abs(),
+            e[1].value().abs(),
+            e[2].value().abs(),
+            e[3].value().abs(),
+            e[4].value().abs(),
+            e[5].value().abs(),
+        ];
+        assert!(
+            diff.iter().all(|v| *v < 1e-9),
+            "branch ends should coincide (pos+rot), diff = {:?}",
+            diff
+        );
+
+        print_jacobian_debug(&system, &values, "test_branching_loads_fixed_active");
+
+        let reactions =
+            compute_fixed_operation_forces(&system, &values).expect("reactions");
+
+        println!("branching reactions: {:?}", reactions);
+        assert!(reactions.contains_key("branchA_tx"));
+        assert!(reactions.contains_key("branchA_ty"));
+
+        // With 1N force at 45 degrees, expect ~0.707 reaction in each direction
+        let tx_reaction = reactions.get("branchA_tx").unwrap()[0];
+        let ty_reaction = reactions.get("branchA_ty").unwrap()[0];
+        let expected = 1.0 / 2.0_f64.sqrt(); // 0.707...
+
+        println!("tx_reaction: {}, ty_reaction: {}, expected: {}", tx_reaction, ty_reaction, expected);
     }
 }
