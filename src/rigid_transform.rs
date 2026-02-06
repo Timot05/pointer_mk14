@@ -58,12 +58,12 @@ impl RigidTransform {
     /// Creates a random RigidTransform with a uniformly random rotation and translation in [-1, 1] for each axis.
     pub fn random() -> Self {
         use rand::Rng;
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
 
         // Create a random unit quaternion (rotation)
-        let u1: f64 = rng.gen_range(0.0..1.0);
-        let u2: f64 = rng.gen_range(0.0..1.0);
-        let u3: f64 = rng.gen_range(0.0..1.0);
+        let u1: f64 = rng.random_range(0.0..1.0);
+        let u2: f64 = rng.random_range(0.0..1.0);
+        let u3: f64 = rng.random_range(0.0..1.0);
 
         let sqrt1_minus_u1 = (1.0 - u1).sqrt();
         let sqrt_u1 = u1.sqrt();
@@ -85,9 +85,9 @@ impl RigidTransform {
         .normalize();
 
         // Create a random translation in [-1, 1] for each axis
-        let tx = Dual::constant(rng.gen_range(-1.0..=1.0));
-        let ty = Dual::constant(rng.gen_range(-1.0..=1.0));
-        let tz = Dual::constant(rng.gen_range(-1.0..=1.0));
+        let tx = Dual::constant(rng.random_range(-1.0..=1.0));
+        let ty = Dual::constant(rng.random_range(-1.0..=1.0));
+        let tz = Dual::constant(rng.random_range(-1.0..=1.0));
         let translation = Translation::new(tx, ty, tz);
 
         Self {

@@ -25,11 +25,11 @@ pub(crate) fn collect_all_var_ids(system: &System) -> Vec<VarId> {
             let ids: Vec<VarId> = match op_type {
                 OperationType::OneDofRot { angle, .. } => vec![var_id_from_ref(angle)],
                 OperationType::OneDofTrans { dist, .. } => vec![var_id_from_ref(dist)],
-                OperationType::TwoDofRot { a, b } | OperationType::TwoDofTrans { a, b } => {
+                OperationType::TwoDofRot { a, b, .. } | OperationType::TwoDofTrans { a, b, .. } => {
                     vec![var_id_from_ref(a), var_id_from_ref(b)]
                 }
-                OperationType::ThreeDofRot { a, b, c }
-                | OperationType::ThreeDofTrans { a, b, c } => {
+                OperationType::ThreeDofRot { a, b, c, .. }
+                | OperationType::ThreeDofTrans { a, b, c, .. } => {
                     vec![var_id_from_ref(a), var_id_from_ref(b), var_id_from_ref(c)]
                 }
             };
@@ -65,7 +65,7 @@ pub(crate) fn build_position_node_map(system: &System) -> HashMap<usize, usize> 
 /// Evaluate an operation into a RigidTransform, using `get_value` to resolve VarIds.
 pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType) -> RigidTransform {
     match op {
-        OperationType::OneDofRot { axis, angle } => {
+        OperationType::OneDofRot { axis, angle, .. } => {
             let mag = get_value(var_id_from_ref(angle));
             let (nx, ny, nz) = normalize3(axis[0], axis[1], axis[2]);
             RigidTransform::from_rotation(Quaternion::exp(&[
@@ -74,21 +74,21 @@ pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType) ->
                 Dual::constant(nz) * mag,
             ]))
         }
-        OperationType::TwoDofRot { a, b } => {
+        OperationType::TwoDofRot { a, b, .. } => {
             RigidTransform::from_rotation(Quaternion::exp(&[
                 get_value(var_id_from_ref(a)),
                 get_value(var_id_from_ref(b)),
                 Dual::constant(0.0),
             ]))
         }
-        OperationType::ThreeDofRot { a, b, c } => {
+        OperationType::ThreeDofRot { a, b, c, .. } => {
             RigidTransform::from_rotation(Quaternion::exp(&[
                 get_value(var_id_from_ref(a)),
                 get_value(var_id_from_ref(b)),
                 get_value(var_id_from_ref(c)),
             ]))
         }
-        OperationType::OneDofTrans { axis, dist } => {
+        OperationType::OneDofTrans { axis, dist, .. } => {
             let mag = get_value(var_id_from_ref(dist));
             let (nx, ny, nz) = normalize3(axis[0], axis[1], axis[2]);
             RigidTransform::from_translation(DualTranslation::new(
@@ -97,14 +97,14 @@ pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType) ->
                 Dual::constant(nz) * mag,
             ))
         }
-        OperationType::TwoDofTrans { a, b } => {
+        OperationType::TwoDofTrans { a, b, .. } => {
             RigidTransform::from_translation(DualTranslation::new(
                 get_value(var_id_from_ref(a)),
                 get_value(var_id_from_ref(b)),
                 Dual::constant(0.0),
             ))
         }
-        OperationType::ThreeDofTrans { a, b, c } => {
+        OperationType::ThreeDofTrans { a, b, c, .. } => {
             RigidTransform::from_translation(DualTranslation::new(
                 get_value(var_id_from_ref(a)),
                 get_value(var_id_from_ref(b)),
@@ -601,7 +601,7 @@ pub fn solve_system_with_jacobian(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef};
+    use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus};
     use std::collections::HashMap;
 
     #[test]
@@ -614,11 +614,19 @@ mod tests {
             vec![
                 Node::Position { previous: vec![] },
                 Node::Operation {
-                    op_type: OperationType::OneDofTrans { axis: [1.0, 0.0, 0.0], dist: VarRef::Id(VarId(0)) },
+                    op_type: OperationType::OneDofTrans {
+                        axis: [1.0, 0.0, 0.0],
+                        dist: VarRef::Id(VarId(0)),
+                        constraint_status: ConstraintStatus::Passive,
+                    },
                     previous: NodeId(0),
                 },
                 Node::Operation {
-                    op_type: OperationType::OneDofTrans { axis: [1.0, 0.0, 0.0], dist: VarRef::Id(VarId(1)) },
+                    op_type: OperationType::OneDofTrans {
+                        axis: [1.0, 0.0, 0.0],
+                        dist: VarRef::Id(VarId(1)),
+                        constraint_status: ConstraintStatus::Passive,
+                    },
                     previous: NodeId(0),
                 },
                 Node::Position { previous: vec![NodeId(1), NodeId(2)] },
@@ -661,7 +669,11 @@ mod tests {
         // 90° rotation around Z
         let rot = eval_op(
             &get_value,
-            &OperationType::OneDofRot { axis: [0.0, 0.0, 1.0], angle: VarRef::Id(VarId(0)) },
+            &OperationType::OneDofRot {
+                axis: [0.0, 0.0, 1.0],
+                angle: VarRef::Id(VarId(0)),
+                constraint_status: ConstraintStatus::Passive,
+            },
         );
 
         // Apply to [1, 0, 0] → should give [0, 1, 0]

@@ -269,6 +269,7 @@ impl Parser {
         }
     }
     
+    #[allow(dead_code)]
     fn program_to_expr(&self, program: &Program) -> Expr {
         // Convert a program to an expression (for lambda bodies)
         // This is a simplification - in reality we might want Block(Program)
@@ -290,6 +291,7 @@ impl Parser {
     }
     
     // Helper: check if a token can start an expression atom
+    #[allow(dead_code)]
     fn can_start_expr_atom(tok: Option<&Token>) -> bool {
         matches!(tok,
             Some(Token::Identifier(_)) |
@@ -530,6 +532,7 @@ impl Parser {
         }
     }
 
+    #[allow(dead_code)]
     fn parse_string(&mut self) -> Option<String> {
         match self.next()? {
             Token::String(s) => Some(s),

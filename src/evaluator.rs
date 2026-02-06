@@ -55,7 +55,7 @@ pub type Block = Program;
 // Evaluator
 
 use crate::elements::axes2d;
-use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef};
+use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus, InputType};
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
@@ -220,6 +220,7 @@ fn builtin_linear_translation() -> RtValue {
                         let op = OperationType::OneDofTrans {
                             axis: [x, y, z],
                             dist: dist.clone(),
+                            constraint_status: ConstraintStatus::Passive,
                         };
 
                         let nid = ctx.builder.push_named(
@@ -253,6 +254,7 @@ fn builtin_one_dof_rotation() -> RtValue {
                     let op = OperationType::OneDofRot {
                         axis: [x, y, z],
                         angle: VarRef::Id(angle),
+                        constraint_status: ConstraintStatus::Passive,
                     };
 
                     let nid = ctx.builder.push_named(
@@ -281,6 +283,7 @@ fn builtin_two_dof_translation() -> RtValue {
         let op = OperationType::TwoDofTrans {
             a: VarRef::Id(a),
             b: VarRef::Id(b),
+            constraint_status: ConstraintStatus::Passive,
         };
 
         let nid = ctx.builder.push_named(
@@ -309,6 +312,7 @@ fn builtin_three_dof_translation() -> RtValue {
             a: VarRef::Id(a),
             b: VarRef::Id(b),
             c: VarRef::Id(c),
+            constraint_status: ConstraintStatus::Passive,
         };
 
         let nid = ctx.builder.push_named(
@@ -334,6 +338,7 @@ fn builtin_two_dof_rotation() -> RtValue {
         let op = OperationType::TwoDofRot {
             a: VarRef::Id(a),
             b: VarRef::Id(b),
+            constraint_status: ConstraintStatus::Passive,
         };
 
         let nid = ctx.builder.push_named(
@@ -362,6 +367,7 @@ fn builtin_three_dof_rotation() -> RtValue {
             a: VarRef::Id(a),
             b: VarRef::Id(b),
             c: VarRef::Id(c),
+            constraint_status: ConstraintStatus::Passive,
         };
 
         let nid = ctx.builder.push_named(
@@ -384,6 +390,7 @@ fn builtin_tx() -> RtValue {
             let op = OperationType::OneDofTrans {
                 axis: [1.0, 0.0, 0.0],
                 dist: dist.clone(),
+                constraint_status: ConstraintStatus::Passive,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -402,6 +409,7 @@ fn builtin_ty() -> RtValue {
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 1.0, 0.0],
                 dist: dist.clone(),
+                constraint_status: ConstraintStatus::Passive,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -420,6 +428,7 @@ fn builtin_tz() -> RtValue {
             let op = OperationType::OneDofTrans {
                 axis: [0.0, 0.0, 1.0],
                 dist: dist.clone(),
+                constraint_status: ConstraintStatus::Passive,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -438,6 +447,7 @@ fn builtin_rx() -> RtValue {
             let op = OperationType::OneDofRot {
                 axis: [1.0, 0.0, 0.0],
                 angle: angle.clone(),
+                constraint_status: ConstraintStatus::Passive,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -456,6 +466,7 @@ fn builtin_ry() -> RtValue {
             let op = OperationType::OneDofRot {
                 axis: [0.0, 1.0, 0.0],
                 angle: angle.clone(),
+                constraint_status: ConstraintStatus::Passive,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -474,6 +485,7 @@ fn builtin_rz() -> RtValue {
             let op = OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
                 angle: angle.clone(),
+                constraint_status: ConstraintStatus::Passive,
             };
             let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
             Ok(RtValue::Pose(nid))
@@ -494,6 +506,7 @@ fn builtin_txfree() -> RtValue {
         let op = OperationType::OneDofTrans {
             axis: [1.0, 0.0, 0.0],
             dist: VarRef::Id(dist),
+            constraint_status: ConstraintStatus::Passive,
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -511,6 +524,7 @@ fn builtin_tyfree() -> RtValue {
         let op = OperationType::OneDofTrans {
             axis: [0.0, 1.0, 0.0],
             dist: VarRef::Id(dist),
+            constraint_status: ConstraintStatus::Passive,
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -528,6 +542,7 @@ fn builtin_tzfree() -> RtValue {
         let op = OperationType::OneDofTrans {
             axis: [0.0, 0.0, 1.0],
             dist: VarRef::Id(dist),
+            constraint_status: ConstraintStatus::Passive,
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -545,6 +560,7 @@ fn builtin_rxfree() -> RtValue {
         let op = OperationType::OneDofRot {
             axis: [1.0, 0.0, 0.0],
             angle: VarRef::Id(angle),
+            constraint_status: ConstraintStatus::Passive,
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -562,6 +578,7 @@ fn builtin_ryfree() -> RtValue {
         let op = OperationType::OneDofRot {
             axis: [0.0, 1.0, 0.0],
             angle: VarRef::Id(angle),
+            constraint_status: ConstraintStatus::Passive,
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -579,6 +596,7 @@ fn builtin_rzfree() -> RtValue {
         let op = OperationType::OneDofRot {
             axis: [0.0, 0.0, 1.0],
             angle: VarRef::Id(angle),
+            constraint_status: ConstraintStatus::Passive,
         };
         let nid = ctx.builder.push_named(None, Node::Operation { op_type: op, previous: base });
         Ok(RtValue::Pose(nid))
@@ -718,7 +736,7 @@ fn builtin_nth() -> RtValue {
 }
 
 fn builtin_map() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, func| {
+    RtValue::Func(Rc::new(|_ctx: &mut Ctx, func| {
         let RtValue::Func(f) = func else {
             return Err("map expects a function".into());
         };
@@ -741,7 +759,7 @@ fn builtin_fold() -> RtValue {
             return Err("fold expects a function".into());
         };
         let f_outer = f.clone();
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, init| {
+        Ok(RtValue::Func(Rc::new(move |_ctx: &mut Ctx, init| {
             let f_inner = f_outer.clone();
             Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, list| {
                 let RtValue::List(items) = list else {
@@ -885,33 +903,102 @@ fn resolve_var(var: &VarRef, name_map: &HashMap<String, VarId>) -> Result<VarRef
     }
 }
 
+fn resolve_input(input: &InputType, name_map: &HashMap<String, VarId>) -> Result<InputType, String> {
+    Ok(match input {
+        InputType::OneDofInput(a) => InputType::OneDofInput(resolve_var(a, name_map)?),
+        InputType::TwoDofInput(a, b) => InputType::TwoDofInput(
+            resolve_var(a, name_map)?,
+            resolve_var(b, name_map)?,
+        ),
+        InputType::ThreeDofInput(a, b, c) => InputType::ThreeDofInput(
+            resolve_var(a, name_map)?,
+            resolve_var(b, name_map)?,
+            resolve_var(c, name_map)?,
+        ),
+    })
+}
+
 fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<OperationType, String> {
     Ok(match op {
-        OperationType::OneDofRot { axis, angle } => OperationType::OneDofRot {
+        OperationType::OneDofRot { axis, angle, constraint_status } => OperationType::OneDofRot {
             axis: *axis,
             angle: resolve_var(angle, name_map)?,
+            constraint_status: match constraint_status {
+                ConstraintStatus::Passive => ConstraintStatus::Passive,
+                ConstraintStatus::Fixed(input) => {
+                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
+                }
+                ConstraintStatus::Active(input) => {
+                    ConstraintStatus::Active(resolve_input(input, name_map)?)
+                }
+            },
         },
-        OperationType::TwoDofRot { a, b } => OperationType::TwoDofRot {
+        OperationType::TwoDofRot { a, b, constraint_status } => OperationType::TwoDofRot {
             a: resolve_var(a, name_map)?,
             b: resolve_var(b, name_map)?,
+            constraint_status: match constraint_status {
+                ConstraintStatus::Passive => ConstraintStatus::Passive,
+                ConstraintStatus::Fixed(input) => {
+                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
+                }
+                ConstraintStatus::Active(input) => {
+                    ConstraintStatus::Active(resolve_input(input, name_map)?)
+                }
+            },
         },
-        OperationType::ThreeDofRot { a, b, c } => OperationType::ThreeDofRot {
+        OperationType::ThreeDofRot { a, b, c, constraint_status } => OperationType::ThreeDofRot {
             a: resolve_var(a, name_map)?,
             b: resolve_var(b, name_map)?,
             c: resolve_var(c, name_map)?,
+            constraint_status: match constraint_status {
+                ConstraintStatus::Passive => ConstraintStatus::Passive,
+                ConstraintStatus::Fixed(input) => {
+                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
+                }
+                ConstraintStatus::Active(input) => {
+                    ConstraintStatus::Active(resolve_input(input, name_map)?)
+                }
+            },
         },
-        OperationType::OneDofTrans { axis, dist } => OperationType::OneDofTrans {
+        OperationType::OneDofTrans { axis, dist, constraint_status } => OperationType::OneDofTrans {
             axis: *axis,
             dist: resolve_var(dist, name_map)?,
+            constraint_status: match constraint_status {
+                ConstraintStatus::Passive => ConstraintStatus::Passive,
+                ConstraintStatus::Fixed(input) => {
+                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
+                }
+                ConstraintStatus::Active(input) => {
+                    ConstraintStatus::Active(resolve_input(input, name_map)?)
+                }
+            },
         },
-        OperationType::TwoDofTrans { a, b } => OperationType::TwoDofTrans {
+        OperationType::TwoDofTrans { a, b, constraint_status } => OperationType::TwoDofTrans {
             a: resolve_var(a, name_map)?,
             b: resolve_var(b, name_map)?,
+            constraint_status: match constraint_status {
+                ConstraintStatus::Passive => ConstraintStatus::Passive,
+                ConstraintStatus::Fixed(input) => {
+                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
+                }
+                ConstraintStatus::Active(input) => {
+                    ConstraintStatus::Active(resolve_input(input, name_map)?)
+                }
+            },
         },
-        OperationType::ThreeDofTrans { a, b, c } => OperationType::ThreeDofTrans {
+        OperationType::ThreeDofTrans { a, b, c, constraint_status } => OperationType::ThreeDofTrans {
             a: resolve_var(a, name_map)?,
             b: resolve_var(b, name_map)?,
             c: resolve_var(c, name_map)?,
+            constraint_status: match constraint_status {
+                ConstraintStatus::Passive => ConstraintStatus::Passive,
+                ConstraintStatus::Fixed(input) => {
+                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
+                }
+                ConstraintStatus::Active(input) => {
+                    ConstraintStatus::Active(resolve_input(input, name_map)?)
+                }
+            },
         },
     })
 }
@@ -1124,7 +1211,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Node, OperationType, NodeId, VarId, VarRef};
+    use crate::model::{Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus};
 
     fn sp<T>(node: T) -> S<T> {
         S {
@@ -1244,10 +1331,11 @@ let myNode = tx ? origin
             Node::Operation { op_type, previous } => {
                 assert_eq!(*previous, NodeId(0));
                 match op_type {
-                    OperationType::OneDofTrans { axis, dist } => {
+                    OperationType::OneDofTrans { axis, dist, constraint_status } => {
                         assert_eq!(axis, &[1.0, 0.0, 0.0]);
                         // dist is name-bound to "d"
                         assert_eq!(dist, &VarRef::Name("d".into()));
+                        assert_eq!(constraint_status, &ConstraintStatus::Passive);
                     }
                     other => panic!("expected OneDofTrans, got {:?}", other),
                 }

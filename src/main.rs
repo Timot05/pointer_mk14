@@ -35,7 +35,7 @@ fn run_eval() -> anyhow::Result<()> {
             )
         })?;
 
-    let (system, constants) = eval_to_system(&program)
+    let (_system, _constants) = eval_to_system(&program)
         .map_err(|e| anyhow::anyhow!("Evaluation error: {}", e))?;
 
     renderer::shutdown_host();

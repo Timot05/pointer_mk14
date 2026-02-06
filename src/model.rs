@@ -19,42 +19,31 @@ pub enum VarRef {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum OperationType {
-    OneDofRot { axis: [f64; 3], angle: VarRef },
-    TwoDofRot { a: VarRef, b: VarRef },
-    ThreeDofRot { a: VarRef, b: VarRef, c: VarRef },
+    OneDofRot { axis: [f64; 3], angle: VarRef, constraint_status: ConstraintStatus },
+    TwoDofRot { a: VarRef, b: VarRef, constraint_status: ConstraintStatus },
+    ThreeDofRot { a: VarRef, b: VarRef, c: VarRef, constraint_status: ConstraintStatus },
 
-    OneDofTrans { axis: [f64; 3], dist: VarRef },
-    TwoDofTrans { a: VarRef, b: VarRef },
-    ThreeDofTrans { a: VarRef, b: VarRef, c: VarRef },
+    OneDofTrans { axis: [f64; 3], dist: VarRef, constraint_status: ConstraintStatus },
+    TwoDofTrans { a: VarRef, b: VarRef, constraint_status: ConstraintStatus },
+    ThreeDofTrans { a: VarRef, b: VarRef, c: VarRef, constraint_status: ConstraintStatus },
 }
 
 // -------------------------------------------------------------------------
 // Constraints
 // -------------------------------------------------------------------------
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum ConstraintType {
-    FixedPosition,
-    OneDofRot { axis: [f64; 3] },
-    TwoDofRot,
-    ThreeDofRot,
-    OneDofTrans { axis: [f64; 3] },
-    TwoDofTrans,
-    ThreeDofTrans,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum InputType {
-    OneDofInput(f64),
-    TwoDofInput(f64, f64),
-    ThreeDofInput(f64, f64, f64),
+    OneDofInput(VarRef),
+    TwoDofInput(VarRef, VarRef),
+    ThreeDofInput(VarRef, VarRef, VarRef),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ConstraintStatus {
-    Fixed,
-    Passive(ConstraintType),
-    Active(ConstraintType, InputType),
+    Passive,
+    Fixed(InputType),
+    Active(InputType),
 }
 
 // -------------------------------------------------------------------------
