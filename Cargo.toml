@@ -42,3 +42,7 @@ path = "src/main.rs"
 [[bin]]
 name = "fidget_viewer"
 path = "src/fidget_viewer.rs"
+
+[[bin]]
+name = "brep_viewer"
+path = "src/brep_viewer.rs"
