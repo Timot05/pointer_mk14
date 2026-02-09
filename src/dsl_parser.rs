@@ -269,6 +269,7 @@ impl Parser {
         }
     }
     
+    #[allow(dead_code)]
     fn program_to_expr(&self, program: &Program) -> Expr {
         // Convert a program to an expression (for lambda bodies)
         // This is a simplification - in reality we might want Block(Program)
@@ -290,6 +291,7 @@ impl Parser {
     }
     
     // Helper: check if a token can start an expression atom
+    #[allow(dead_code)]
     fn can_start_expr_atom(tok: Option<&Token>) -> bool {
         matches!(tok,
             Some(Token::Identifier(_)) |
@@ -297,6 +299,7 @@ impl Parser {
             Some(Token::Integer(_)) |
             Some(Token::String(_)) |
             Some(Token::LeftParen) |
+            Some(Token::LeftBracket) |
             Some(Token::Pop) |
             Some(Token::Question)
         )
@@ -425,11 +428,63 @@ impl Parser {
                     self.next(); // consume ')'
                     Some(Expr::Literal(Literal::Unit))
                 } else {
-                    let expr = self.parse_expr()?;
-                    self.expect(Token::RightParen).ok()?;
-                    // Paren is just grouping, return the inner expr
-                    Some(expr)
+                    let first = self.parse_expr()?;
+                    if matches!(self.peek(), Some(&Token::Comma)) {
+                        let mut items = Vec::new();
+                        let start_span = self.get_current_span();
+                        items.push(S { node: first, span: start_span });
+                        while matches!(self.peek(), Some(&Token::Comma)) {
+                            self.next();
+                            let expr = self.parse_expr()?;
+                            let span = self.get_current_span();
+                            items.push(S { node: expr, span });
+                        }
+                        self.expect(Token::RightParen).ok()?;
+                        Some(Expr::Tuple(items))
+                    } else {
+                        self.expect(Token::RightParen).ok()?;
+                        // Paren is just grouping, return the inner expr
+                        Some(first)
+                    }
                 }
+            }
+            Token::LeftBracket => {
+                self.next(); // consume '['
+                let mut items: Vec<S<Expr>> = Vec::new();
+                loop {
+                    match self.peek() {
+                        Some(Token::RightBracket) => {
+                            self.next();
+                            break;
+                        }
+                        Some(Token::Newline) | Some(Token::Semicolon) | Some(Token::Comma) => {
+                            self.next();
+                            continue;
+                        }
+                        None => return None,
+                        _ => {}
+                    }
+
+                    let start_span = self.get_current_span();
+                    let expr = self.parse_binary_expr()?;
+                    let end_span = self.get_current_span();
+                    items.push(S { node: expr, span: Span { start: start_span.start, end: end_span.end } });
+
+                    match self.peek() {
+                        Some(Token::Comma) => {
+                            self.next();
+                        }
+                        Some(Token::RightBracket) => {
+                            self.next();
+                            break;
+                        }
+                        Some(Token::Newline) | Some(Token::Semicolon) => {
+                            self.next();
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Expr::List(items))
             }
             Token::Pop => {
                 self.next();
@@ -477,6 +532,7 @@ impl Parser {
         }
     }
 
+    #[allow(dead_code)]
     fn parse_string(&mut self) -> Option<String> {
         match self.next()? {
             Token::String(s) => Some(s),
@@ -717,6 +773,54 @@ mod tests {
             } else {
                 panic!("Expected Apply expression");
             }
+        }
+    }
+
+    #[test]
+    fn test_parse_list_literal() {
+        let input = "let xs = [1 2 3]";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        let Item::Let(binding) = &program.items[0] else {
+            panic!("Expected Let item");
+        };
+        match &binding.node.value.node {
+            Expr::List(items) => assert_eq!(items.len(), 3),
+            other => panic!("Expected List, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_tuple_literal() {
+        let input = "let p = (1, 2)";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        let Item::Let(binding) = &program.items[0] else {
+            panic!("Expected Let item");
+        };
+        match &binding.node.value.node {
+            Expr::Tuple(items) => assert_eq!(items.len(), 2),
+            other => panic!("Expected Tuple, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_paren_grouping_not_tuple() {
+        let input = "let x = (1)";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        let Item::Let(binding) = &program.items[0] else {
+            panic!("Expected Let item");
+        };
+        match &binding.node.value.node {
+            Expr::Literal(Literal::Number(n)) => assert!((*n - 1.0).abs() < 1e-9),
+            other => panic!("Expected grouped literal, got {:?}", other),
         }
     }
 }

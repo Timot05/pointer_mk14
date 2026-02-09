@@ -190,6 +190,25 @@ mod tests {
     }
 
     #[test]
+    fn test_list_and_tuple_tokens() {
+        let tokens = tokenize("[1 2] (3, 4)");
+        assert_eq!(
+            tokens,
+            vec![
+                Token::LeftBracket,
+                Token::Integer(1),
+                Token::Integer(2),
+                Token::RightBracket,
+                Token::LeftParen,
+                Token::Integer(3),
+                Token::Comma,
+                Token::Integer(4),
+                Token::RightParen,
+            ]
+        );
+    }
+
+    #[test]
     fn test_whitespace_skipped() {
         let tokens = tokenize("let   \t\n  x = 42");
         assert_eq!(
