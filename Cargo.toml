@@ -26,11 +26,6 @@ tap = "1.0"
 rand = "0.9.2"
 logos = "0.14"
 petgraph = "0.6"
-bytemuck = { version = "1.15", features = ["derive"] }
-pollster = "0.3"
-wgpu = "0.19"
-winit = "0.29"
-fidget = "0.4.1"
 
 [[bin]]
 name = "pointer_mk14"

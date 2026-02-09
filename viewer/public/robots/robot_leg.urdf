@@ -1,0 +1,141 @@
+<?xml version="1.0" ?>
+<!-- Generated using onshape-to-robot -->
+<!-- Onshape https://cad.onshape.com/documents/bf473cab49b9594259a1a5ae/w/605c91602416257de10e6a64/e/2992ccab12c3ffa1bcfc20b8 -->
+<robot name="urdf">
+  <!-- Link thigh -->
+  <link name="thigh">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1e-09"/>
+      <inertia ixx="1e-09" ixy="0" ixz="0" iyy="1e-09" iyz="0" izz="1e-09"/>
+    </inertial>
+    <!-- Part thigh -->
+    <visual>
+      <origin xyz="0.0444825 0.075 0.0139008" rpy="0 -0 0"/>
+      <geometry>
+        <mesh filename="../meshes/thigh.stl"/>
+      </geometry>
+      <material name="thigh_material">
+        <color rgba="0.498039 0.498039 0.498039 1"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.0444825 0.075 0.0139008" rpy="0 -0 0"/>
+      <geometry>
+        <mesh filename="../meshes/thigh.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <!-- Link thigh_r -->
+  <link name="thigh_r">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1e-09"/>
+      <inertia ixx="1e-09" ixy="0" ixz="0" iyy="1e-09" iyz="0" izz="1e-09"/>
+    </inertial>
+    <!-- Part calf -->
+    <visual>
+      <origin xyz="-0.0868241 0.592404 -0.025" rpy="1.5708 -0 2.62037e-17"/>
+      <geometry>
+        <mesh filename="../meshes/calf.stl"/>
+      </geometry>
+      <material name="calf_material">
+        <color rgba="0.615686 0.811765 0.929412 1"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.0868241 0.592404 -0.025" rpy="1.5708 -0 2.62037e-17"/>
+      <geometry>
+        <mesh filename="../meshes/calf.stl"/>
+      </geometry>
+    </collision>
+    <!-- Part thigh_r -->
+    <visual>
+      <origin xyz="0.156199 0.577663 -0.025" rpy="1.5708 -0 -0.405865"/>
+      <geometry>
+        <mesh filename="../meshes/thigh_r.stl"/>
+      </geometry>
+      <material name="thigh_r_material">
+        <color rgba="0.498039 0.498039 0.498039 1"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0.156199 0.577663 -0.025" rpy="1.5708 -0 -0.405865"/>
+      <geometry>
+        <mesh filename="../meshes/thigh_r.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <!-- Link pitch_roll -->
+  <link name="pitch_roll">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1e-09"/>
+      <inertia ixx="1e-09" ixy="0" ixz="0" iyy="1e-09" iyz="0" izz="1e-09"/>
+    </inertial>
+    <!-- Part pitch_roll -->
+    <visual>
+      <origin xyz="-0.00322847 0.0999479 -0.01" rpy="1.5708 -2.96867e-32 0.0322904"/>
+      <geometry>
+        <mesh filename="../meshes/pitch_roll.stl"/>
+      </geometry>
+      <material name="pitch_roll_material">
+        <color rgba="0.647059 0.647059 0.647059 1"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.00322847 0.0999479 -0.01" rpy="1.5708 -2.96867e-32 0.0322904"/>
+      <geometry>
+        <mesh filename="../meshes/pitch_roll.stl"/>
+      </geometry>
+    </collision>
+  </link>
+  <!-- Link foot -->
+  <link name="foot">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="1e-09"/>
+      <inertia ixx="1e-09" ixy="0" ixz="0" iyy="1e-09" iyz="0" izz="1e-09"/>
+    </inertial>
+    <!-- Part foot -->
+    <visual>
+      <origin xyz="6.28837e-18 0.0729785 0.0126756" rpy="1.5708 1.5708 0"/>
+      <geometry>
+        <mesh filename="../meshes/foot.stl"/>
+      </geometry>
+      <material name="foot_material">
+        <color rgba="0.972549 0.529412 0.00392157 1"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="6.28837e-18 0.0729785 0.0126756" rpy="1.5708 1.5708 0"/>
+      <geometry>
+        <mesh filename="../meshes/foot.stl"/>
+      </geometry>
+    </collision>
+  </link>
+     <!-- Joint from pitch_roll to foot -->
+   <joint name="ankle_roll" type="revolute">
+     <origin xyz="0.0091224 0.0273303 -0.01" rpy="-1.5708 -1.44653 1.60309"/>
+     <parent link="pitch_roll"/>
+     <child link="foot"/>
+     <axis xyz="0 0 1"/>
+     <limit effort="10" velocity="10" lower="-0.349" upper="0.349"/>
+   </joint>
+     <!-- Joint from thigh_r to pitch_roll -->
+   <joint name="ankle_pitch" type="revolute">
+     <origin xyz="-0.0868241 0.492404 -0.015" rpy="0 -0 2.62037e-17"/>
+     <parent link="thigh_r"/>
+     <child link="pitch_roll"/>
+     <axis xyz="0 0 1"/>
+     <limit effort="10" velocity="10" lower="-0.349" upper="0.349"/>
+   </joint>
+     <!-- Joint from thigh to thigh_r -->
+   <joint name="knee_joint" type="revolute">
+     <origin xyz="0.129043 0.1 0.606305" rpy="-1.5708 0.405865 0"/>
+     <parent link="thigh"/>
+     <child link="thigh_r"/>
+     <axis xyz="0 0 1"/>
+     <limit effort="10" velocity="10" lower="-0.349" upper="0.349"/>
+   </joint>
+</robot>

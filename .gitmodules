@@ -1,3 +1,0 @@
-[submodule "vendor/fidget"]
-	path = vendor/fidget
-	url = https://github.com/mkeeter/fidget.git

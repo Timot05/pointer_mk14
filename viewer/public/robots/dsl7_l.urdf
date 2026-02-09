@@ -1,0 +1,372 @@
+<?xml version="1.0"?>
+<robot name="robot_hand">
+<link name="yaw_2">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/yaw.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_3">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_4">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="end_5">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/endl.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="yaw_6">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/yaw.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_7">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_8">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="end_9">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/endl.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="yaw_10">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/yaw.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_11">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_12">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="end_13">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/endl.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="yaw_14">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/yaw.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_15">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_16">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="end_17">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/endl.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="base_1">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/base.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="trap_18">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/trap.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="yaw_19">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/yaw.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="short_20">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/long.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<link name="end_21">
+        <visual>
+            <geometry>
+                <mesh filename="../meshes/endl.stl" scale="1 1 1"/>
+            </geometry>
+            <material>
+                <color rgba="0.8 0.8 0.8 1"/>
+            </material>
+            <origin xyz="0 0 0" rpy="0 0 0"/>
+        </visual>
+        </link>
+<joint name="fingerJoint_1" type="revolute">
+    <parent link="base_1"/>
+    <child link="yaw_2"/>
+    <origin xyz="0.098000 0.028000 0.000000" rpy="0.000000 0.000000 -0.199337"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="0" velocity="0" lower="-0.100000" upper="0.100000"/>
+</joint>
+<joint name="fingerJoint_2" type="revolute">
+    <parent link="yaw_2"/>
+    <child link="short_3"/>
+    <origin xyz="0.004000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_3" type="revolute">
+    <parent link="short_3"/>
+    <child link="short_4"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_4" type="revolute">
+    <parent link="short_4"/>
+    <child link="end_5"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_5" type="revolute">
+    <parent link="base_1"/>
+    <child link="yaw_6"/>
+    <origin xyz="0.100000 0.000000 0.000000" rpy="0.000000 0.000000 -0.199337"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="0" velocity="0" lower="-0.100000" upper="0.100000"/>
+</joint>
+<joint name="fingerJoint_6" type="revolute">
+    <parent link="yaw_6"/>
+    <child link="short_7"/>
+    <origin xyz="0.004000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_7" type="revolute">
+    <parent link="short_7"/>
+    <child link="short_8"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_8" type="revolute">
+    <parent link="short_8"/>
+    <child link="end_9"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_9" type="revolute">
+    <parent link="base_1"/>
+    <child link="yaw_10"/>
+    <origin xyz="0.085000 -0.050000 0.000000" rpy="0.000000 0.000000 -0.244495"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="0" velocity="0" lower="-0.122000" upper="0.122000"/>
+</joint>
+<joint name="fingerJoint_10" type="revolute">
+    <parent link="yaw_10"/>
+    <child link="short_11"/>
+    <origin xyz="0.004000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_11" type="revolute">
+    <parent link="short_11"/>
+    <child link="short_12"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_12" type="revolute">
+    <parent link="short_12"/>
+    <child link="end_13"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_13" type="revolute">
+    <parent link="base_1"/>
+    <child link="yaw_14"/>
+    <origin xyz="0.095000 -0.025000 0.000000" rpy="0.000000 0.000000 -0.244495"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="0" velocity="0" lower="-0.122000" upper="0.122000"/>
+</joint>
+<joint name="fingerJoint_14" type="revolute">
+    <parent link="yaw_14"/>
+    <child link="short_15"/>
+    <origin xyz="0.004000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_15" type="revolute">
+    <parent link="short_15"/>
+    <child link="short_16"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_16" type="revolute">
+    <parent link="short_16"/>
+    <child link="end_17"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="thumbJoint_20" type="revolute">
+    <parent link="base_1"/>
+    <child link="trap_18"/>
+    <origin xyz="0.000000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_17" type="fixed">
+    <parent link="trap_18"/>
+    <child link="yaw_19"/>
+    <origin xyz="0.064068 0.053810 0.000000" rpy="0.000000 0.000000 0.766060"/>
+</joint>
+<joint name="fingerJoint_18" type="revolute">
+    <parent link="yaw_19"/>
+    <child link="short_20"/>
+    <origin xyz="0.004000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+<joint name="fingerJoint_19" type="revolute">
+    <parent link="short_20"/>
+    <child link="end_21"/>
+    <origin xyz="0.040000 0.000000 0.000000" rpy="0.000000 0.000000 0.000000"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="0" velocity="0" lower="0.000000" upper="1.000000"/>
+</joint>
+</robot>

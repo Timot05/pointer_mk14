@@ -217,9 +217,10 @@ impl Parser {
                 }
                 
                 // Parse the value expression
+                let value_start = self.get_token_span().start;
                 let value_expr = self.parse_expr()?;
-                let value_span = self.get_current_span();
-                let value = S { node: value_expr, span: value_span };
+                let value_end = self.get_current_span().end;
+                let value = S { node: value_expr, span: Span { start: value_start, end: value_end } };
                 let binding = LetBinding { name, value };
                 let binding_span = Span { start, end: self.get_current_span().end };
                 Some(Item::Let(S { node: binding, span: binding_span }))
@@ -246,9 +247,10 @@ impl Parser {
             }
             _ => {
                 // Try to parse as expression statement
+                let expr_start = self.get_token_span().start;
                 let expr = self.parse_expr()?;
-                let expr_span = self.get_current_span();
-                Some(Item::Expr(S { node: expr, span: expr_span }))
+                let expr_end = self.get_current_span().end;
+                Some(Item::Expr(S { node: expr, span: Span { start: expr_start, end: expr_end } }))
             }
         }
     }
@@ -308,7 +310,9 @@ impl Parser {
     // Parse function application: f arg1 arg2 arg3
     // This handles space-separated function arguments and converts to nested Apply
     fn parse_application(&mut self) -> Option<Expr> {
+        let func_start = self.get_token_span().start;
         let mut func_expr = self.parse_binary_expr()?;
+        let mut func_end = self.get_current_span().end;
 
         // Collect space-separated arguments
         // IMPORTANT: Stop at newlines to prevent multi-line function applications
@@ -322,7 +326,7 @@ impl Parser {
                 Some(&Token::Equals) |
                 Some(&Token::Arrow) |
                 Some(&Token::Newline) => break,  // Stop at newlines
-                
+
                 // Stop at item-starters at top-level
                 Some(&Token::Let) |
                 Some(&Token::Module) |
@@ -333,28 +337,31 @@ impl Parser {
                 Some(&Token::Drop) |
                 Some(&Token::Swap) |
                 Some(&Token::Rotate) => break,
-                
+
                 None => break,
                 _ => {}
             }
-            
+
             // Try to parse an argument
             let saved_index = self.index;
+            let arg_start = self.get_token_span().start;
             if let Some(arg_expr) = self.parse_binary_expr() {
+                let arg_end = self.get_current_span().end;
                 // Convert to nested Apply: Apply(Apply(f, arg1), arg2)
-                let func_span = self.get_current_span();
-                let arg_span = self.get_current_span();
+                let func_span = Span { start: func_start, end: func_end };
+                let arg_span = Span { start: arg_start, end: arg_end };
                 func_expr = Expr::Apply(
                     Box::new(S { node: func_expr, span: func_span }),
                     Box::new(S { node: arg_expr, span: arg_span }),
                 );
+                func_end = arg_end;
             } else {
                 // Can't parse argument, restore and stop
                 self.index = saved_index;
                 break;
             }
         }
-        
+
         Some(func_expr)
     }
 

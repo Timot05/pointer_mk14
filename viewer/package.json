@@ -1,0 +1,38 @@
+{
+  "name": "keinefabrik_mk4",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "svelte": "^5.15.0",
+    "vite": "^6.0.5",
+    "vite-plugin-wasm": "^3.5.0"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.10.2",
+    "@codemirror/language": "^6.12.1",
+    "@codemirror/state": "^6.5.4",
+    "@codemirror/view": "^6.39.13",
+    "@tailwindcss/vite": "^4.1.8",
+    "@threlte/core": "^8.1.5",
+    "@threlte/extras": "^9.0.0",
+    "@xyflow/svelte": "^0.1.29",
+    "codemirror": "^6.0.2",
+    "elkjs": "^0.9.3",
+    "gcode-preview": "^2.18.0",
+    "monaco-editor": "^0.54.0",
+    "opencascade-tools": "github:seanisom/opencascade-tools",
+    "opencascade.js": "2.0.0-beta.b5ff984",
+    "tailwindcss": "^4.1.8",
+    "three": "^0.172.0",
+    "three-viewport-gizmo": "^2.2.0",
+    "urdf-loader": "^0.12.5",
+    "vite-plugin-top-level-await": "^1.6.0"
+  }
+}

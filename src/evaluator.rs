@@ -54,16 +54,36 @@ pub type Block = Program;
 
 // Evaluator
 
-use crate::elements::axes2d;
 use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus, InputType};
+use crate::output::OutputSection;
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
+
+#[derive(Clone)]
+pub struct RtFunc {
+    inner: Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>,
+    pub apply_spans: Vec<(usize, usize)>,
+}
+
+impl RtFunc {
+    pub fn new(f: impl Fn(&mut Ctx, RtValue) -> Result<RtValue, String> + 'static) -> Self {
+        Self { inner: Rc::new(f), apply_spans: vec![] }
+    }
+    pub fn call(&self, ctx: &mut Ctx, arg: RtValue) -> Result<RtValue, String> {
+        (self.inner)(ctx, arg)
+    }
+    pub fn with_spans(mut self, spans: Vec<(usize, usize)>) -> Self {
+        self.apply_spans = spans;
+        self
+    }
+}
+
 #[derive(Clone)]
 pub enum RtValue {
     Scalar(VarId, Option<f64>, Option<String>),  // (id, Some(v)) = constant, (id, None) = unknown
     Pose(NodeId),
-    Func(Rc<dyn Fn(&mut Ctx, RtValue) -> Result<RtValue, String>>),
+    Func(RtFunc),
     List(Vec<RtValue>),
     Tuple(Vec<RtValue>),
     Unit,
@@ -90,6 +110,7 @@ pub struct Ctx {
     pub next_var: usize,
     pub free_vars: HashSet<VarId>,
     pub last_solved: HashMap<VarId, f64>,
+    pub sections: Vec<OutputSection>,
 }
 
 impl Ctx {
@@ -101,6 +122,7 @@ impl Ctx {
             next_var: 0,
             free_vars: HashSet::new(),
             last_solved: HashMap::new(),
+            sections: Vec::new(),
         }
     }
 
@@ -117,6 +139,8 @@ pub struct ModelBuilder {
     node_names: HashMap<NodeId, String>,
     var_names: HashMap<VarId, String>,
     constants: Vec<(VarId, f64)>,
+    pub current_spans: Vec<(usize, usize)>,
+    pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
 }
 
 impl ModelBuilder {
@@ -126,6 +150,8 @@ impl ModelBuilder {
             node_names: HashMap::new(),
             var_names: HashMap::new(),
             constants: vec![],
+            current_spans: vec![],
+            node_spans: HashMap::new(),
         }
     }
 
@@ -134,6 +160,9 @@ impl ModelBuilder {
         self.nodes.push(node);
         if let Some(n) = name {
             self.node_names.insert(id, n);
+        }
+        if !self.current_spans.is_empty() {
+            self.node_spans.insert(id, self.current_spans.clone());
         }
         id
     }
@@ -155,13 +184,13 @@ impl ModelBuilder {
         (system, self.constants)
     }
 
-    pub fn snapshot(&self) -> (System, Vec<(VarId, f64)>) {
+    pub fn snapshot(&self) -> (System, Vec<(VarId, f64)>, HashMap<NodeId, Vec<(usize, usize)>>) {
         let system = System::new(
             self.nodes.clone(),
             self.node_names.clone(),
             self.var_names.clone(),
         );
-        (system, self.constants.clone())
+        (system, self.constants.clone(), self.node_spans.clone())
     }
 
     pub fn set_constants(&mut self, constants: Vec<(VarId, f64)>) {
@@ -194,7 +223,7 @@ fn as_scalar(v: RtValue, what: &str) -> Result<VarRef, String> {
 }
 
 fn builtin_unknown() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, _arg: RtValue| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, _arg: RtValue| {
         let vid = ctx.fresh_var();
         ctx.free_vars.insert(vid);
         Ok(RtValue::Scalar(vid, None, None))
@@ -202,16 +231,16 @@ fn builtin_unknown() -> RtValue {
 }
 
 fn builtin_linear_translation() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx, x| {
+    RtValue::Func(RtFunc::new(|_ctx, x| {
         let x = as_const(x, "x")?;
-        Ok(RtValue::Func(Rc::new(move |_ctx, y| {
+        Ok(RtValue::Func(RtFunc::new(move |_ctx, y| {
             let y = as_const(y, "y")?;
-            Ok(RtValue::Func(Rc::new(move |_ctx, z| {
+            Ok(RtValue::Func(RtFunc::new(move |_ctx, z| {
                 let z = as_const(z, "z")?;
-                Ok(RtValue::Func(Rc::new(move |_ctx: &mut Ctx, value| {
+                Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, value| {
                     let dist = as_scalar(value, "value")?;
 
-                    Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                    Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
                         let base = match base {
                             RtValue::Pose(id) => id,
                             _ => return Err("linear_translation expects a pose".into()),
@@ -237,13 +266,13 @@ fn builtin_linear_translation() -> RtValue {
 }
 
 fn builtin_one_dof_rotation() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx, x| {
+    RtValue::Func(RtFunc::new(|_ctx, x| {
         let x = as_const(x, "x")?;
-        Ok(RtValue::Func(Rc::new(move |_ctx, y| {
+        Ok(RtValue::Func(RtFunc::new(move |_ctx, y| {
             let y = as_const(y, "y")?;
-            Ok(RtValue::Func(Rc::new(move |_ctx, z| {
+            Ok(RtValue::Func(RtFunc::new(move |_ctx, z| {
                 let z = as_const(z, "z")?;
-                Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+                Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
                     let base = match base {
                         RtValue::Pose(id) => id,
                         _ => return Err(format!("one_dof_rotation expects a pose, but got {:?}", base)),
@@ -270,7 +299,7 @@ fn builtin_one_dof_rotation() -> RtValue {
 }
 
 fn builtin_two_dof_translation() -> RtValue {
-    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("two_dof_translation expects a pose".into()),
@@ -296,7 +325,7 @@ fn builtin_two_dof_translation() -> RtValue {
 }
 
 fn builtin_three_dof_translation() -> RtValue {
-    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("three_dof_translation expects a pose".into()),
@@ -325,7 +354,7 @@ fn builtin_three_dof_translation() -> RtValue {
 }
 
 fn builtin_two_dof_rotation() -> RtValue {
-    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("two_dof_rotation expects a pose".into()),
@@ -351,7 +380,7 @@ fn builtin_two_dof_rotation() -> RtValue {
 }
 
 fn builtin_three_dof_rotation() -> RtValue {
-    RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("three_dof_rotation expects a pose".into()),
@@ -380,9 +409,9 @@ fn builtin_three_dof_rotation() -> RtValue {
 }
 
 fn builtin_tx() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let dist = as_scalar(value, "value")?;
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
                 _ => return Err("tx expects a pose".into()),
@@ -399,9 +428,9 @@ fn builtin_tx() -> RtValue {
 }
 
 fn builtin_ty() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let dist = as_scalar(value, "value")?;
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
                 _ => return Err("ty expects a pose".into()),
@@ -418,9 +447,9 @@ fn builtin_ty() -> RtValue {
 }
 
 fn builtin_tz() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let dist = as_scalar(value, "value")?;
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
                 _ => return Err(format!("tz expects a pose, but got {:?}", base)),
@@ -437,9 +466,9 @@ fn builtin_tz() -> RtValue {
 }
 
 fn builtin_rx() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
                 _ => return Err("rx expects a pose".into()),
@@ -456,9 +485,9 @@ fn builtin_rx() -> RtValue {
 }
 
 fn builtin_ry() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
                 _ => return Err("ry expects a pose".into()),
@@ -475,9 +504,9 @@ fn builtin_ry() -> RtValue {
 }
 
 fn builtin_rz() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let angle = as_scalar(value, "value")?;
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, base| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let base = match base {
                 RtValue::Pose(id) => id,
                 _ => return Err("rz expects a pose".into()),
@@ -496,7 +525,7 @@ fn builtin_rz() -> RtValue {
 // Free variable versions - automatically create a free variable for the value
 
 fn builtin_txfree() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("txfree expects a pose".into()),
@@ -514,7 +543,7 @@ fn builtin_txfree() -> RtValue {
 }
 
 fn builtin_tyfree() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("tyfree expects a pose".into()),
@@ -532,7 +561,7 @@ fn builtin_tyfree() -> RtValue {
 }
 
 fn builtin_tzfree() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("tzfree expects a pose".into()),
@@ -550,7 +579,7 @@ fn builtin_tzfree() -> RtValue {
 }
 
 fn builtin_rxfree() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("rxfree expects a pose".into()),
@@ -568,7 +597,7 @@ fn builtin_rxfree() -> RtValue {
 }
 
 fn builtin_ryfree() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("ryfree expects a pose".into()),
@@ -586,7 +615,7 @@ fn builtin_ryfree() -> RtValue {
 }
 
 fn builtin_rzfree() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, base| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
         let base = match base {
             RtValue::Pose(id) => id,
             _ => return Err("rzfree expects a pose".into()),
@@ -604,8 +633,8 @@ fn builtin_rzfree() -> RtValue {
 }
 
 fn builtin_collapse() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx, op1| {
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, op2| {
+    RtValue::Func(RtFunc::new(|_ctx, op1| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, op2| {
             let op1_id = match op1 {
                 RtValue::Pose(id) => id,
                 _ => return Err("collapse expects an operation (pose) as first argument".into()),
@@ -626,68 +655,24 @@ fn builtin_collapse() -> RtValue {
 }
 
 fn builtin_show() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         match value {
             RtValue::Unit => {}
             _ => return Err("show expects unit `()`".into()),
         }
-        let (system, constants) = ctx.builder.snapshot();
+        let (system, constants, node_spans) = ctx.builder.snapshot();
         let name_map = build_name_map(ctx);
         let resolved = resolve_system(&system, &name_map)?;
         let values = build_value_map(ctx, &constants);
-        let lines = crate::render_model::build_render_lines_values(&resolved, &values);
-        crate::renderer::render_once(lines);
+        let section = crate::output::build_3d_section(&resolved, &values, &ctx.free_vars, &node_spans);
+        ctx.sections.push(section);
         Ok(RtValue::Unit)
     }))
 }
 
-fn builtin_show_frame() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
-        match value {
-            RtValue::Unit => {}
-            _ => return Err("show_frame expects unit `()`".into()),
-        }
-        let (system, constants) = ctx.builder.snapshot();
-        let name_map = build_name_map(ctx);
-        let resolved = resolve_system(&system, &name_map)?;
-        let values = build_value_map(ctx, &constants);
-        let lines = crate::render_model::build_render_lines_values(&resolved, &values);
-        crate::renderer::render_frame(lines);
-        Ok(RtValue::Unit)
-    }))
-}
-
-fn builtin_plot() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value: RtValue| {
-        let RtValue::List(points) = value else {
-            return Err("plot expects a list of (x, y) tuples".into());
-        };
-        let mut lines2d = axes2d([0.0, 0.0], 0.8);
-        let mut prev: Option<[f32; 2]> = None;
-        for point in points {
-            let RtValue::Tuple(items) = point else {
-                return Err("plot expects a list of (x, y) tuples".into());
-            };
-            if items.len() != 2 {
-                return Err("plot expects 2-tuples".into());
-            }
-            let x = scalar_value(&items[0])?;
-            let y = scalar_value(&items[1])?;
-            let p = [x as f32, y as f32];
-            if let Some(prev_p) = prev {
-                if let Some(line) = line2d_from_points(prev_p, p) {
-                    lines2d.push(line);
-                }
-            }
-            prev = Some(p);
-        }
-        crate::renderer::render_once_with_2d(lines2d);
-        Ok(RtValue::Unit)
-    }))
-}
 
 fn builtin_len() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         let RtValue::List(items) = value else {
             return Err("len expects a list".into());
         };
@@ -699,7 +684,7 @@ fn builtin_len() -> RtValue {
 }
 
 fn builtin_head() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value: RtValue| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value: RtValue| {
         let RtValue::List(items) = value else {
             return Err("head expects a list".into());
         };
@@ -708,7 +693,7 @@ fn builtin_head() -> RtValue {
 }
 
 fn builtin_tail() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, value: RtValue| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value: RtValue| {
         let RtValue::List(items) = value else {
             return Err("tail expects a list".into());
         };
@@ -720,11 +705,11 @@ fn builtin_tail() -> RtValue {
 }
 
 fn builtin_nth() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, list| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, list| {
         let RtValue::List(items) = list else {
             return Err("nth expects a list".into());
         };
-        Ok(RtValue::Func(Rc::new(move |_ctx: &mut Ctx, idx| {
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, idx| {
             let idx = as_const(idx, "index")?;
             let i = idx as isize;
             if i < 0 || (i as usize) >= items.len() {
@@ -736,17 +721,17 @@ fn builtin_nth() -> RtValue {
 }
 
 fn builtin_map() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, func| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
         let RtValue::Func(f) = func else {
             return Err("map expects a function".into());
         };
-        Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, list| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, list| {
             let RtValue::List(items) = list else {
                 return Err("map expects a list".into());
             };
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(f(ctx, item)?);
+                out.push(f.call(ctx, item)?);
             }
             Ok(RtValue::List(out))
         })))
@@ -754,24 +739,24 @@ fn builtin_map() -> RtValue {
 }
 
 fn builtin_fold() -> RtValue {
-    RtValue::Func(Rc::new(|_ctx: &mut Ctx, func| {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
         let RtValue::Func(f) = func else {
             return Err("fold expects a function".into());
         };
         let f_outer = f.clone();
-        Ok(RtValue::Func(Rc::new(move |_ctx: &mut Ctx, init| {
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, init| {
             let f_inner = f_outer.clone();
-            Ok(RtValue::Func(Rc::new(move |ctx: &mut Ctx, list| {
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, list| {
                 let RtValue::List(items) = list else {
                     return Err("fold expects a list".into());
                 };
                 let mut acc = init.clone();
                 for item in items {
-                    let step = f_inner(ctx, acc)?;
+                    let step = f_inner.call(ctx, acc)?;
                     let RtValue::Func(step2) = step else {
                         return Err("fold expects a curried function".into());
                     };
-                    acc = step2(ctx, item)?;
+                    acc = step2.call(ctx, item)?;
                 }
                 Ok(acc)
             })))
@@ -780,14 +765,14 @@ fn builtin_fold() -> RtValue {
 }
 
 fn builtin_solve() -> RtValue {
-    RtValue::Func(Rc::new(|ctx: &mut Ctx, value: RtValue| {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         match value {
             RtValue::Unit => {}
             _ => return Err("solve expects unit `()`".into()),
         }
 
         println!("solve: starting");
-        let (system, constants) = ctx.builder.snapshot();
+        let (system, constants, _node_spans) = ctx.builder.snapshot();
         let name_map = build_name_map(ctx);
         let resolved = resolve_system(&system, &name_map)?;
         let filtered_constants: Vec<(VarId, f64)> = constants
@@ -798,6 +783,9 @@ fn builtin_solve() -> RtValue {
         let solved = crate::gradient_solver::solve_system(&resolved, &filtered_constants);
         if !solved.converged {
             println!("solve: did not converge");
+            ctx.sections.push(OutputSection::Text {
+                content: "solve: did not converge".into(),
+            });
             return Err("solve: solver did not converge".into());
         }
 
@@ -819,7 +807,9 @@ fn builtin_solve() -> RtValue {
         }
         ctx.last_solved = solved.values.clone();
 
-        println!("solve: converged ({} variables)", solved.values.len());
+        let msg = format!("solved: converged, {} variables", solved.values.len());
+        println!("{}", msg);
+        ctx.sections.push(OutputSection::Text { content: msg });
         Ok(RtValue::Unit)
     }))
 }
@@ -849,28 +839,6 @@ fn build_value_map(ctx: &Ctx, constants: &[(VarId, f64)]) -> HashMap<VarId, f64>
         }
     }
     values
-}
-
-fn scalar_value(value: &RtValue) -> Result<f64, String> {
-    match value {
-        RtValue::Scalar(_, Some(v), _) => Ok(*v),
-        RtValue::Scalar(_, None, _) => Err("plot: value is not resolved".into()),
-        _ => Err("plot: expected scalar".into()),
-    }
-}
-
-fn line2d_from_points(start: [f32; 2], end: [f32; 2]) -> Option<crate::elements::Line2D> {
-    let dir = [end[0] - start[0], end[1] - start[1]];
-    let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
-    if len < 1e-6 {
-        return None;
-    }
-    let ndir = [dir[0] / len, dir[1] / len];
-    Some(crate::elements::Line2D {
-        origin_dmin: [start[0], start[1], 0.0, 0.0],
-        dir_dmax: [ndir[0], ndir[1], 0.0, len],
-        color: [0.9, 0.9, 0.2, 1.0],
-    })
 }
 
 fn resolve_system(system: &System, name_map: &HashMap<String, VarId>) -> Result<System, String> {
@@ -1035,8 +1003,6 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("rzfree".into(), builtin_rzfree());
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("show".into(), builtin_show());
-    ctx.env.insert("show_frame".into(), builtin_show_frame());
-    ctx.env.insert("plot".into(), builtin_plot());
     ctx.env.insert("len".into(), builtin_len());
     ctx.env.insert("head".into(), builtin_head());
     ctx.env.insert("tail".into(), builtin_tail());
@@ -1046,6 +1012,12 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("solve".into(), builtin_solve());
 
     ctx
+}
+
+pub fn eval_to_sections(program: &Program) -> Result<Vec<OutputSection>, String> {
+    let mut ctx = initial_ctx();
+    eval_program(&mut ctx, program)?;
+    Ok(ctx.sections)
 }
 
 pub fn eval_to_system(program: &Program) -> Result<(System, Vec<(VarId, f64)>), String> {
@@ -1150,7 +1122,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             let param_name = param.name.clone();
             let body = body.clone();
 
-            Ok(RtValue::Func(Rc::new(move |ctx2: &mut Ctx, arg: RtValue| {
+            Ok(RtValue::Func(RtFunc::new(move |ctx2: &mut Ctx, arg: RtValue| {
                 let saved = ctx2.env.clone();
                 ctx2.env = captured_env.clone();
                 ctx2.env.insert(param_name.clone(), arg);
@@ -1163,10 +1135,21 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
         Expr::Apply(f, x) => {
             let fv = eval_expr(ctx, f)?;
             let xv = eval_expr(ctx, x)?;
-            match fv {
-                RtValue::Func(fun) => fun(ctx, xv),
+            let mut accumulated = match &fv {
+                RtValue::Func(rf) => rf.apply_spans.clone(),
+                _ => vec![],
+            };
+            accumulated.push((e.span.start, e.span.end));
+            let prev_spans = std::mem::replace(&mut ctx.builder.current_spans, accumulated.clone());
+            let result = match fv {
+                RtValue::Func(fun) => fun.call(ctx, xv),
                 _ => Err("attempted to apply a non-function".into()),
-            }
+            };
+            ctx.builder.current_spans = prev_spans;
+            result.map(|v| match v {
+                RtValue::Func(rf) => RtValue::Func(rf.with_spans(accumulated)),
+                other => other,
+            })
         }
 
         Expr::Block(block_prog) => {
