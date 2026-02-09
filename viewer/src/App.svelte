@@ -19,6 +19,7 @@
     };
 
     type NodeVariable = {
+        var_id: number;
         label: string;
         name: string;
         status: 'const' | 'solved' | 'free';
@@ -34,7 +35,12 @@
 
     type OutputSection =
         | { type: 'text'; content: string }
-        | { type: '3d'; nodes: ModelNode[]; variables: ModelVariable[] };
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[] };
+
+    type ModelConfig = {
+        free_vars: number[];
+        var_values: Record<number, number>;
+    };
 
     let sections: OutputSection[] = [];
     let eventSource: EventSource | null = null;
@@ -42,17 +48,132 @@
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
     let selectedNode: ModelNode | null = null;
+    let selectedModelId: number | null = null;
 
-    function handleNodeClick(node: ModelNode) {
+    let modelConfigs: Record<number, ModelConfig> = {};
+    let configVersion = 0;
+
+    let dragVar: { modelId: number; varId: number; startX: number; startValue: number } | null = null;
+    let pendingUpdate: number | null = null;
+
+    function getConfig(modelId: number): ModelConfig {
+        if (!modelConfigs[modelId]) {
+            modelConfigs[modelId] = { free_vars: [], var_values: {} };
+        }
+        return modelConfigs[modelId];
+    }
+
+    function handleNodeClick(node: ModelNode, modelId: number) {
         selectedNode = node;
+        selectedModelId = modelId;
     }
 
     function dismissPanel() {
         selectedNode = null;
+        selectedModelId = null;
     }
 
     function formatNodeType(t: string): string {
         return t.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    }
+
+    async function updateModel(modelId: number) {
+        const config = getConfig(modelId);
+        const body = JSON.stringify(config);
+        console.log('updateModel POST /model/' + modelId, body);
+        try {
+            const res = await fetch(`http://localhost:2014/model/${modelId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body,
+            });
+            if (!res.ok) {
+                const text = await res.text().catch(() => '');
+                console.error('updateModel failed:', res.status, text);
+                return;
+            }
+            const data: { nodes: ModelNode[]; variables: ModelVariable[] } = await res.json();
+            console.log('updateModel response:', data.nodes.length, 'nodes, first transform:', data.nodes[0]?.transform);
+            sections = sections.map(s => {
+                if (s.type === '3d' && s.id === modelId) {
+                    return { ...s, nodes: data.nodes, variables: data.variables };
+                }
+                return s;
+            });
+            if (selectedNode && selectedModelId === modelId) {
+                const updated = data.nodes.find(n => n.id === selectedNode!.id);
+                if (updated) selectedNode = updated;
+            }
+        } catch (error) {
+            console.error('Error updating model:', error);
+        }
+    }
+
+    function toggleFreeVar(modelId: number, varId: number, currentlyToggledFree: boolean) {
+        const config = getConfig(modelId);
+        if (currentlyToggledFree) {
+            config.free_vars = config.free_vars.filter(id => id !== varId);
+        } else {
+            config.free_vars = [...config.free_vars, varId];
+        }
+        if (!currentlyToggledFree) {
+            delete config.var_values[varId];
+        }
+        configVersion++;
+        updateModel(modelId);
+    }
+
+    function setVarValue(modelId: number, varId: number, value: number) {
+        const config = getConfig(modelId);
+        config.var_values[varId] = value;
+        configVersion++;
+        if (pendingUpdate === null) {
+            pendingUpdate = window.setTimeout(() => {
+                pendingUpdate = null;
+                updateModel(modelId);
+            }, 50);
+        }
+    }
+
+    function startDrag(e: MouseEvent, modelId: number, varId: number, currentValue: number) {
+        e.preventDefault();
+        dragVar = { modelId, varId, startX: e.clientX, startValue: currentValue };
+        document.body.style.cursor = 'ew-resize';
+
+        const onMove = (ev: MouseEvent) => {
+            if (!dragVar) return;
+            const dx = ev.clientX - dragVar.startX;
+            const newValue = dragVar.startValue + dx * 0.01;
+            setVarValue(dragVar.modelId, dragVar.varId, newValue);
+        };
+
+        const onUp = () => {
+            dragVar = null;
+            document.body.style.cursor = '';
+            if (pendingUpdate !== null) {
+                clearTimeout(pendingUpdate);
+                pendingUpdate = null;
+                updateModel(modelId);
+            }
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        };
+
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }
+
+    function getDisplayValue(_v: number, modelId: number, varId: number, originalValue: number): number {
+        const config = modelConfigs[modelId];
+        if (config && varId in config.var_values) {
+            return config.var_values[varId];
+        }
+        return originalValue;
+    }
+
+    function isToggledFree(_v: number, modelId: number, varId: number): boolean {
+        const config = modelConfigs[modelId];
+        return config ? config.free_vars.includes(varId) : false;
     }
 
     async function fetchOutput() {
@@ -61,6 +182,8 @@
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
             sections = data;
+            modelConfigs = {};
+            configVersion++;
             requestAnimationFrame(() => {
                 if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
             });
@@ -79,6 +202,8 @@
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
             sections = data;
+            modelConfigs = {};
+            configVersion++;
             requestAnimationFrame(() => {
                 if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
             });
@@ -149,9 +274,9 @@
                             compiledModel={{ nodes: section.nodes, variables: section.variables }}
                             onNodeHover={(node) => { highlightSpans = node.spans?.length ? node.spans : null; }}
                             onNodeHoverEnd={() => { highlightSpans = null; }}
-                            onNodeClick={handleNodeClick}
+                            onNodeClick={(node) => handleNodeClick(node, section.id)}
                         />
-                        {#if selectedNode}
+                        {#if selectedNode && selectedModelId === section.id}
                             <!-- svelte-ignore a11y-click-events-have-key-events -->
                             <!-- svelte-ignore a11y-no-static-element-interactions -->
                             <div class="panel-backdrop" on:click={dismissPanel}></div>
@@ -165,16 +290,34 @@
                                 {#if selectedNode.variables && selectedNode.variables.length > 0}
                                     <div class="panel-vars">
                                         {#each selectedNode.variables as v}
+                                            {@const dslFree = v.status === 'free' || v.status === 'solved'}
+                                            {@const toggledFree = !dslFree && isToggledFree(configVersion, section.id, v.var_id)}
+                                            {@const effectiveFree = dslFree || toggledFree}
+                                            {@const displayVal = getDisplayValue(configVersion, section.id, v.var_id, v.value)}
                                             <div class="panel-var-row">
                                                 <input
                                                     type="checkbox"
-                                                    disabled={v.status === 'free'}
-                                                    checked={v.status === 'free'}
+                                                    disabled={dslFree}
+                                                    checked={effectiveFree}
                                                     class="var-toggle"
-                                                    class:greyed={v.status === 'free'}
+                                                    class:greyed={dslFree}
+                                                    on:click|preventDefault={() => {
+                                                        if (!dslFree) {
+                                                            toggleFreeVar(section.id, v.var_id, toggledFree);
+                                                        }
+                                                    }}
                                                 />
                                                 <span class="var-label">{v.name || v.label}</span>
-                                                <span class="var-value">{v.value.toFixed(4)}</span>
+                                                <!-- svelte-ignore a11y-no-static-element-interactions -->
+                                                <span
+                                                    class="var-value"
+                                                    class:draggable={!effectiveFree}
+                                                    on:mousedown={(e) => {
+                                                        if (!effectiveFree) {
+                                                            startDrag(e, section.id, v.var_id, displayVal);
+                                                        }
+                                                    }}
+                                                >{displayVal.toFixed(4)}</span>
                                             </div>
                                         {/each}
                                     </div>
@@ -302,6 +445,10 @@
 
     .var-toggle {
         margin: 0;
+        cursor: pointer;
+    }
+
+    .var-toggle:disabled {
         cursor: default;
     }
 
@@ -316,5 +463,18 @@
     .var-value {
         color: #666;
         text-align: right;
+        user-select: none;
+        min-width: 60px;
+    }
+
+    .var-value.draggable {
+        cursor: ew-resize;
+        color: #333;
+        border-bottom: 1px dashed #999;
+    }
+
+    .var-value.draggable:hover {
+        color: #0066cc;
+        border-bottom-color: #0066cc;
     }
 </style>

@@ -55,7 +55,7 @@ pub type Block = Program;
 // Evaluator
 
 use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus, InputType};
-use crate::output::OutputSection;
+use crate::output::{OutputSection, ModelSnapshot};
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
@@ -111,6 +111,8 @@ pub struct Ctx {
     pub free_vars: HashSet<VarId>,
     pub last_solved: HashMap<VarId, f64>,
     pub sections: Vec<OutputSection>,
+    pub model_snapshots: HashMap<usize, ModelSnapshot>,
+    pub next_model_id: usize,
 }
 
 impl Ctx {
@@ -123,6 +125,8 @@ impl Ctx {
             free_vars: HashSet::new(),
             last_solved: HashMap::new(),
             sections: Vec::new(),
+            model_snapshots: HashMap::new(),
+            next_model_id: 0,
         }
     }
 
@@ -660,12 +664,72 @@ fn builtin_show() -> RtValue {
             RtValue::Unit => {}
             _ => return Err("show expects unit `()`".into()),
         }
+
+        // 1. Snapshot the current system state
         let (system, constants, node_spans) = ctx.builder.snapshot();
         let name_map = build_name_map(ctx);
         let resolved = resolve_system(&system, &name_map)?;
-        let values = build_value_map(ctx, &constants);
-        let section = crate::output::build_3d_section(&resolved, &values, &ctx.free_vars, &node_spans);
-        ctx.sections.push(section);
+
+        // 2. Auto-solve (same logic as builtin_solve)
+        let filtered_constants: Vec<(VarId, f64)> = constants
+            .iter()
+            .cloned()
+            .filter(|(vid, _)| !ctx.free_vars.contains(vid))
+            .collect();
+
+        let solved = crate::gradient_solver::solve_system(&resolved, &filtered_constants);
+        if !solved.converged {
+            ctx.sections.push(OutputSection::Text {
+                content: "show: solver did not converge".into(),
+            });
+            return Err("show: solver did not converge".into());
+        }
+
+        // Update builder constants and env with solved values
+        let mut new_constants: Vec<(VarId, f64)> = solved
+            .values
+            .iter()
+            .map(|(&vid, &val)| (vid, val))
+            .filter(|(vid, _)| !ctx.free_vars.contains(vid))
+            .collect();
+        new_constants.sort_by_key(|(vid, _)| vid.0);
+        ctx.builder.set_constants(new_constants);
+
+        for value in ctx.env.values_mut() {
+            if let RtValue::Scalar(vid, slot, _) = value {
+                if let Some(v) = solved.values.get(vid) {
+                    *slot = Some(*v);
+                }
+            }
+        }
+        ctx.last_solved = solved.values.clone();
+
+        let msg = format!("solved: converged, {} variables", solved.values.len());
+        ctx.sections.push(OutputSection::Text { content: msg });
+
+        // 3. Build all_values and 3D section
+        let all_values = build_value_map(ctx, &constants);
+        let (nodes, variables) = crate::output::build_3d_section(
+            &resolved, &all_values, &ctx.free_vars, &node_spans,
+        );
+
+        // 4. Store snapshot for runtime re-solving
+        let model_id = ctx.next_model_id;
+        ctx.next_model_id += 1;
+        ctx.model_snapshots.insert(model_id, ModelSnapshot {
+            system: resolved,
+            all_values,
+            free_vars: ctx.free_vars.clone(),
+            node_spans,
+        });
+
+        // 5. Push Model section
+        ctx.sections.push(OutputSection::Model {
+            id: model_id,
+            nodes,
+            variables,
+        });
+
         Ok(RtValue::Unit)
     }))
 }
@@ -1014,10 +1078,10 @@ pub fn initial_ctx() -> Ctx {
     ctx
 }
 
-pub fn eval_to_sections(program: &Program) -> Result<Vec<OutputSection>, String> {
+pub fn eval_to_sections(program: &Program) -> Result<(Vec<OutputSection>, HashMap<usize, ModelSnapshot>), String> {
     let mut ctx = initial_ctx();
     eval_program(&mut ctx, program)?;
-    Ok(ctx.sections)
+    Ok((ctx.sections, ctx.model_snapshots))
 }
 
 pub fn eval_to_system(program: &Program) -> Result<(System, Vec<(VarId, f64)>), String> {

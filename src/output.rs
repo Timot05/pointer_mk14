@@ -1,9 +1,9 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::dual::Dual;
 use crate::gradient_solver::{build_position_node_map, collect_all_var_ids, eval_op};
-use crate::model::{Node, OperationType, System, VarId, VarRef};
+use crate::model::{Node, NodeId, OperationType, System, VarId, VarRef};
 use crate::quaternion::Quaternion;
 use crate::rigid_transform::RigidTransform;
 use crate::translation::Translation;
@@ -14,10 +14,27 @@ pub enum OutputSection {
     #[serde(rename = "text")]
     Text { content: String },
     #[serde(rename = "3d")]
-    View3D {
+    Model {
+        id: usize,
         nodes: Vec<ModelNode>,
         variables: Vec<ModelVariable>,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct ModelSnapshot {
+    pub system: System,
+    pub all_values: HashMap<VarId, f64>,
+    pub free_vars: HashSet<VarId>,
+    pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
+}
+
+#[derive(Deserialize, Default, Debug)]
+pub struct RuntimeConfig {
+    #[serde(default)]
+    pub free_vars: Vec<usize>,
+    #[serde(default)]
+    pub var_values: HashMap<usize, f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,6 +66,7 @@ pub struct ModelVariable {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct NodeVariable {
+    pub var_id: usize,
     pub label: String,
     pub name: String,
     pub status: String,
@@ -139,8 +157,8 @@ pub fn build_3d_section(
     system: &System,
     values: &HashMap<VarId, f64>,
     free_vars: &HashSet<VarId>,
-    node_spans: &HashMap<crate::model::NodeId, Vec<(usize, usize)>>,
-) -> OutputSection {
+    node_spans: &HashMap<NodeId, Vec<(usize, usize)>>,
+) -> (Vec<ModelNode>, Vec<ModelVariable>) {
     let nodes = &system.nodes;
     let chains: Vec<_> = (0..nodes.len()).map(|i| build_chain(nodes, i)).collect();
 
@@ -211,6 +229,7 @@ pub fn build_3d_section(
                             "const"
                         };
                         NodeVariable {
+                            var_id: vid.0,
                             label: label.to_string(),
                             name,
                             status: status.to_string(),
@@ -287,8 +306,108 @@ pub fn build_3d_section(
         }
     }
 
-    OutputSection::View3D {
-        nodes: model_nodes,
-        variables: model_variables,
+    (model_nodes, model_variables)
+}
+
+pub fn resolve_with_config(
+    snapshot: &ModelSnapshot,
+    config: &RuntimeConfig,
+) -> Result<(Vec<ModelNode>, Vec<ModelVariable>), String> {
+    let mut values = snapshot.all_values.clone();
+    let mut free_vars = snapshot.free_vars.clone();
+
+    // Apply config: add free vars by VarId
+    for &id in &config.free_vars {
+        free_vars.insert(VarId(id));
+    }
+
+    // Apply config: set absolute values by VarId
+    for (&id, &val) in &config.var_values {
+        values.insert(VarId(id), val);
+    }
+
+    // Build constants: values where VarId is NOT in free_vars
+    let constants: Vec<(VarId, f64)> = values
+        .iter()
+        .filter(|(vid, _)| !free_vars.contains(vid))
+        .map(|(&vid, &val)| (vid, val))
+        .collect();
+
+    let solved = crate::gradient_solver::solve_system(&snapshot.system, &constants);
+    if !solved.converged {
+        return Err("solver did not converge".into());
+    }
+
+    // Merge solved values
+    for (&vid, &val) in &solved.values {
+        values.insert(vid, val);
+    }
+
+    Ok(build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_with_empty_config_returns_valid_nodes() {
+        let source = "tx 0.1 origin\nshow ()";
+        let program = crate::dsl_parser::parse(source).unwrap();
+        let (sections, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
+
+        // Should have a model section
+        let model_section = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+        assert!(model_section.is_some(), "expected a Model section");
+
+        let (model_id, initial_nodes) = match model_section.unwrap() {
+            OutputSection::Model { id, nodes, .. } => (*id, nodes.clone()),
+            _ => unreachable!(),
+        };
+
+        // Snapshot should exist
+        let snapshot = snapshots.get(&model_id).expect("snapshot should exist");
+
+        // Resolve with empty config should produce same nodes
+        let config = RuntimeConfig::default();
+        let (resolved_nodes, _) = resolve_with_config(snapshot, &config).unwrap();
+        assert_eq!(resolved_nodes.len(), initial_nodes.len());
+
+        // Check first operation node has non-zero position (tx 0.1)
+        let op_node = resolved_nodes.iter().find(|n| n.node_type != "position").unwrap();
+        let has_nonzero_pos = op_node.transform.pos.iter().any(|v| v.abs() > 1e-6);
+        assert!(has_nonzero_pos, "operation node should have non-zero position, got {:?}", op_node.transform.pos);
+    }
+
+    #[test]
+    fn resolve_with_changed_value_produces_different_transforms() {
+        let source = "tx 0.1 origin\nshow ()";
+        let program = crate::dsl_parser::parse(source).unwrap();
+        let (_, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
+
+        let snapshot = snapshots.get(&0).expect("snapshot 0");
+
+        // Resolve with empty config
+        let (nodes_default, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
+
+        // Find the tx var_id from the operation node
+        let op_node = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
+        assert!(!op_node.variables.is_empty(), "operation node should have variables");
+        let var_id = op_node.variables[0].var_id;
+
+        // Resolve with changed value
+        let mut var_values = HashMap::new();
+        var_values.insert(var_id, 0.5); // change from 0.1 to 0.5
+        let config = RuntimeConfig { free_vars: vec![], var_values };
+        let (nodes_changed, _) = resolve_with_config(snapshot, &config).unwrap();
+
+        let op_default = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
+        let op_changed = nodes_changed.iter().find(|n| n.node_type != "position").unwrap();
+
+        assert_ne!(
+            op_default.transform.pos, op_changed.transform.pos,
+            "transforms should differ: default={:?} changed={:?}",
+            op_default.transform.pos, op_changed.transform.pos
+        );
     }
 }
