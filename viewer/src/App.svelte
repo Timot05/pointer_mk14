@@ -35,8 +35,12 @@
 
     type OutputSection =
         | { type: 'text'; content: string }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[] }
-        | { type: 'slider'; name: string; value: number; min: number; max: number };
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] };
+
+    type ModelConfig = {
+        free_vars: number[];
+        var_values: Record<number, number>;
+    };
 
     let sections: OutputSection[] = [];
     let eventSource: EventSource | null = null;
@@ -44,14 +48,110 @@
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
 
-    let sliderValues: Record<string, number> = {};
-    let currentCode: string = '';
-    let sliderRequestInFlight = false;
-    let sliderDirty = false;
-
     let page: 'main' | 'help' = 'main';
     let loadDropdownOpen = false;
     let editorRef: Editor;
+
+    // Per-model configs for runtime re-solving
+    let modelConfigs: Record<number, ModelConfig> = {};
+    let configVersion = 0;
+    let updateInFlight: Record<number, boolean> = {};
+    let updateDirty: Record<number, boolean> = {};
+
+    function getConfig(modelId: number): ModelConfig {
+        if (!modelConfigs[modelId]) {
+            modelConfigs[modelId] = { free_vars: [], var_values: {} };
+        }
+        return modelConfigs[modelId];
+    }
+
+    async function updateModel(modelId: number) {
+        if (updateInFlight[modelId]) {
+            updateDirty[modelId] = true;
+            return;
+        }
+        updateInFlight[modelId] = true;
+        try {
+            const config = getConfig(modelId);
+            const response = await fetch(`http://localhost:2014/model/${modelId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(config),
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const data = await response.json();
+            // Patch the section in-place
+            for (const section of sections) {
+                if (section.type === '3d' && section.id === modelId) {
+                    section.nodes = data.nodes;
+                    section.variables = data.variables;
+                    if (data.controls) section.controls = data.controls;
+                }
+            }
+            sections = sections; // trigger reactivity
+        } catch (error) {
+            console.error('Error updating model:', error);
+        }
+        updateInFlight[modelId] = false;
+        if (updateDirty[modelId]) {
+            updateDirty[modelId] = false;
+            updateModel(modelId);
+        }
+    }
+
+    function setVarValue(modelId: number, varId: number, value: number) {
+        const config = getConfig(modelId);
+        config.var_values[varId] = value;
+        configVersion++;
+        updateModel(modelId);
+    }
+
+    function toggleFreeVar(modelId: number, varId: number) {
+        const config = getConfig(modelId);
+        const idx = config.free_vars.indexOf(varId);
+        if (idx >= 0) {
+            config.free_vars.splice(idx, 1);
+        } else {
+            config.free_vars.push(varId);
+        }
+        configVersion++;
+        updateModel(modelId);
+    }
+
+    function isToggledFree(modelId: number, varId: number): boolean {
+        const config = getConfig(modelId);
+        return config.free_vars.includes(varId);
+    }
+
+    function getDisplayValue(modelId: number, v: ModelVariable): number {
+        const config = getConfig(modelId);
+        if (varId(v) in config.var_values) {
+            return config.var_values[varId(v)];
+        }
+        return v.value;
+    }
+
+    function varId(v: ModelVariable): number {
+        return v.id;
+    }
+
+    function startDrag(modelId: number, v: ModelVariable, startX: number) {
+        const startVal = getDisplayValue(modelId, v);
+        const sensitivity = 0.005;
+
+        function onMove(e: MouseEvent) {
+            const dx = e.clientX - startX;
+            setVarValue(modelId, varId(v), startVal + dx * sensitivity);
+        }
+
+        function onUp() {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+        }
+
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }
 
     const examples: { name: string; code: string }[] = [
         {
@@ -141,26 +241,19 @@ let thighPiston = collapse patellaOrigin pop
 
 let kneePitch = 0.000000
 solve ()
-show ()
+show [kneePitch]
 
 let kneePitch = -0.4
 solve ()
-show ()`,
-        },
-        {
-            name: 'Slider demo',
-            code: `let angle = slider "angle"
-rx angle origin
-tz 0.3 pop
-ry angle pop
-tz 0.3 pop
-show ()`,
+show [kneePitch]`,
         },
     ];
 
     function loadExample(code: string) {
         loadDropdownOpen = false;
         page = 'main';
+        modelConfigs = {};
+        configVersion = 0;
         if (editorRef) {
             editorRef.setCode(code);
         }
@@ -180,67 +273,24 @@ show ()`,
         }
     }
 
-    async function evalCode(code: string, sliderUpdate = false) {
-        // Reset slider values when editor code changes
-        if (code !== currentCode) {
-            sliderValues = {};
-            currentCode = code;
-        }
+    async function evalCode(code: string) {
+        modelConfigs = {};
+        configVersion = 0;
         try {
             const response = await fetch('http://localhost:2014/eval', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ code, sliders: sliderValues }),
+                body: JSON.stringify({ code }),
             });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
-            // Initialize new slider values from response, preserve existing ones
-            for (const section of data) {
-                if (section.type === 'slider' && !(section.name in sliderValues)) {
-                    sliderValues[section.name] = section.value;
-                }
-            }
-            if (sliderUpdate && sections.length === data.length) {
-                // Patch in-place: update 3D section data without replacing the array,
-                // so ThrelteViewer components stay mounted
-                for (let i = 0; i < data.length; i++) {
-                    const old = sections[i];
-                    const next = data[i];
-                    if (next.type === '3d' && old.type === '3d') {
-                        old.nodes = next.nodes;
-                        old.variables = next.variables;
-                    }
-                }
-                sections = sections; // trigger Svelte reactivity
-            } else {
-                sections = data;
-                requestAnimationFrame(() => {
-                    if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
-                });
-            }
+            sections = data;
+            requestAnimationFrame(() => {
+                if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
+            });
         } catch (error) {
             console.error('Error evaluating code:', error);
         }
-    }
-
-    async function flushSliderUpdate() {
-        if (sliderRequestInFlight) {
-            sliderDirty = true;
-            return;
-        }
-        sliderRequestInFlight = true;
-        await evalCode(currentCode, true);
-        sliderRequestInFlight = false;
-        if (sliderDirty) {
-            sliderDirty = false;
-            flushSliderUpdate();
-        }
-    }
-
-    function handleSliderChange(name: string, value: number) {
-        sliderValues[name] = value;
-        sliderValues = sliderValues; // trigger reactivity
-        flushSliderUpdate();
     }
 
     function setupSSE() {
@@ -336,21 +386,26 @@ show ()`,
                 {/if}
                 {#if section.type === 'text'}
                     <pre>{section.content}</pre>
-                {:else if section.type === 'slider'}
-                    <div class="slider-section">
-                        <label class="slider-label">{section.name}</label>
-                        <input
-                            type="range"
-                            min={section.min}
-                            max={section.max}
-                            step="0.01"
-                            value={sliderValues[section.name] ?? section.value}
-                            on:input={(e) => handleSliderChange(section.name, parseFloat(e.currentTarget.value))}
-                            class="slider-input"
-                        />
-                        <span class="slider-value">{(sliderValues[section.name] ?? section.value).toFixed(3)}</span>
-                    </div>
                 {:else if section.type === '3d'}
+                    {#if section.controls.length > 0}
+                        <div class="controls-strip">
+                            {#each section.controls as v (v.id)}
+                                <div class="control-row">
+                                    <button
+                                        class="free-toggle"
+                                        class:active={v.status === 'free' || v.status === 'solved' || isToggledFree(section.id, v.id)}
+                                        on:click={() => toggleFreeVar(section.id, v.id)}
+                                        title="Toggle free variable"
+                                    >?</button>
+                                    <span class="control-name">{v.name}</span>
+                                    <span
+                                        class="control-value"
+                                        on:mousedown={(e) => startDrag(section.id, v, e.clientX)}
+                                    >{v.value.toFixed(4)}</span>
+                                </div>
+                            {/each}
+                        </div>
+                    {/if}
                     <div class="viewer-block">
                         <ThrelteViewer
                             compiledModel={{ nodes: section.nodes, variables: section.variables }}
@@ -506,52 +561,62 @@ show ()`,
         border-radius: 2px;
     }
 
-    .slider-section {
+    .controls-strip {
         display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 6px 0;
-        font-family: monospace;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        padding: 6px 8px;
+        background: #F5F0E4;
+        border: 1px solid #D5D0C4;
+        border-bottom: none;
+        border-radius: 2px 2px 0 0;
+        margin-top: 12px;
         font-size: 13px;
     }
 
-    .slider-label {
-        min-width: 80px;
+    .control-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .free-toggle {
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 1px solid #999;
+        border-radius: 3px;
+        background: #FEFCF3;
+        color: #999;
+        font-size: 11px;
+        font-weight: bold;
+        cursor: pointer;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .free-toggle.active {
+        background: #333;
+        color: #FEFCF3;
+        border-color: #333;
+    }
+
+    .control-name {
         color: #555;
         font-weight: bold;
     }
 
-    .slider-input {
-        flex: 1;
-        height: 4px;
-        appearance: none;
-        background: #D5D0C4;
+    .control-value {
+        color: #333;
+        cursor: ew-resize;
+        user-select: none;
+        padding: 1px 4px;
         border-radius: 2px;
-        outline: none;
-        cursor: pointer;
     }
 
-    .slider-input::-webkit-slider-thumb {
-        appearance: none;
-        width: 14px;
-        height: 14px;
-        border-radius: 50%;
-        background: #333;
-        cursor: pointer;
-    }
-
-    .slider-input::-moz-range-thumb {
-        width: 14px;
-        height: 14px;
-        border-radius: 50%;
-        background: #333;
-        border: none;
-        cursor: pointer;
-    }
-
-    .slider-value {
-        min-width: 50px;
-        text-align: right;
-        color: #666;
+    .control-value:hover {
+        background: #E8E3D6;
     }
 </style>

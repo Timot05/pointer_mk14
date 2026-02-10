@@ -18,13 +18,7 @@ pub enum OutputSection {
         id: usize,
         nodes: Vec<ModelNode>,
         variables: Vec<ModelVariable>,
-    },
-    #[serde(rename = "slider")]
-    Slider {
-        name: String,
-        value: f64,
-        min: f64,
-        max: f64,
+        controls: Vec<ModelVariable>,
     },
 }
 
@@ -34,6 +28,7 @@ pub struct ModelSnapshot {
     pub all_values: HashMap<VarId, f64>,
     pub free_vars: HashSet<VarId>,
     pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
+    pub control_var_ids: Vec<(VarId, String)>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -319,7 +314,7 @@ pub fn build_3d_section(
 pub fn resolve_with_config(
     snapshot: &ModelSnapshot,
     config: &RuntimeConfig,
-) -> Result<(Vec<ModelNode>, Vec<ModelVariable>), String> {
+) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>), String> {
     let mut values = snapshot.all_values.clone();
     let mut free_vars = snapshot.free_vars.clone();
 
@@ -350,7 +345,35 @@ pub fn resolve_with_config(
         values.insert(vid, val);
     }
 
-    Ok(build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans))
+    let (nodes, variables) = build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans);
+
+    let controls = build_controls(&snapshot.control_var_ids, &values, &free_vars);
+
+    Ok((nodes, variables, controls))
+}
+
+pub fn build_controls(
+    control_var_ids: &[(VarId, String)],
+    values: &HashMap<VarId, f64>,
+    free_vars: &HashSet<VarId>,
+) -> Vec<ModelVariable> {
+    control_var_ids
+        .iter()
+        .map(|(vid, name)| {
+            let value = values.get(vid).copied().unwrap_or(0.0);
+            let status = if free_vars.contains(vid) {
+                if values.contains_key(vid) { "solved" } else { "free" }
+            } else {
+                "const"
+            };
+            ModelVariable {
+                id: vid.0,
+                name: name.clone(),
+                status: status.to_string(),
+                value,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -361,7 +384,7 @@ mod tests {
     fn resolve_with_empty_config_returns_valid_nodes() {
         let source = "tx 0.1 origin\nshow ()";
         let program = crate::dsl_parser::parse(source).unwrap();
-        let (sections, snapshots) = crate::evaluator::eval_to_sections(&program, &HashMap::new()).unwrap();
+        let (sections, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
         // Should have a model section
         let model_section = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
@@ -377,7 +400,7 @@ mod tests {
 
         // Resolve with empty config should produce same nodes
         let config = RuntimeConfig::default();
-        let (resolved_nodes, _) = resolve_with_config(snapshot, &config).unwrap();
+        let (resolved_nodes, _, _) = resolve_with_config(snapshot, &config).unwrap();
         assert_eq!(resolved_nodes.len(), initial_nodes.len());
 
         // Check first operation node has non-zero position (tx 0.1)
@@ -390,12 +413,12 @@ mod tests {
     fn resolve_with_changed_value_produces_different_transforms() {
         let source = "tx 0.1 origin\nshow ()";
         let program = crate::dsl_parser::parse(source).unwrap();
-        let (_, snapshots) = crate::evaluator::eval_to_sections(&program, &HashMap::new()).unwrap();
+        let (_, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
         let snapshot = snapshots.get(&0).expect("snapshot 0");
 
         // Resolve with empty config
-        let (nodes_default, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
+        let (nodes_default, _, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
 
         // Find the tx var_id from the operation node
         let op_node = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
@@ -406,7 +429,7 @@ mod tests {
         let mut var_values = HashMap::new();
         var_values.insert(var_id, 0.5); // change from 0.1 to 0.5
         let config = RuntimeConfig { free_vars: vec![], var_values };
-        let (nodes_changed, _) = resolve_with_config(snapshot, &config).unwrap();
+        let (nodes_changed, _, _) = resolve_with_config(snapshot, &config).unwrap();
 
         let op_default = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
         let op_changed = nodes_changed.iter().find(|n| n.node_type != "position").unwrap();

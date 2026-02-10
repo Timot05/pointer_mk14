@@ -73,8 +73,8 @@ let thighPiston = collapse patellaOrigin pop
 // show_frame can be called in a user-defined loop if desired
 let kneePitch = 0.000000
 solve ()
-show ()
+show [kneePitch]
 
-let kneePitch = slider "kneePitch"
+let kneePitch = -0.4
 solve ()
-show ()
+show [kneePitch]
