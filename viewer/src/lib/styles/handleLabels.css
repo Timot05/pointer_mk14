@@ -1,0 +1,42 @@
+/* Handle positions */
+:global(.svelte-flow__handle[data-handlepos="top"]) {
+    top: 30% !important;
+}
+:global(.svelte-flow__handle[data-handlepos="bottom"]) {
+    top: 70% !important;
+}
+
+/* Label positions */
+.label-left-top {
+    position: absolute;
+    left: 5px;
+    top: 9%;
+    font-size: 10px;
+    color: #666;
+}
+
+.label-left-bottom {
+    position: absolute;
+    left: 5px;
+    top: 50%;
+    font-size: 10px;
+    color: #666;
+}
+
+.label-right-top {
+    position: absolute;
+    right: 5px;
+    top: 9%;
+    font-size: 10px;
+    color: #666;
+    text-align: right;
+}
+
+.label-right-bottom {
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    font-size: 10px;
+    color: #666;
+    text-align: right;
+} 
