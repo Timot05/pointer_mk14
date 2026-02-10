@@ -1,66 +1,63 @@
 <div class="flex-1 overflow-y-auto">
 <div class="max-w-3xl mx-auto px-8 py-8">
     <h1 class="text-2xl font-bold mb-4">What is Dekal?</h1>
-    <p class="text-gray-500 leading-relaxed">Dekal is an experimental constraint solver for Computer Aided Design. </p> <br />
-    <p class="text-gray-500 leading-relaxed">With Dekal, one doesn't define interfaces explicitly in the same way that conventional constraint solvers do (see D-Cubed for example). Instead, one defines multiple mathematical functions and the solver finds a set of parameters so that the output of each function is equal to each other. </p>
+    <p class="text-gray-500 leading-relaxed">Dekal is an experimental constraint solver for Computer Aided Design.</p> <br />
+    <p class="text-gray-500 leading-relaxed">Unlike conventional constraint solvers (such as D-Cubed), Dekal doesn't require you to define geometric interfaces explicitly. Instead, you define mathematical functions and the solver finds parameter values that make their outputs agree.</p>
     <br />
     <p class="text-gray-500 leading-relaxed">Take the following example:</p>
     <pre class="bg-[#F5F0E4] rounded p-4 my-4 text-sm font-['IBM_Plex_Mono',monospace] leading-relaxed overflow-x-auto"><code>let a = ? // a is unknown
-tx a origin // define a translation of a units along the x-axis
+
+// define a translation of a units along the x-axis
+let translation_a = tx a origin
 
 let b = 1.0 // b is a constant
-tx b origin // define a translation of b units along the x-axis
 
-collapse pop pop // constrain the two translations to be equal to each other
+// define a translation of b units along the x-axis
+let translation_b = tx b origin
+
+// constrain the two translations to be equal to each other
+collapse translation_a translation_b
+
 solve () // solve the system
 
-printfn a // = 0.9999999999775966 - the solver finds the value a to satisfy the constraint</code></pre>
+printfn a
+// = 0.9999999999775966 - the solver finds the value a to satisfy the constraint (or at least tries to get very close...)</code></pre>
 
-    <h1 class="text-lg font-bold mt-10 mb-5">Why build dekal?</h1>
-    In short, to provide a more stable and automated Computer Aided Design workflow accross part design, assembly design and product variant management.
+    <h2 class="text-xl font-bold mt-10 mb-5">Why build Dekal?</h2>
+    <p class="text-gray-500 leading-relaxed">In short, to provide a more stable and automated CAD workflow across part design, assembly design and product variant management.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">Constraint solvers are one of the two fundamental technologies in CAD, alongside the geometric kernel. Conventional constraint systems work by first placing an element, then constraining its position. If you add a hole for a fastener to a 3D model, for example, that change only affects the part itself.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">Downstream structures that depend on that model &mdash; such as an assembly &mdash; have no context for the new feature. You're forced to add the matching fastener manually, and to remove it if the hole disappears. Maintaining this consistency is tedious and error-prone, and can lead to supply chain issues.</p>
+    <p class="text-gray-500 leading-relaxed mt-4 font-bold">So let's fix it.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">Instead of defining elements directly, in Dekal you define functions that instantiate elements. Want to place holes in a part? Pass a hole specification to a function and it handles the rest.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">This has two key implications:</p>
+    <ul class="list-disc ml-6 mt-2 text-gray-500 leading-relaxed space-y-2">
+        <li>The same function can instantiate elements on a part, in an assembly, or across design variants. Changing the function updates everything at once.</li>
+        <li>Since it's just a function, it can also drive external data structures &mdash; a database, a PLM, or an ERP &mdash; keeping them in sync with the model definition automatically.</li>
+    </ul>
 
-    Constraint solvers are one of the two fundamental technologies used in Computer Aided Design together with the kernel.
-    Conventional constraint system work by first defining the precense of an element and later constraining that element in position. This means that if you add an element to a 3D model - a hole for a fastener in a given location for example - it will only affects the design of the model.
-    However, the downstream structures that depend on that model, such as an assembly, will have no context as to what to do with that new feature. One will be forced to add the fastener manually as well as remove the fastener if that hoel feature was to disappear.
-    Maintaining this consistency is particulary annoying when working in CAD and can lead to supply chain issues.
+    <h2 class="text-xl font-bold mt-10 mb-5">How does Dekal work?</h2>
+    <p class="text-gray-500 leading-relaxed">Dekal takes the form of a programming language &mdash; the most expressive interface for the system described above.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">Specifically, Dekal is a stack-based, array-oriented, functional language with curried functions by default. It draws inspiration from OCaml, APL, J and Uiua.</p>
 
-    So let's fix it.
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Functional:</span> Functional languages map naturally onto the sequential, history-based editing models used in CAD. They're also a natural fit for the paradigm above &mdash; and they can express a wide range of design variants from just a few composable functions.</p>
 
-    In oposition to conventional constraint system where one defines the precense of an element, in Dekal one defines functions that will themselves instantiate the elements. Let's say you want to instantiate one or multiple holes in a part, you pass that hole to a function and it will take care of instantiating the holes where they need to be.
-    This has two core implications: 
-    first, you can use that same function to instantiate elements on a part, on an assembly or in a design variant. And mutating that function will affect both instantly and effortlessly. 
-    But second, since this process is a function, it can also be used to mutate a data structure that might be something else than CAD, like a database, a PLM or an ERP for example, and make sure that this data structure stays in sync with the model definition.
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Stack-based:</span> Naming things is tedious. Instead of labeling every intermediate result, push it onto a stack and grab it when you need it.</p>
 
-    <h1 class="text-lg font-bold mt-10 mb-5">How does Dekal work?</h1>
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Array-oriented:</span> Repeating the same operation is tedious. Put your elements in an array and transform them all with a single command.</p>
 
-    Dekal takes the form of a programing language, since that is the most powerful interface to implement the system described above. 
-    In particular, Dekal is a stack based array functional programing language and uses curried functions by default. It takes inspiration from languages like OCaml, APL, J and Uiua. Dekal is curried by deafult
-    Let's go over each one of those characteristics and explain why they were chosen:
-    Functional: Functional programing language are already pretty similar to the "timeline" based editing models conventionaly used in CAD program. Functional languages are also directly compatible with the paradigm described above.
-    Lastly, functional language have an ability to describe a wide range of design variants from just a few functions as opposed to an Object oriented programing language counterpart.
-    
-    Stack based: Naming things is annoying. So instead of giving all your variable and elements a name, just put them on a stack and fetch them once you need them again.
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Curried:</span> When you supply only some of a function's arguments, you get back a new function that accepts the rest.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">For example, imagine driving a hundred fasteners into a wall. Define a <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">drill</code> function that takes a torque, speed, tip, fastener and location:</p>
+    <pre class="bg-[#F5F0E4] rounded p-4 my-4 text-sm font-['IBM_Plex_Mono',monospace] leading-relaxed overflow-x-auto"><code>let drill = fun torque speed tip fastener location ->
+    // shoot the fastener
+end</code></pre>
+    <p class="text-gray-500 leading-relaxed mt-4">Would you really want to pass the same torque, speed and tip every time? With currying, you configure the drill once and reuse it:</p>
+    <pre class="bg-[#F5F0E4] rounded p-4 my-4 text-sm font-['IBM_Plex_Mono',monospace] leading-relaxed overflow-x-auto"><code>let nb_hole = 100
+let setup_drill = drill 1nm 100rad/s torx // setup the drill once
+scan id (repeat (tx 0.1 origin) nb_hole) origin // 100 hole locations
+map setup_drill (repeat fastener nb_hole) // 100 drills with fasteners
+zip_with pop pop // use all the drills on all the holes</code></pre>
 
-    Array: Doing the same thing multiple times is annoying. So just toss all your elements in an array and mutate them all at once with a single command.
-
-    Curried: Curried functions means that you if you partially define the input parameters to a function, that function will return another function that only takes the remaining parameters as inputs.
-    For example, let's say you were using a drill to shoot one hundred fasterners into a wall. To do that, let's define a `drill` function that takes a torque setting, a speed setting, a tip setting, a fastener and a location as parameter, so:
-    <code>
-        let drill = fun torque speed tip fastener location ->
-            // shoot the fastener
-        end
-    </code>
-    wouldn't it be annoying if you had to reset the parameters every single time you shot the fastner? With a curried language, you don't need to:
-    <code>
-        let nb_hole = 100
-        let setup_drill = drill 1nm 100rad/s torx // here we setup the drill function once
-        scan id (repeat (tx 0.1 origin) nb_hole) origin // this is a list of 100 hole locations offset from the origin
-        map setup_drill (repeat fastener nb_hole) // this is a list of 100 drills with a given fastener attached to it
-        zip_with pop pop // use all the drills on all the holes 
-    </code>
-    Currying is awesome.
-
-    <h2 class="text-lg font-bold mt-10 mb-5">Functions</h2>
+    <h2 class="text-xl font-bold mt-10 mb-5">Functions</h2>
 
     <h3 class="text-sm font-bold text-gray-500 mt-6 mb-2 border-b border-[#D5D0C4] pb-1">Origin</h3>
     <dl>
