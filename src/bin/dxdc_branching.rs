@@ -1,3 +1,5 @@
+// Will be useful for strings at some point!!
+
 use std::collections::HashMap;
 
 use pointer_mk14::dual::Dual;

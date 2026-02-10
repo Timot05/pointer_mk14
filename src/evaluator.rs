@@ -637,6 +637,91 @@ fn builtin_rzfree() -> RtValue {
     }))
 }
 
+fn op_constraint_status_mut(op: &mut OperationType) -> &mut ConstraintStatus {
+    match op {
+        OperationType::OneDofRot { constraint_status, .. }
+        | OperationType::TwoDofRot { constraint_status, .. }
+        | OperationType::ThreeDofRot { constraint_status, .. }
+        | OperationType::OneDofTrans { constraint_status, .. }
+        | OperationType::TwoDofTrans { constraint_status, .. }
+        | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status,
+    }
+}
+
+fn op_dof_count(op: &OperationType) -> usize {
+    match op {
+        OperationType::OneDofRot { .. } | OperationType::OneDofTrans { .. } => 1,
+        OperationType::TwoDofRot { .. } | OperationType::TwoDofTrans { .. } => 2,
+        OperationType::ThreeDofRot { .. } | OperationType::ThreeDofTrans { .. } => 3,
+    }
+}
+
+fn builtin_fixed() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, pose| {
+        let RtValue::Pose(id) = pose else {
+            return Err("fixed expects a pose".into());
+        };
+        let Node::Operation { ref mut op_type, .. } = ctx.builder.nodes[id.0] else {
+            return Err("fixed expects an operation node".into());
+        };
+        *op_constraint_status_mut(op_type) = ConstraintStatus::Fixed;
+        Ok(RtValue::Pose(id))
+    }))
+}
+
+fn builtin_passive() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, pose| {
+        let RtValue::Pose(id) = pose else {
+            return Err("passive expects a pose".into());
+        };
+        let Node::Operation { ref mut op_type, .. } = ctx.builder.nodes[id.0] else {
+            return Err("passive expects an operation node".into());
+        };
+        *op_constraint_status_mut(op_type) = ConstraintStatus::Passive;
+        Ok(RtValue::Pose(id))
+    }))
+}
+
+fn builtin_active() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, values| {
+        let value_refs: Vec<VarRef> = match values {
+            RtValue::List(items) => {
+                items.into_iter()
+                    .map(|v| as_scalar(v, "active value"))
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            other => vec![as_scalar(other, "active value")?],
+        };
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, pose| {
+            let RtValue::Pose(id) = pose else {
+                return Err("active expects a pose as second argument".into());
+            };
+            let Node::Operation { ref mut op_type, .. } = ctx.builder.nodes[id.0] else {
+                return Err("active expects an operation node".into());
+            };
+            let dof = op_dof_count(op_type);
+            if value_refs.len() != dof {
+                return Err(format!(
+                    "active: expected {} value(s) for {}-DOF operation, got {}",
+                    dof, dof, value_refs.len()
+                ));
+            }
+            let input = match dof {
+                1 => InputType::OneDofInput(value_refs[0].clone()),
+                2 => InputType::TwoDofInput(value_refs[0].clone(), value_refs[1].clone()),
+                3 => InputType::ThreeDofInput(
+                    value_refs[0].clone(),
+                    value_refs[1].clone(),
+                    value_refs[2].clone(),
+                ),
+                _ => unreachable!(),
+            };
+            *op_constraint_status_mut(op_type) = ConstraintStatus::Active(input);
+            Ok(RtValue::Pose(id))
+        })))
+    }))
+}
+
 fn builtin_collapse() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx, op1| {
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, op2| {
@@ -1174,6 +1259,9 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("rxfree".into(), builtin_rxfree());
     ctx.env.insert("ryfree".into(), builtin_ryfree());
     ctx.env.insert("rzfree".into(), builtin_rzfree());
+    ctx.env.insert("fixed".into(), builtin_fixed());
+    ctx.env.insert("passive".into(), builtin_passive());
+    ctx.env.insert("active".into(), builtin_active());
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("len".into(), builtin_len());
