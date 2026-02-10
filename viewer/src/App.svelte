@@ -43,7 +43,6 @@
     };
 
     let sections: OutputSection[] = [];
-    let eventSource: EventSource | null = null;
     let mainEl: HTMLElement;
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
@@ -259,20 +258,6 @@ show [kneePitch]`,
         }
     }
 
-    async function fetchOutput() {
-        try {
-            const response = await fetch('http://localhost:2014/output');
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const data: OutputSection[] = await response.json();
-            sections = data;
-            requestAnimationFrame(() => {
-                if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
-            });
-        } catch (error) {
-            console.error('Error fetching output:', error);
-        }
-    }
-
     async function evalCode(code: string) {
         modelConfigs = {};
         configVersion = 0;
@@ -293,34 +278,6 @@ show [kneePitch]`,
         }
     }
 
-    function setupSSE() {
-        eventSource = new EventSource('http://localhost:2014/updates');
-
-        eventSource.onmessage = (event) => {
-            const data: string = event.data || '';
-            if (data.startsWith('update') || data.startsWith('initial:') || data.startsWith('ping:')) {
-                fetchOutput();
-            }
-        };
-
-        eventSource.onerror = () => {
-            console.error('SSE connection error, reconnecting...');
-            if (eventSource) eventSource.close();
-            setTimeout(setupSSE, 5000);
-        };
-    }
-
-    async function fetchInitialCode() {
-        try {
-            const response = await fetch('http://localhost:2014/source');
-            if (response.ok) {
-                initialCode = await response.text();
-            }
-        } catch {
-            // Source endpoint not available, start with empty editor
-        }
-    }
-
     function handleWindowClick(e: MouseEvent) {
         if (loadDropdownOpen) {
             const target = e.target as HTMLElement;
@@ -330,18 +287,12 @@ show [kneePitch]`,
         }
     }
 
-    onMount(async () => {
+    onMount(() => {
         window.addEventListener('click', handleWindowClick);
-        await fetchInitialCode();
-        await evalCode(initialCode);
-        setupSSE();
     });
 
     onDestroy(() => {
         window.removeEventListener('click', handleWindowClick);
-        if (eventSource) {
-            eventSource.close();
-        }
     });
 </script>
 

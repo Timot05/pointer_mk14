@@ -4,18 +4,13 @@ use std::sync::Arc;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        Json,
-    },
+    response::Json,
     routing::{get, post},
     Router,
 };
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{broadcast, RwLock};
-use tokio_stream::wrappers::BroadcastStream;
-use tokio_stream::StreamExt;
+use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 
 use pointer_mk14::dsl_parser;
@@ -58,8 +53,6 @@ fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnap
 struct AppState {
     sections: Sections,
     model_snapshots: ModelSnapshots,
-    tx: broadcast::Sender<()>,
-    dek_path: String,
 }
 
 async fn get_output(State(state): State<AppState>) -> Json<Vec<OutputSection>> {
@@ -81,7 +74,6 @@ async fn post_eval(
     *s = new_sections.clone();
     let mut snaps = state.model_snapshots.write().await;
     *snaps = new_snapshots;
-    let _ = state.tx.send(());
     Json(new_sections)
 }
 
@@ -105,40 +97,21 @@ async fn post_model(
     Ok(Json(json!({ "nodes": nodes, "variables": variables, "controls": controls })))
 }
 
-async fn get_source(State(state): State<AppState>) -> String {
-    std::fs::read_to_string(&state.dek_path).unwrap_or_default()
-}
-
-async fn get_updates(
-    State(state): State<AppState>,
-) -> Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>> {
-    let rx = state.tx.subscribe();
-    let stream = BroadcastStream::new(rx).map(|_| Ok(Event::default().data("update")));
-    Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    let dek_path = "example.dek";
-
     let sections: Sections = Arc::new(RwLock::new(Vec::new()));
     let model_snapshots: ModelSnapshots = Arc::new(RwLock::new(HashMap::new()));
-    let (tx, _) = broadcast::channel::<()>(16);
 
     let state = AppState {
         sections: sections.clone(),
         model_snapshots: model_snapshots.clone(),
-        tx: tx.clone(),
-        dek_path: dek_path.to_string(),
     };
 
     let app = Router::new()
         .route("/output", get(get_output))
-        .route("/source", get(get_source))
         .route("/eval", post(post_eval))
-        .route("/updates", get(get_updates))
         .route("/model/:id", post(post_model))
         .layer(CorsLayer::permissive())
         .with_state(state);

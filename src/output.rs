@@ -204,12 +204,22 @@ pub fn build_3d_section(
         }
     };
 
-    let transforms: Vec<RigidTransform> = (0..nodes.len())
+    let mut transforms: Vec<RigidTransform> = (0..nodes.len())
         .map(|i| {
             let (start, ref ops) = chains[i];
             apply_chain(nodes, &get_value, &get_position, start, ops)
         })
         .collect();
+
+    // Fix up position nodes that have previous ops (collapse nodes):
+    // their transform equals the transform of any incoming operation chain.
+    for (i, node) in nodes.iter().enumerate() {
+        if let Node::Position { previous } = node {
+            if let Some(prev_id) = previous.first() {
+                transforms[i] = transforms[prev_id.0].clone();
+            }
+        }
+    }
 
     let mut model_nodes = Vec::with_capacity(nodes.len());
     for (idx, node) in nodes.iter().enumerate() {
@@ -439,5 +449,40 @@ mod tests {
             "transforms should differ: default={:?} changed={:?}",
             op_default.transform.pos, op_changed.transform.pos
         );
+    }
+
+    #[test]
+    fn collapse_position_nodes_have_correct_transforms() {
+        let source = r#"
+tz 0.08 origin; dup
+ry 0.349 pop
+tx -0.1 pop; dup
+let arrival = ty 0.02 pop
+let roll_op = rx 0.0 pop
+tz 0.02 roll_op
+let pitch_op = ry 0.0 pop
+ry 0.1745329252 pitch_op
+let knee = tz 0.5 pop
+ry 0.1745329252 knee
+tz -0.1 pop
+let pistonRef = ty -0.02 pop
+three_dof_rotation pistonRef
+let pistonOp = tzfree pop
+two_dof_rotation pistonOp
+collapse arrival pop
+solve ()
+show ()
+"#;
+        let program = crate::dsl_parser::parse(source).unwrap();
+        let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. })).unwrap();
+        if let OutputSection::Model { nodes, .. } = model {
+            let pos_nodes: Vec<_> = nodes.iter().filter(|n| n.node_type == "position").collect();
+            assert!(pos_nodes.len() >= 2, "expected origin + collapse position node");
+            // The collapse node should NOT be at the origin
+            let collapse = pos_nodes.iter().find(|n| n.id != 0).expect("collapse node");
+            let has_nonzero = collapse.transform.pos.iter().any(|v| v.abs() > 1e-6);
+            assert!(has_nonzero, "collapse position node should have non-zero position, got {:?}", collapse.transform.pos);
+        }
     }
 }
