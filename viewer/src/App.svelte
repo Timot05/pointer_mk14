@@ -35,18 +35,19 @@
 
     type OutputSection =
         | { type: 'text'; content: string }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[] };
-
-    type ModelConfig = {
-        free_vars: number[];
-        var_values: Record<number, number>;
-    };
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[] }
+        | { type: 'slider'; name: string; value: number; min: number; max: number };
 
     let sections: OutputSection[] = [];
     let eventSource: EventSource | null = null;
     let mainEl: HTMLElement;
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
+
+    let sliderValues: Record<string, number> = {};
+    let currentCode: string = '';
+    let sliderRequestInFlight = false;
+    let sliderDirty = false;
 
     let page: 'main' | 'help' = 'main';
     let loadDropdownOpen = false;
@@ -146,6 +147,15 @@ let kneePitch = -0.4
 solve ()
 show ()`,
         },
+        {
+            name: 'Slider demo',
+            code: `let angle = slider "angle"
+rx angle origin
+tz 0.3 pop
+ry angle pop
+tz 0.3 pop
+show ()`,
+        },
     ];
 
     function loadExample(code: string) {
@@ -156,219 +166,12 @@ show ()`,
         }
     }
 
-    type SelectedEntry = { node: ModelNode; modelId: number };
-    let selectedNodes: SelectedEntry[] = [];
-
-    // Tooltip state
-    let tooltipNodes: { node: ModelNode; modelId: number }[] = [];
-    let tooltipPos = { x: 0, y: 0 };
-    let tooltipVisible = false;
-    let tooltipPinned = false;
-    let tooltipHideTimer: ReturnType<typeof setTimeout> | null = null;
-    let tooltipEl: HTMLDivElement;
-    let mouseX = 0;
-    let mouseY = 0;
-
-    function trackMouse(e: MouseEvent) {
-        mouseX = e.clientX;
-        mouseY = e.clientY;
-    }
-
-    function clearTooltipHideTimer() {
-        if (tooltipHideTimer !== null) {
-            clearTimeout(tooltipHideTimer);
-            tooltipHideTimer = null;
-        }
-    }
-
-    function showTooltip(node: ModelNode, modelId: number) {
-        if (tooltipPinned) return;
-        clearTooltipHideTimer();
-        tooltipNodes = [{ node, modelId }];
-        tooltipPos = { x: mouseX + 12, y: mouseY + 12 };
-        tooltipVisible = true;
-    }
-
-    function startTooltipHide() {
-        if (tooltipPinned) return;
-        clearTooltipHideTimer();
-        tooltipHideTimer = setTimeout(() => {
-            tooltipVisible = false;
-            tooltipNodes = [];
-        }, 200);
-    }
-
-    function pinTooltip(node: ModelNode, modelId: number) {
-        clearTooltipHideTimer();
-        tooltipNodes = [{ node, modelId }];
-        tooltipPos = { x: mouseX + 12, y: mouseY + 12 };
-        tooltipVisible = true;
-        tooltipPinned = true;
-    }
-
-    function closeTooltip() {
-        clearTooltipHideTimer();
-        tooltipVisible = false;
-        tooltipPinned = false;
-        tooltipNodes = [];
-    }
-
-    function isNodeSelected(nodeId: number, modelId: number): boolean {
-        return selectedNodes.some(e => e.node.id === nodeId && e.modelId === modelId);
-    }
-
-    function toggleNodeFromTooltip(node: ModelNode, modelId: number) {
-        handleNodeClick(node, modelId);
-        // Update tooltip nodes with fresh data
-        tooltipNodes = tooltipNodes.map(entry => {
-            if (entry.node.id === node.id && entry.modelId === modelId) {
-                return { ...entry, node };
-            }
-            return entry;
-        });
-    }
-
-    let modelConfigs: Record<number, ModelConfig> = {};
-    let configVersion = 0;
-
-    let dragVar: { modelId: number; varId: number; startX: number; startValue: number } | null = null;
-    let pendingUpdate: number | null = null;
-
-    function getConfig(modelId: number): ModelConfig {
-        if (!modelConfigs[modelId]) {
-            modelConfigs[modelId] = { free_vars: [], var_values: {} };
-        }
-        return modelConfigs[modelId];
-    }
-
-    function handleNodeClick(node: ModelNode, modelId: number) {
-        const idx = selectedNodes.findIndex(e => e.node.id === node.id && e.modelId === modelId);
-        if (idx >= 0) {
-            selectedNodes = selectedNodes.filter((_, i) => i !== idx);
-        } else {
-            selectedNodes = [...selectedNodes, { node, modelId }];
-        }
-    }
-
-    function deselectNode(nodeId: number, modelId: number) {
-        selectedNodes = selectedNodes.filter(e => !(e.node.id === nodeId && e.modelId === modelId));
-    }
-
-    function formatNodeType(t: string): string {
-        return t.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-    }
-
-    async function updateModel(modelId: number) {
-        const config = getConfig(modelId);
-        const body = JSON.stringify(config);
-        console.log('updateModel POST /model/' + modelId, body);
-        try {
-            const res = await fetch(`http://localhost:2014/model/${modelId}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body,
-            });
-            if (!res.ok) {
-                const text = await res.text().catch(() => '');
-                console.error('updateModel failed:', res.status, text);
-                return;
-            }
-            const data: { nodes: ModelNode[]; variables: ModelVariable[] } = await res.json();
-            console.log('updateModel response:', data.nodes.length, 'nodes, first transform:', data.nodes[0]?.transform);
-            sections = sections.map(s => {
-                if (s.type === '3d' && s.id === modelId) {
-                    return { ...s, nodes: data.nodes, variables: data.variables };
-                }
-                return s;
-            });
-            selectedNodes = selectedNodes.map(entry => {
-                if (entry.modelId === modelId) {
-                    const updated = data.nodes.find(n => n.id === entry.node.id);
-                    if (updated) return { ...entry, node: updated };
-                }
-                return entry;
-            });
-        } catch (error) {
-            console.error('Error updating model:', error);
-        }
-    }
-
-    function toggleFreeVar(modelId: number, varId: number, currentlyToggledFree: boolean) {
-        const config = getConfig(modelId);
-        if (currentlyToggledFree) {
-            config.free_vars = config.free_vars.filter(id => id !== varId);
-        } else {
-            config.free_vars = [...config.free_vars, varId];
-        }
-        if (!currentlyToggledFree) {
-            delete config.var_values[varId];
-        }
-        configVersion++;
-        updateModel(modelId);
-    }
-
-    function setVarValue(modelId: number, varId: number, value: number) {
-        const config = getConfig(modelId);
-        config.var_values[varId] = value;
-        configVersion++;
-        if (pendingUpdate === null) {
-            pendingUpdate = window.setTimeout(() => {
-                pendingUpdate = null;
-                updateModel(modelId);
-            }, 50);
-        }
-    }
-
-    function startDrag(e: MouseEvent, modelId: number, varId: number, currentValue: number) {
-        e.preventDefault();
-        dragVar = { modelId, varId, startX: e.clientX, startValue: currentValue };
-        document.body.style.cursor = 'ew-resize';
-
-        const onMove = (ev: MouseEvent) => {
-            if (!dragVar) return;
-            const dx = ev.clientX - dragVar.startX;
-            const newValue = dragVar.startValue + dx * 0.01;
-            setVarValue(dragVar.modelId, dragVar.varId, newValue);
-        };
-
-        const onUp = () => {
-            dragVar = null;
-            document.body.style.cursor = '';
-            if (pendingUpdate !== null) {
-                clearTimeout(pendingUpdate);
-                pendingUpdate = null;
-                updateModel(modelId);
-            }
-            window.removeEventListener('mousemove', onMove);
-            window.removeEventListener('mouseup', onUp);
-        };
-
-        window.addEventListener('mousemove', onMove);
-        window.addEventListener('mouseup', onUp);
-    }
-
-    function getDisplayValue(_v: number, modelId: number, varId: number, originalValue: number): number {
-        const config = modelConfigs[modelId];
-        if (config && varId in config.var_values) {
-            return config.var_values[varId];
-        }
-        return originalValue;
-    }
-
-    function isToggledFree(_v: number, modelId: number, varId: number): boolean {
-        const config = modelConfigs[modelId];
-        return config ? config.free_vars.includes(varId) : false;
-    }
-
     async function fetchOutput() {
         try {
             const response = await fetch('http://localhost:2014/output');
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
             sections = data;
-            modelConfigs = {};
-            selectedNodes = [];
-            configVersion++;
             requestAnimationFrame(() => {
                 if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
             });
@@ -377,25 +180,67 @@ show ()`,
         }
     }
 
-    async function evalCode(code: string) {
+    async function evalCode(code: string, sliderUpdate = false) {
+        // Reset slider values when editor code changes
+        if (code !== currentCode) {
+            sliderValues = {};
+            currentCode = code;
+        }
         try {
             const response = await fetch('http://localhost:2014/eval', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ code }),
+                body: JSON.stringify({ code, sliders: sliderValues }),
             });
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
-            sections = data;
-            modelConfigs = {};
-            selectedNodes = [];
-            configVersion++;
-            requestAnimationFrame(() => {
-                if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
-            });
+            // Initialize new slider values from response, preserve existing ones
+            for (const section of data) {
+                if (section.type === 'slider' && !(section.name in sliderValues)) {
+                    sliderValues[section.name] = section.value;
+                }
+            }
+            if (sliderUpdate && sections.length === data.length) {
+                // Patch in-place: update 3D section data without replacing the array,
+                // so ThrelteViewer components stay mounted
+                for (let i = 0; i < data.length; i++) {
+                    const old = sections[i];
+                    const next = data[i];
+                    if (next.type === '3d' && old.type === '3d') {
+                        old.nodes = next.nodes;
+                        old.variables = next.variables;
+                    }
+                }
+                sections = sections; // trigger Svelte reactivity
+            } else {
+                sections = data;
+                requestAnimationFrame(() => {
+                    if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
+                });
+            }
         } catch (error) {
             console.error('Error evaluating code:', error);
         }
+    }
+
+    async function flushSliderUpdate() {
+        if (sliderRequestInFlight) {
+            sliderDirty = true;
+            return;
+        }
+        sliderRequestInFlight = true;
+        await evalCode(currentCode, true);
+        sliderRequestInFlight = false;
+        if (sliderDirty) {
+            sliderDirty = false;
+            flushSliderUpdate();
+        }
+    }
+
+    function handleSliderChange(name: string, value: number) {
+        sliderValues[name] = value;
+        sliderValues = sliderValues; // trigger reactivity
+        flushSliderUpdate();
     }
 
     function setupSSE() {
@@ -433,17 +278,10 @@ show ()`,
                 loadDropdownOpen = false;
             }
         }
-        if (tooltipPinned) {
-            const target = e.target as HTMLElement;
-            if (!target.closest('.operation-tooltip')) {
-                closeTooltip();
-            }
-        }
     }
 
     onMount(async () => {
         window.addEventListener('click', handleWindowClick);
-        window.addEventListener('mousemove', trackMouse);
         await fetchInitialCode();
         await evalCode(initialCode);
         setupSSE();
@@ -451,8 +289,6 @@ show ()`,
 
     onDestroy(() => {
         window.removeEventListener('click', handleWindowClick);
-        window.removeEventListener('mousemove', trackMouse);
-        clearTooltipHideTimer();
         if (eventSource) {
             eventSource.close();
         }
@@ -500,119 +336,36 @@ show ()`,
                 {/if}
                 {#if section.type === 'text'}
                     <pre>{section.content}</pre>
+                {:else if section.type === 'slider'}
+                    <div class="slider-section">
+                        <label class="slider-label">{section.name}</label>
+                        <input
+                            type="range"
+                            min={section.min}
+                            max={section.max}
+                            step="0.01"
+                            value={sliderValues[section.name] ?? section.value}
+                            on:input={(e) => handleSliderChange(section.name, parseFloat(e.currentTarget.value))}
+                            class="slider-input"
+                        />
+                        <span class="slider-value">{(sliderValues[section.name] ?? section.value).toFixed(3)}</span>
+                    </div>
                 {:else if section.type === '3d'}
-                    {@const modelSelections = selectedNodes.filter(e => e.modelId === section.id)}
-                    {#if modelSelections.length > 0}
-                        <div class="selection-strip">
-                            {#each modelSelections as entry (entry.node.id)}
-                                {@const sNode = entry.node}
-                                <div class="info-card">
-                                    <div class="card-header">
-                                        <div class="card-title">
-                                            <span class="panel-type">{formatNodeType(sNode.node_type)}</span>
-                                            {#if sNode.name}
-                                                <span class="panel-name">{sNode.name}</span>
-                                            {/if}
-                                        </div>
-                                        <!-- svelte-ignore a11y-click-events-have-key-events -->
-                                        <!-- svelte-ignore a11y-no-static-element-interactions -->
-                                        <span class="card-close" on:click={() => deselectNode(sNode.id, section.id)}>&times;</span>
-                                    </div>
-                                    {#if sNode.variables && sNode.variables.length > 0}
-                                        <div class="panel-vars">
-                                            {#each sNode.variables as v}
-                                                {@const dslFree = v.status === 'free' || v.status === 'solved'}
-                                                {@const toggledFree = !dslFree && isToggledFree(configVersion, section.id, v.var_id)}
-                                                {@const effectiveFree = dslFree || toggledFree}
-                                                {@const displayVal = getDisplayValue(configVersion, section.id, v.var_id, v.value)}
-                                                <div class="panel-var-row">
-                                                    <input
-                                                        type="checkbox"
-                                                        disabled={dslFree}
-                                                        checked={effectiveFree}
-                                                        class="var-toggle"
-                                                        class:greyed={dslFree}
-                                                        on:click|preventDefault={() => {
-                                                            if (!dslFree) {
-                                                                toggleFreeVar(section.id, v.var_id, toggledFree);
-                                                            }
-                                                        }}
-                                                    />
-                                                    <span class="var-label">{v.name || v.label}</span>
-                                                    <!-- svelte-ignore a11y-no-static-element-interactions -->
-                                                    <span
-                                                        class="var-value"
-                                                        class:draggable={!effectiveFree}
-                                                        on:mousedown={(e) => {
-                                                            if (!effectiveFree) {
-                                                                startDrag(e, section.id, v.var_id, displayVal);
-                                                            }
-                                                        }}
-                                                    >{displayVal.toFixed(4)}</span>
-                                                </div>
-                                            {/each}
-                                        </div>
-                                    {/if}
-                                </div>
-                            {/each}
-                        </div>
-                    {/if}
-                    {@const modelSelectedIds = new Set(selectedNodes.filter(e => e.modelId === section.id).map(e => e.node.id))}
                     <div class="viewer-block">
                         <ThrelteViewer
                             compiledModel={{ nodes: section.nodes, variables: section.variables }}
                             onNodeHover={(node) => {
                                 highlightSpans = node.spans?.length ? node.spans : null;
-                                showTooltip(node, section.id);
                             }}
                             onNodeHoverEnd={() => {
                                 highlightSpans = null;
-                                startTooltipHide();
                             }}
-                            onNodeClick={(node) => pinTooltip(node, section.id)}
-                            selectedNodeIds={modelSelectedIds}
                         />
                     </div>
                 {/if}
             {/each}
         </main>
     </div>
-    {/if}
-
-    {#if tooltipVisible && tooltipNodes.length > 0}
-        <!-- svelte-ignore a11y-no-static-element-interactions -->
-        <div
-            class="operation-tooltip"
-            bind:this={tooltipEl}
-            style="left: {tooltipPos.x}px; top: {tooltipPos.y}px;"
-            on:mouseenter={() => clearTooltipHideTimer()}
-            on:mouseleave={() => { if (!tooltipPinned) startTooltipHide(); }}
-        >
-            {#if tooltipPinned}
-                <div class="tooltip-header">
-                    <span class="tooltip-title">Operations</span>
-                    <span class="tooltip-close" on:click={closeTooltip}>&times;</span>
-                </div>
-            {/if}
-            {#each tooltipNodes as entry (entry.node.id)}
-                {@const selected = isNodeSelected(entry.node.id, entry.modelId)}
-                <div class="tooltip-item" class:tooltip-item-selected={selected}>
-                    <div class="tooltip-item-info">
-                        <span class="tooltip-type">{formatNodeType(entry.node.node_type)}</span>
-                        {#if entry.node.name}
-                            <span class="tooltip-name">{entry.node.name}</span>
-                        {/if}
-                    </div>
-                    <button
-                        class="tooltip-btn"
-                        class:tooltip-btn-remove={selected}
-                        on:click={() => toggleNodeFromTooltip(entry.node, entry.modelId)}
-                    >
-                        {selected ? '−' : '+'}
-                    </button>
-                </div>
-            {/each}
-        </div>
     {/if}
 </div>
 
@@ -753,218 +506,52 @@ show ()`,
         border-radius: 2px;
     }
 
-    .selection-strip {
+    .slider-section {
         display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin: 12px 0 0 0;
-    }
-
-    .info-card {
-        background: #F5F0E4;
-        border: 1px solid #D5D0C4;
-        border-radius: 3px;
-        padding: 8px 10px;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 0;
         font-family: monospace;
-        font-size: 12px;
-        color: #333;
-    }
-
-    .card-header {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        margin-bottom: 6px;
-        border-bottom: 1px solid #D5D0C4;
-        padding-bottom: 5px;
-    }
-
-    .card-title {
-        display: flex;
-        gap: 6px;
-        align-items: baseline;
-        min-width: 0;
-    }
-
-    .card-close {
-        cursor: pointer;
-        font-size: 16px;
-        line-height: 1;
-        color: #999;
-        padding: 0 2px;
-        flex-shrink: 0;
-    }
-
-    .card-close:hover {
-        color: #333;
-    }
-
-    .panel-type {
-        font-weight: bold;
         font-size: 13px;
     }
 
-    .panel-name {
-        color: #888;
+    .slider-label {
+        min-width: 80px;
+        color: #555;
+        font-weight: bold;
     }
 
-    .panel-vars {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-
-    .panel-var-row {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .var-toggle {
-        margin: 0;
-        cursor: pointer;
-    }
-
-    .var-toggle:disabled {
-        cursor: default;
-    }
-
-    .var-toggle.greyed {
-        opacity: 0.35;
-    }
-
-    .var-label {
+    .slider-input {
         flex: 1;
+        height: 4px;
+        appearance: none;
+        background: #D5D0C4;
+        border-radius: 2px;
+        outline: none;
+        cursor: pointer;
     }
 
-    .var-value {
-        color: #666;
+    .slider-input::-webkit-slider-thumb {
+        appearance: none;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #333;
+        cursor: pointer;
+    }
+
+    .slider-input::-moz-range-thumb {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #333;
+        border: none;
+        cursor: pointer;
+    }
+
+    .slider-value {
+        min-width: 50px;
         text-align: right;
-        user-select: none;
-        min-width: 60px;
-    }
-
-    .var-value.draggable {
-        cursor: ew-resize;
-        color: #333;
-        border-bottom: 1px dashed #999;
-    }
-
-    .var-value.draggable:hover {
-        color: #0066cc;
-        border-bottom-color: #0066cc;
-    }
-
-    .operation-tooltip {
-        position: fixed;
-        z-index: 200;
-        background: #FEFCF3;
-        border: 1px solid #D5D0C4;
-        border-radius: 4px;
-        box-shadow: 0 3px 12px rgba(0,0,0,0.12);
-        font-family: monospace;
-        font-size: 12px;
-        min-width: 160px;
-        max-width: 280px;
-        padding: 4px 0;
-    }
-
-    .tooltip-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 4px 10px 6px;
-        border-bottom: 1px solid #D5D0C4;
-        margin-bottom: 2px;
-    }
-
-    .tooltip-title {
-        font-weight: bold;
-        font-size: 11px;
-        color: #888;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-    }
-
-    .tooltip-close {
-        cursor: pointer;
-        font-size: 16px;
-        line-height: 1;
-        color: #999;
-    }
-
-    .tooltip-close:hover {
-        color: #333;
-    }
-
-    .tooltip-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 4px 10px;
-    }
-
-    .tooltip-item:hover {
-        background: #F5F0E4;
-    }
-
-    .tooltip-item-selected {
-        background: #f0f5e0;
-    }
-
-    .tooltip-item-info {
-        display: flex;
-        gap: 6px;
-        align-items: baseline;
-        min-width: 0;
-        overflow: hidden;
-    }
-
-    .tooltip-type {
-        font-weight: bold;
-        white-space: nowrap;
-    }
-
-    .tooltip-name {
-        color: #888;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    .tooltip-btn {
-        flex-shrink: 0;
-        width: 22px;
-        height: 22px;
-        border: 1px solid #D5D0C4;
-        border-radius: 3px;
-        background: #FEFCF3;
-        color: #333;
-        font-size: 14px;
-        font-weight: bold;
-        line-height: 1;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0;
-    }
-
-    .tooltip-btn:hover {
-        background: #9ACD32;
-        border-color: #8BBF28;
-        color: #fff;
-    }
-
-    .tooltip-btn-remove {
-        background: #f0f5e0;
-        border-color: #9ACD32;
-    }
-
-    .tooltip-btn-remove:hover {
-        background: #e06060;
-        border-color: #d05050;
-        color: #fff;
+        color: #666;
     }
 </style>

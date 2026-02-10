@@ -25,7 +25,7 @@ use pointer_mk14::output::{ModelSnapshot, OutputSection, RuntimeConfig};
 type Sections = Arc<RwLock<Vec<OutputSection>>>;
 type ModelSnapshots = Arc<RwLock<HashMap<usize, ModelSnapshot>>>;
 
-fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnapshot>) {
+fn compile_source(source: &str, sliders: &HashMap<String, f64>) -> (Vec<OutputSection>, HashMap<usize, ModelSnapshot>) {
     let program = match dsl_parser::parse(source) {
         Ok(p) => p,
         Err(errors) => {
@@ -43,7 +43,7 @@ fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnap
         }
     };
 
-    match eval_to_sections(&program) {
+    match eval_to_sections(&program, sliders) {
         Ok((sections, snapshots)) => (sections, snapshots),
         Err(e) => (
             vec![OutputSection::Text {
@@ -70,13 +70,15 @@ async fn get_output(State(state): State<AppState>) -> Json<Vec<OutputSection>> {
 #[derive(Deserialize)]
 struct EvalRequest {
     code: String,
+    #[serde(default)]
+    sliders: HashMap<String, f64>,
 }
 
 async fn post_eval(
     State(state): State<AppState>,
     Json(body): Json<EvalRequest>,
 ) -> Json<Vec<OutputSection>> {
-    let (new_sections, new_snapshots) = compile_source(&body.code);
+    let (new_sections, new_snapshots) = compile_source(&body.code, &body.sliders);
     let mut s = state.sections.write().await;
     *s = new_sections.clone();
     let mut snaps = state.model_snapshots.write().await;

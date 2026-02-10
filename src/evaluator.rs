@@ -86,6 +86,7 @@ pub enum RtValue {
     Func(RtFunc),
     List(Vec<RtValue>),
     Tuple(Vec<RtValue>),
+    String(String),
     Unit,
 }
 
@@ -97,6 +98,7 @@ impl fmt::Debug for RtValue {
             RtValue::Func(_) => write!(f, "Func(<function>)"),
             RtValue::List(items) => write!(f, "List(len={})", items.len()),
             RtValue::Tuple(items) => write!(f, "Tuple(len={})", items.len()),
+            RtValue::String(s) => write!(f, "String({:?})", s),
             RtValue::Unit => write!(f, "Unit"),
         }
     }
@@ -113,6 +115,7 @@ pub struct Ctx {
     pub sections: Vec<OutputSection>,
     pub model_snapshots: HashMap<usize, ModelSnapshot>,
     pub next_model_id: usize,
+    pub slider_values: HashMap<String, f64>,
 }
 
 impl Ctx {
@@ -127,6 +130,7 @@ impl Ctx {
             sections: Vec::new(),
             model_snapshots: HashMap::new(),
             next_model_id: 0,
+            slider_values: HashMap::new(),
         }
     }
 
@@ -1035,6 +1039,25 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
     })
 }
 
+fn builtin_slider() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, arg: RtValue| {
+        let name = match arg {
+            RtValue::String(s) => s,
+            _ => return Err("slider expects a string argument".into()),
+        };
+        let value = ctx.slider_values.get(&name).copied().unwrap_or(0.0);
+        ctx.sections.push(OutputSection::Slider {
+            name: name.clone(),
+            value,
+            min: -1.0,
+            max: 1.0,
+        });
+        let var_id = ctx.fresh_var();
+        ctx.builder.add_constant(var_id, value);
+        Ok(RtValue::Scalar(var_id, Some(value), None))
+    }))
+}
+
 fn define_origin(ctx: &mut Ctx) -> NodeId {
     ctx.builder.push_named(Some("origin".into()), Node::Position { previous: vec![] })
 }
@@ -1074,12 +1097,14 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("map".into(), builtin_map());
     ctx.env.insert("fold".into(), builtin_fold());
     ctx.env.insert("solve".into(), builtin_solve());
+    ctx.env.insert("slider".into(), builtin_slider());
 
     ctx
 }
 
-pub fn eval_to_sections(program: &Program) -> Result<(Vec<OutputSection>, HashMap<usize, ModelSnapshot>), String> {
+pub fn eval_to_sections(program: &Program, slider_values: &HashMap<String, f64>) -> Result<(Vec<OutputSection>, HashMap<usize, ModelSnapshot>), String> {
     let mut ctx = initial_ctx();
+    ctx.slider_values = slider_values.clone();
     eval_program(&mut ctx, program)?;
     Ok((ctx.sections, ctx.model_snapshots))
 }
@@ -1161,8 +1186,8 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             ctx.builder.add_constant(var_id, *x);
             Ok(RtValue::Scalar(var_id, Some(*x), None))
         }
-        Expr::Literal(Literal::String(_s)) => {
-            Err("strings not supported in runtime yet".into())
+        Expr::Literal(Literal::String(s)) => {
+            Ok(RtValue::String(s.clone()))
         }
         Expr::Literal(Literal::Unit) => Ok(RtValue::Unit),
 

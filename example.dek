@@ -75,6 +75,6 @@ let kneePitch = 0.000000
 solve ()
 show ()
 
-let kneePitch = -0.4
+let kneePitch = slider "kneePitch"
 solve ()
 show ()

@@ -19,6 +19,13 @@ pub enum OutputSection {
         nodes: Vec<ModelNode>,
         variables: Vec<ModelVariable>,
     },
+    #[serde(rename = "slider")]
+    Slider {
+        name: String,
+        value: f64,
+        min: f64,
+        max: f64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -354,7 +361,7 @@ mod tests {
     fn resolve_with_empty_config_returns_valid_nodes() {
         let source = "tx 0.1 origin\nshow ()";
         let program = crate::dsl_parser::parse(source).unwrap();
-        let (sections, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
+        let (sections, snapshots) = crate::evaluator::eval_to_sections(&program, &HashMap::new()).unwrap();
 
         // Should have a model section
         let model_section = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
@@ -383,7 +390,7 @@ mod tests {
     fn resolve_with_changed_value_produces_different_transforms() {
         let source = "tx 0.1 origin\nshow ()";
         let program = crate::dsl_parser::parse(source).unwrap();
-        let (_, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
+        let (_, snapshots) = crate::evaluator::eval_to_sections(&program, &HashMap::new()).unwrap();
 
         let snapshot = snapshots.get(&0).expect("snapshot 0");
 
