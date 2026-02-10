@@ -34,16 +34,32 @@ printfn a // = 0.9999999999775966 - the solver finds the value a to satisfy the 
     <h1 class="text-lg font-bold mt-10 mb-5">How does Dekal work?</h1>
 
     Dekal takes the form of a programing language, since that is the most powerful interface to implement the system described above. 
-    In particular, Dekal is a stack based array functional programing language. It takes inspiration from languages like OCaml, APL, J and Uiua.
+    In particular, Dekal is a stack based array functional programing language and uses curried functions by default. It takes inspiration from languages like OCaml, APL, J and Uiua. Dekal is curried by deafult
     Let's go over each one of those characteristics and explain why they were chosen:
     Functional: Functional programing language are already pretty similar to the "timeline" based editing models conventionaly used in CAD program. Functional languages are also directly compatible with the paradigm described above.
     Lastly, functional language have an ability to describe a wide range of design variants from just a few functions as opposed to an Object oriented programing language counterpart.
     
     Stack based: Naming things is annoying. So instead of giving all your variable and elements a name, just put them on a stack and fetch them once you need them again.
 
-    Array: Doing the same thing multiple times is annoying. So just toss all your elements in an array and mutate them all at once with a single command. 
+    Array: Doing the same thing multiple times is annoying. So just toss all your elements in an array and mutate them all at once with a single command.
 
-    
+    Curried: Curried functions means that you if you partially define the input parameters to a function, that function will return another function that only takes the remaining parameters as inputs.
+    For example, let's say you were using a drill to shoot one hundred fasterners into a wall. To do that, let's define a `drill` function that takes a torque setting, a speed setting, a tip setting, a fastener and a location as parameter, so:
+    <code>
+        let drill = fun torque speed tip fastener location ->
+            // shoot the fastener
+        end
+    </code>
+    wouldn't it be annoying if you had to reset the parameters every single time you shot the fastner? With a curried language, you don't need to:
+    <code>
+        let nb_hole = 100
+        let setup_drill = drill 1nm 100rad/s torx // here we setup the drill function once
+        scan id (repeat (tx 0.1 origin) nb_hole) origin // this is a list of 100 hole locations offset from the origin
+        map setup_drill (repeat fastener nb_hole) // this is a list of 100 drills with a given fastener attached to it
+        zip_with pop pop // use all the drills on all the holes 
+    </code>
+    Currying is awesome.
+
     <h2 class="text-lg font-bold mt-10 mb-5">Functions</h2>
 
     <h3 class="text-sm font-bold text-gray-500 mt-6 mb-2 border-b border-[#D5D0C4] pb-1">Origin</h3>
