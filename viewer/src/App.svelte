@@ -1,6 +1,7 @@
 <script lang="ts">
     import ThrelteViewer from './lib/components/ThrelteViewer.svelte';
     import Editor from './lib/components/Editor.svelte';
+    import HelpPage from './lib/components/HelpPage.svelte';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -318,134 +319,7 @@ show [kneePitch]`,
         </nav>
     </header>
     {#if page === 'help'}
-        <div class="help-page">
-        <div class="help-content">
-            <h2>Functions</h2>
-
-            <h3>Origin</h3>
-            <dl>
-                <dt><code>origin</code></dt>
-                <dd>The root reference frame. Starting point for all kinematic chains. Also aliased as <code>ori</code>.</dd>
-            </dl>
-
-            <h3>Translation</h3>
-            <dl>
-                <dt><code>tx &lt;distance&gt; &lt;pose&gt;</code></dt>
-                <dd>Translate along the X-axis by a fixed distance.</dd>
-
-                <dt><code>ty &lt;distance&gt; &lt;pose&gt;</code></dt>
-                <dd>Translate along the Y-axis by a fixed distance.</dd>
-
-                <dt><code>tz &lt;distance&gt; &lt;pose&gt;</code></dt>
-                <dd>Translate along the Z-axis by a fixed distance.</dd>
-
-                <dt><code>txfree &lt;pose&gt;</code></dt>
-                <dd>Translate along X with an automatically created free variable for the distance.</dd>
-
-                <dt><code>tyfree &lt;pose&gt;</code></dt>
-                <dd>Translate along Y with an automatically created free variable for the distance.</dd>
-
-                <dt><code>tzfree &lt;pose&gt;</code></dt>
-                <dd>Translate along Z with an automatically created free variable for the distance.</dd>
-
-                <dt><code>linear_translation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;distance&gt; &lt;pose&gt;</code></dt>
-                <dd>Translate along a custom axis <code>[x, y, z]</code> by a given distance. Curried — can be partially applied.</dd>
-
-                <dt><code>two_dof_translation &lt;pose&gt;</code></dt>
-                <dd>Apply two free-variable translations (2 degrees of freedom).</dd>
-
-                <dt><code>three_dof_translation &lt;pose&gt;</code></dt>
-                <dd>Apply three free-variable translations (3 degrees of freedom).</dd>
-            </dl>
-
-            <h3>Rotation</h3>
-            <dl>
-                <dt><code>rx &lt;angle&gt; &lt;pose&gt;</code></dt>
-                <dd>Rotate around the X-axis by a fixed angle (radians).</dd>
-
-                <dt><code>ry &lt;angle&gt; &lt;pose&gt;</code></dt>
-                <dd>Rotate around the Y-axis by a fixed angle (radians).</dd>
-
-                <dt><code>rz &lt;angle&gt; &lt;pose&gt;</code></dt>
-                <dd>Rotate around the Z-axis by a fixed angle (radians).</dd>
-
-                <dt><code>rxfree &lt;pose&gt;</code></dt>
-                <dd>Rotate around X with an automatically created free variable for the angle.</dd>
-
-                <dt><code>ryfree &lt;pose&gt;</code></dt>
-                <dd>Rotate around Y with an automatically created free variable for the angle.</dd>
-
-                <dt><code>rzfree &lt;pose&gt;</code></dt>
-                <dd>Rotate around Z with an automatically created free variable for the angle.</dd>
-
-                <dt><code>one_dof_rotation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;pose&gt;</code></dt>
-                <dd>Rotate around a custom axis <code>[x, y, z]</code> with a free angle variable. Curried.</dd>
-
-                <dt><code>two_dof_rotation &lt;pose&gt;</code></dt>
-                <dd>Apply two free-variable rotations (2 degrees of freedom).</dd>
-
-                <dt><code>three_dof_rotation &lt;pose&gt;</code></dt>
-                <dd>Apply three free-variable rotations (full 3-DOF rotation).</dd>
-            </dl>
-
-            <h3>Constraints &amp; Solving</h3>
-            <dl>
-                <dt><code>collapse &lt;target&gt; &lt;pose&gt;</code></dt>
-                <dd>Constrain two poses to meet at the same position. Used to close kinematic loops.</dd>
-
-                <dt><code>unknown ()</code></dt>
-                <dd>Create an explicit free variable. Shorthand: <code>?</code></dd>
-
-                <dt><code>solve ()</code></dt>
-                <dd>Run the constraint solver on the current system using gradient descent.</dd>
-
-                <dt><code>show &lt;[variables]&gt;</code></dt>
-                <dd>Solve and display the 3D model. Pass a list of named variables (e.g. <code>show [kneePitch]</code>) to make them interactive controls, or <code>show ()</code> for no controls.</dd>
-
-                <dt><code>printfn &lt;value&gt;</code></dt>
-                <dd>Print a value to the output. Works with scalars, lists, tuples, and poses.</dd>
-            </dl>
-
-            <h3>Stack Operations</h3>
-            <dl>
-                <dt><code>dup</code></dt>
-                <dd>Duplicate the top of the stack.</dd>
-
-                <dt><code>drop</code></dt>
-                <dd>Discard the top of the stack.</dd>
-
-                <dt><code>swap</code></dt>
-                <dd>Swap the top two stack elements.</dd>
-
-                <dt><code>rotate</code></dt>
-                <dd>Rotate the top three stack elements: <code>[a, b, c]</code> becomes <code>[c, a, b]</code>.</dd>
-
-                <dt><code>.</code></dt>
-                <dd>Pop the top of the stack (used inside expressions).</dd>
-            </dl>
-
-            <h3>List Operations</h3>
-            <dl>
-                <dt><code>len &lt;list&gt;</code></dt>
-                <dd>Return the number of elements in a list.</dd>
-
-                <dt><code>head &lt;list&gt;</code></dt>
-                <dd>Return the first element of a list.</dd>
-
-                <dt><code>tail &lt;list&gt;</code></dt>
-                <dd>Return all elements except the first.</dd>
-
-                <dt><code>nth &lt;list&gt; &lt;index&gt;</code></dt>
-                <dd>Return the element at a given index (0-based).</dd>
-
-                <dt><code>map &lt;function&gt; &lt;list&gt;</code></dt>
-                <dd>Apply a function to every element in a list.</dd>
-
-                <dt><code>fold &lt;function&gt; &lt;initial&gt; &lt;list&gt;</code></dt>
-                <dd>Reduce a list to a single value using a curried binary function.</dd>
-            </dl>
-        </div>
-        </div>
+        <HelpPage />
     {:else}
     <div class="content">
         <aside class="editor-pane">
@@ -578,67 +452,6 @@ show [kneePitch]`,
 
     .dropdown-item:hover {
         background: #F5F0E4;
-    }
-
-    .help-page {
-        flex: 1;
-        overflow-y: auto;
-    }
-
-    .help-content {
-        max-width: 720px;
-        margin: 0 auto;
-        padding: 32px;
-    }
-
-    .help-content h2 {
-        margin: 0 0 20px 0;
-        font-size: 18px;
-    }
-
-    .help-content h3 {
-        margin: 24px 0 8px 0;
-        font-size: 15px;
-        color: #555;
-        border-bottom: 1px solid #D5D0C4;
-        padding-bottom: 4px;
-    }
-
-    .help-content dl {
-        margin: 0;
-    }
-
-    .help-content dt {
-        margin-top: 10px;
-        font-weight: bold;
-    }
-
-    .help-content dt code {
-        background: #F5F0E4;
-        padding: 2px 6px;
-        border-radius: 3px;
-        font-size: 13px;
-        font-family: 'IBM Plex Mono', monospace;
-    }
-
-    .help-content dd {
-        margin: 2px 0 0 20px;
-        color: #666;
-        line-height: 1.5;
-        font-size: 13px;
-    }
-
-    .help-content dd code {
-        background: #F5F0E4;
-        padding: 1px 4px;
-        border-radius: 2px;
-        font-size: 12px;
-        font-family: 'IBM Plex Mono', monospace;
-    }
-
-    .help-content p {
-        color: #666;
-        line-height: 1.6;
     }
 
     .content {
