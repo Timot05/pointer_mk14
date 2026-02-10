@@ -200,14 +200,14 @@ tz -0.1 pop; dup
 let pistonRefRight = ty -0.02 pop
 let pistonRefLeft = ty 0.02 pop
 
-three_dof_rotation pistonRefRight
+rxyz pistonRefRight
 let pistonRightOp = tzfree pop
-two_dof_rotation pistonRightOp
+rxy pistonRightOp
 collapse calfPistonArrivalRight pop
 
-three_dof_rotation pistonRefLeft
+rxyz pistonRefLeft
 let pistonleftOp = tzfree pop
-two_dof_rotation pistonleftOp
+rxy pistonleftOp
 collapse calfPistonArrivalLeft pop
 
 // patella tibia attach point
@@ -246,6 +246,43 @@ show [kneePitch]
 let kneePitch = -0.4
 solve ()
 show [kneePitch]`,
+        },
+        {
+            name: 'Hand',
+            code: `let BodyLast = fun oneFn twoFn someList ->
+    rev someList
+    drop 1 pop
+    rev pop
+    oneFn pop
+    last someList
+    twoFn pop
+end
+
+let phalange_angle = 0
+
+let fingerLocs = [tx 0.098 >> ty 0.028; tx 0.1; tx 0.095 >> ty -0.025; tx 0.085 >> ty -0.05; tx 0.05 >> ty 0.04 >> rz 0.849]
+let sectionLength = ry phalange_angle >> tx 0.03
+let trapLength = rz -0.319 >> tx 0.02
+let yawLength = tx 0.004
+
+let makeFinger = fun atPos ->
+    cons yawLength (repeat 3 sectionLength)
+    scan app pop atPos
+end
+
+let makeThumb = fun atPos ->
+    [trapLength, sectionLength]
+    scan app pop atPos
+end
+
+let makeHand = fun atPos ->
+    map (app atPos) fingerLocs
+    BodyLast (map makeFinger) makeThumb pop
+end
+
+makeHand origin
+
+show [phalange_angle]`,
         },
     ];
 

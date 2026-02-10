@@ -89,10 +89,10 @@ zip_with pop pop // use all the drills on all the holes</code></pre>
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">linear_translation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;distance&gt; &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along a custom axis <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">[x, y, z]</code> by a given distance. Curried — can be partially applied.</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">two_dof_translation &lt;pose&gt;</code></dt>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txy &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply two free-variable translations (2 degrees of freedom).</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">three_dof_translation &lt;pose&gt;</code></dt>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txyz &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply three free-variable translations (3 degrees of freedom).</dd>
     </dl>
 
@@ -119,10 +119,10 @@ zip_with pop pop // use all the drills on all the holes</code></pre>
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">one_dof_rotation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around a custom axis <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">[x, y, z]</code> with a free angle variable. Curried.</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">two_dof_rotation &lt;pose&gt;</code></dt>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxy &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply two free-variable rotations (2 degrees of freedom).</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">three_dof_rotation &lt;pose&gt;</code></dt>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxyz &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply three free-variable rotations (full 3-DOF rotation).</dd>
     </dl>
 

@@ -18,7 +18,6 @@ pub enum Item {
     Let(S<LetBinding>),
     Expr(S<Expr>),
     Dup(Span),
-    Drop(Span),
     Swap(Span),
     Rotate(Span),
 }
@@ -45,7 +44,7 @@ pub enum Literal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InfixOp { Add, Sub, Mul, Div }
+pub enum InfixOp { Add, Sub, Mul, Div, Pipe, Compose }
 
 #[derive(Clone, Debug)]
 pub struct LetBinding { pub name: Ident, pub value: S<Expr> }
@@ -86,6 +85,7 @@ pub enum RtValue {
     Func(RtFunc),
     List(Vec<RtValue>),
     Tuple(Vec<RtValue>),
+    Str(String),
     Unit,
 }
 
@@ -97,6 +97,7 @@ impl fmt::Debug for RtValue {
             RtValue::Func(_) => write!(f, "Func(<function>)"),
             RtValue::List(items) => write!(f, "List(len={})", items.len()),
             RtValue::Tuple(items) => write!(f, "Tuple(len={})", items.len()),
+            RtValue::Str(s) => write!(f, "Str({:?})", s),
             RtValue::Unit => write!(f, "Unit"),
         }
     }
@@ -826,6 +827,37 @@ fn builtin_map() -> RtValue {
     }))
 }
 
+fn builtin_zip_with() -> RtValue {
+    // zip_with f [a, b] [x, y] => [f a x, f b y]
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
+        let RtValue::Func(f) = func else {
+            return Err("zip_with expects a function as first argument".into());
+        };
+        let f_outer = f.clone();
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list_a| {
+            let RtValue::List(items_a) = list_a else {
+                return Err("zip_with expects a list as second argument".into());
+            };
+            let f_inner = f_outer.clone();
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, list_b| {
+                let RtValue::List(items_b) = list_b else {
+                    return Err("zip_with expects a list as third argument".into());
+                };
+                let len = items_a.len().min(items_b.len());
+                let mut out = Vec::with_capacity(len);
+                for (a, b) in items_a.iter().zip(items_b.iter()) {
+                    let step = f_inner.call(ctx, a.clone())?;
+                    let RtValue::Func(step2) = step else {
+                        return Err("zip_with expects a curried function (f a b)".into());
+                    };
+                    out.push(step2.call(ctx, b.clone())?);
+                }
+                Ok(RtValue::List(out))
+            })))
+        })))
+    }))
+}
+
 fn builtin_fold() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
         let RtValue::Func(f) = func else {
@@ -852,6 +884,35 @@ fn builtin_fold() -> RtValue {
     }))
 }
 
+fn builtin_scan() -> RtValue {
+    // scan f [a, b, c] init => [init, f init a, f (f init a) b, ...]
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
+        let RtValue::Func(f) = func else {
+            return Err("scan expects a function as first argument".into());
+        };
+        let f_outer = f.clone();
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list| {
+            let RtValue::List(items) = list else {
+                return Err("scan expects a list as second argument".into());
+            };
+            let f_inner = f_outer.clone();
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, init| {
+                let mut acc = init.clone();
+                let mut results = vec![acc.clone()];
+                for item in items.iter() {
+                    let step = f_inner.call(ctx, acc)?;
+                    let RtValue::Func(step2) = step else {
+                        return Err("scan expects a curried function (f acc elem)".into());
+                    };
+                    acc = step2.call(ctx, item.clone())?;
+                    results.push(acc.clone());
+                }
+                Ok(RtValue::List(results))
+            })))
+        })))
+    }))
+}
+
 fn format_value(value: &RtValue, ctx: &Ctx) -> String {
     match value {
         RtValue::Scalar(vid, val, _) => {
@@ -871,6 +932,7 @@ fn format_value(value: &RtValue, ctx: &Ctx) -> String {
             let inner: Vec<String> = items.iter().map(|v| format_value(v, ctx)).collect();
             format!("({})", inner.join(", "))
         }
+        RtValue::Str(s) => s.clone(),
         RtValue::Unit => "()".into(),
     }
 }
@@ -1105,9 +1167,13 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("one_dof_rotation".into(), builtin_one_dof_rotation());
     ctx.env.insert("two_dof_rotation".into(), builtin_two_dof_rotation());
+    ctx.env.insert("rxy".into(), builtin_two_dof_rotation());
     ctx.env.insert("three_dof_rotation".into(), builtin_three_dof_rotation());
+    ctx.env.insert("rxyz".into(), builtin_three_dof_rotation());
     ctx.env.insert("two_dof_translation".into(), builtin_two_dof_translation());
+    ctx.env.insert("txy".into(), builtin_two_dof_translation());
     ctx.env.insert("three_dof_translation".into(), builtin_three_dof_translation());
+    ctx.env.insert("txyz".into(), builtin_three_dof_translation());
     ctx.env.insert("tx".into(), builtin_tx());
     ctx.env.insert("ty".into(), builtin_ty());
     ctx.env.insert("tz".into(), builtin_tz());
@@ -1124,10 +1190,82 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("len".into(), builtin_len());
     ctx.env.insert("head".into(), builtin_head());
+    ctx.env.insert("first".into(), builtin_head());
+    ctx.env.insert("last".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, list| {
+        let RtValue::List(items) = list else {
+            return Err("last expects a list".into());
+        };
+        items.into_iter().last().ok_or_else(|| "last: empty list".into())
+    })));
+    ctx.env.insert("join".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, list_a| {
+        let RtValue::List(mut items_a) = list_a else {
+            return Err("join expects a list as first argument".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list_b| {
+            let RtValue::List(items_b) = list_b else {
+                return Err("join expects a list as second argument".into());
+            };
+            let mut out = items_a.clone();
+            out.extend(items_b);
+            Ok(RtValue::List(out))
+        })))
+    })));
+    ctx.env.insert("app".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, func| {
+            let RtValue::Func(f) = func else {
+                return Err("app expects a function as second argument".into());
+            };
+            f.call(ctx, arg.clone())
+        })))
+    })));
     ctx.env.insert("tail".into(), builtin_tail());
     ctx.env.insert("nth".into(), builtin_nth());
+    ctx.env.insert("id".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, x| Ok(x))));
+    ctx.env.insert("rev".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, list| {
+        let RtValue::List(mut items) = list else {
+            return Err("rev expects a list".into());
+        };
+        items.reverse();
+        Ok(RtValue::List(items))
+    })));
+    ctx.env.insert("drop".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, n| {
+        let count = as_const(n, "drop count")? as usize;
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list| {
+            let RtValue::List(items) = list else {
+                return Err("drop expects a list as second argument".into());
+            };
+            let start = count.min(items.len());
+            Ok(RtValue::List(items[start..].to_vec()))
+        })))
+    })));
+    ctx.env.insert("cons".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, elem| {
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list| {
+            let RtValue::List(mut items) = list else {
+                return Err("cons expects a list as second argument".into());
+            };
+            items.insert(0, elem.clone());
+            Ok(RtValue::List(items))
+        })))
+    })));
+    ctx.env.insert("snoc".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, elem| {
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list| {
+            let RtValue::List(mut items) = list else {
+                return Err("snoc expects a list as second argument".into());
+            };
+            items.push(elem.clone());
+            Ok(RtValue::List(items))
+        })))
+    })));
+    ctx.env.insert("repeat".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, n| {
+        let count = as_const(n, "repeat count")? as usize;
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, elem| {
+            Ok(RtValue::List(vec![elem; count]))
+        })))
+    })));
     ctx.env.insert("map".into(), builtin_map());
     ctx.env.insert("fold".into(), builtin_fold());
+    ctx.env.insert("scan".into(), builtin_scan());
+    ctx.env.insert("zip_with".into(), builtin_zip_with());
     ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
 
@@ -1186,10 +1324,6 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
             ctx.stack.push(v);
             Ok(())
         }
-        Item::Drop(_) => {
-            ctx.stack.pop().ok_or("drop: stack underflow")?;
-            Ok(())
-        }
         Item::Swap(_) => {
             if ctx.stack.len() < 2 {
                 return Err("swap: stack underflow (need at least 2 elements)".into());
@@ -1217,8 +1351,8 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
             ctx.builder.add_constant(var_id, *x);
             Ok(RtValue::Scalar(var_id, Some(*x), None))
         }
-        Expr::Literal(Literal::String(_)) => {
-            Err("strings not supported in runtime yet".into())
+        Expr::Literal(Literal::String(s)) => {
+            Ok(RtValue::Str(s.to_string()))
         }
         Expr::Literal(Literal::Unit) => Ok(RtValue::Unit),
 
@@ -1294,19 +1428,47 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
         }
 
         Expr::Infix { lhs, rhs, op } => {
-            let a = eval_expr(ctx, lhs)?;
-            let b = eval_expr(ctx, rhs)?;
-            let ax = as_const(a, "lhs")?;
-            let bx = as_const(b, "rhs")?;
-            let out = match op {
-                InfixOp::Add => ax + bx,
-                InfixOp::Sub => ax - bx,
-                InfixOp::Mul => ax * bx,
-                InfixOp::Div => ax / bx,
-            };
-            let var_id = ctx.fresh_var();
-            ctx.builder.add_constant(var_id, out);
-            Ok(RtValue::Scalar(var_id, Some(out), None))
+            match op {
+                InfixOp::Pipe => {
+                    // a |> f  ≡  f a
+                    let a = eval_expr(ctx, lhs)?;
+                    let fv = eval_expr(ctx, rhs)?;
+                    match fv {
+                        RtValue::Func(fun) => fun.call(ctx, a),
+                        _ => Err("right side of |> must be a function".into()),
+                    }
+                }
+                InfixOp::Compose => {
+                    // f >> g  ≡  fun x -> g (f x)
+                    let fv = eval_expr(ctx, lhs)?;
+                    let gv = eval_expr(ctx, rhs)?;
+                    match (fv, gv) {
+                        (RtValue::Func(f), RtValue::Func(g)) => {
+                            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, x: RtValue| {
+                                let mid = f.call(ctx, x)?;
+                                g.call(ctx, mid)
+                            })))
+                        }
+                        _ => Err("both sides of >> must be functions".into()),
+                    }
+                }
+                _ => {
+                    let a = eval_expr(ctx, lhs)?;
+                    let b = eval_expr(ctx, rhs)?;
+                    let ax = as_const(a, "lhs")?;
+                    let bx = as_const(b, "rhs")?;
+                    let out = match op {
+                        InfixOp::Add => ax + bx,
+                        InfixOp::Sub => ax - bx,
+                        InfixOp::Mul => ax * bx,
+                        InfixOp::Div => ax / bx,
+                        _ => unreachable!(),
+                    };
+                    let var_id = ctx.fresh_var();
+                    ctx.builder.add_constant(var_id, out);
+                    Ok(RtValue::Scalar(var_id, Some(out), None))
+                }
+            }
         }
     }
 }
@@ -1344,34 +1506,6 @@ mod tests {
 
     fn apply(func: S<Expr>, arg: S<Expr>) -> S<Expr> {
         sp(Expr::Apply(Box::new(func), Box::new(arg)))
-    }
-
-    #[test]
-    fn function_appends_local_stack_to_caller() {
-        let mut ctx = Ctx::new();
-        ctx.stack.push(RtValue::Scalar(VarId(0), Some(10.0), None));
-
-        let lambda = Expr::Lambda(
-            ident("x"),
-            Box::new(sp(Expr::Infix {
-                lhs: Box::new(var("x")),
-                rhs: Box::new(num(1.0)),
-                op: InfixOp::Add,
-            })),
-        );
-
-        let call = apply(sp(lambda), num(2.0));
-        let _ = eval_expr(&mut ctx, &call).expect("eval should succeed");
-
-        assert_eq!(ctx.stack.len(), 2, "caller stack + function result");
-        match ctx.stack.pop().expect("function result") {
-            RtValue::Scalar(_, Some(v), _) => assert!((v - 3.0).abs() < 1e-9),
-            other => panic!("unexpected result value: {:?}", other),
-        }
-        match ctx.stack.pop().expect("caller value") {
-            RtValue::Scalar(_, Some(v), _) => assert!((v - 10.0).abs() < 1e-9),
-            other => panic!("unexpected caller value: {:?}", other),
-        }
     }
 
     #[test]

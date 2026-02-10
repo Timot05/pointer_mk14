@@ -230,11 +230,7 @@ impl Parser {
                 self.next(); // consume 'dup'
                 Some(Item::Dup(span))
             }
-            Token::Drop => {
-                let span = self.get_token_span();
-                self.next(); // consume 'drop'
-                Some(Item::Drop(span))
-            }
+            // "drop" is now a builtin function, parsed as an expression
             Token::Swap => {
                 let span = self.get_token_span();
                 self.next(); // consume 'swap'
@@ -289,7 +285,37 @@ impl Parser {
 
 
     fn parse_expr(&mut self) -> Option<Expr> {
-        self.parse_application()
+        self.parse_pipe_expr()
+    }
+
+    // Parse pipe (|>) and compose (>>) operators — lowest precedence above semicolons
+    fn parse_pipe_expr(&mut self) -> Option<Expr> {
+        let start = self.get_token_span().start;
+        let mut left = self.parse_application()?;
+        let mut left_end = self.get_current_span().end;
+
+        loop {
+            let op = match self.peek() {
+                Some(Token::Pipe) => InfixOp::Pipe,
+                Some(Token::Compose) => InfixOp::Compose,
+                _ => break,
+            };
+            self.next(); // consume |> or >>
+            self.skip_newlines();
+            let right_start = self.get_token_span().start;
+            let right = self.parse_application()?;
+            let right_end = self.get_current_span().end;
+            let left_span = Span { start, end: left_end };
+            let right_span = Span { start: right_start, end: right_end };
+            left = Expr::Infix {
+                op,
+                lhs: Box::new(S { node: left, span: left_span }),
+                rhs: Box::new(S { node: right, span: right_span }),
+            };
+            left_end = right_end;
+        }
+
+        Some(left)
     }
     
     // Helper: check if a token can start an expression atom
@@ -319,13 +345,16 @@ impl Parser {
         loop {
             match self.peek() {
                 Some(&Token::Semicolon) |
+                Some(&Token::Comma) |
                 Some(&Token::End) |
                 Some(&Token::RightParen) |
                 Some(&Token::RightBrace) |
                 Some(&Token::RightBracket) |
                 Some(&Token::Equals) |
                 Some(&Token::Arrow) |
-                Some(&Token::Newline) => break,  // Stop at newlines
+                Some(&Token::Newline) |
+                Some(&Token::Pipe) |
+                Some(&Token::Compose) => break,  // Stop at separators, newlines and pipe/compose
 
                 // Stop at item-starters at top-level
                 Some(&Token::Let) |
@@ -334,7 +363,6 @@ impl Parser {
                 Some(&Token::Open) |
                 Some(&Token::Publish) |
                 Some(&Token::Dup) |
-                Some(&Token::Drop) |
                 Some(&Token::Swap) |
                 Some(&Token::Rotate) => break,
 
@@ -473,7 +501,7 @@ impl Parser {
                     }
 
                     let start_span = self.get_current_span();
-                    let expr = self.parse_binary_expr()?;
+                    let expr = self.parse_pipe_expr()?;
                     let end_span = self.get_current_span();
                     items.push(S { node: expr, span: Span { start: start_span.start, end: end_span.end } });
 
@@ -785,7 +813,7 @@ mod tests {
 
     #[test]
     fn test_parse_list_literal() {
-        let input = "let xs = [1 2 3]";
+        let input = "let xs = [1, 2, 3]";
         let result = parse(input);
         assert!(result.is_ok());
         let program = result.unwrap();

@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn resolve_with_empty_config_returns_valid_nodes() {
-        let source = "tx 0.1 origin\nshow ()";
+        let source = "tx 0.1 origin\nshow []";
         let program = crate::dsl_parser::parse(source).unwrap();
         let (sections, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn resolve_with_changed_value_produces_different_transforms() {
-        let source = "tx 0.1 origin\nshow ()";
+        let source = "tx 0.1 origin\nshow []";
         let program = crate::dsl_parser::parse(source).unwrap();
         let (_, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
@@ -471,7 +471,7 @@ let pistonOp = tzfree pop
 two_dof_rotation pistonOp
 collapse arrival pop
 solve ()
-show ()
+show []
 "#;
         let program = crate::dsl_parser::parse(source).unwrap();
         let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
