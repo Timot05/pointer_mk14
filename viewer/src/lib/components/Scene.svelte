@@ -1,6 +1,6 @@
 <script>
     import { T, useThrelte } from '@threlte/core'
-    import { OrbitControls, Gizmo, Text, Grid, Suspense, useGltf, InstancedMeshes, TransformControls, interactivity, useCursor } from '@threlte/extras'
+    import { OrbitControls, Gizmo, Text, Suspense, useGltf, InstancedMeshes, TransformControls, interactivity, useCursor } from '@threlte/extras'
     import { GLTF } from '@threlte/extras'
     import { cameraPosition as sharedCameraPosition, cameraTarget as sharedCameraTarget } from '../stores/cameraStore.js'
     import { Vector3, Quaternion, Raycaster, Vector2, Matrix4 } from 'three'
@@ -582,18 +582,8 @@
     </OrbitControls>
 </T.PerspectiveCamera>
 
-<!-- Background and Grid -->
+<!-- Background -->
 <T.Color attach="background" args={["#E8E4D8"]} />
-<Grid 
-    position={[0, 0, 0]}
-    cellColor="#2a2f3d"
-    sectionColor="#3b4152"
-    cellSize={0.1}
-    sectionSize={1}
-    fadeDistance={10}
-    fadeStrength={1}
-    
-/>
 
 <!-- Lights -->
 <T.AmbientLight intensity={0.45} />

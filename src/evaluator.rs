@@ -853,6 +853,37 @@ fn builtin_fold() -> RtValue {
     }))
 }
 
+fn format_value(value: &RtValue, ctx: &Ctx) -> String {
+    match value {
+        RtValue::Scalar(vid, val, _) => {
+            let resolved = val.or_else(|| ctx.last_solved.get(vid).copied());
+            match resolved {
+                Some(v) => format!("{}", v),
+                None => "?".into(),
+            }
+        }
+        RtValue::Pose(id) => format!("pose({:?})", id),
+        RtValue::Func(_) => "<function>".into(),
+        RtValue::List(items) => {
+            let inner: Vec<String> = items.iter().map(|v| format_value(v, ctx)).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        RtValue::Tuple(items) => {
+            let inner: Vec<String> = items.iter().map(|v| format_value(v, ctx)).collect();
+            format!("({})", inner.join(", "))
+        }
+        RtValue::Unit => "()".into(),
+    }
+}
+
+fn builtin_printfn() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        let text = format_value(&value, ctx);
+        ctx.sections.push(OutputSection::Text { content: text });
+        Ok(RtValue::Unit)
+    }))
+}
+
 fn builtin_solve() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         match value {
@@ -1098,6 +1129,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("nth".into(), builtin_nth());
     ctx.env.insert("map".into(), builtin_map());
     ctx.env.insert("fold".into(), builtin_fold());
+    ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
 
     ctx

@@ -21,13 +21,5 @@ export default defineConfig({
       '/model': 'http://localhost:2014',
     }
   },
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          'monaco-editor': ['monaco-editor']
-        }
-      }
-    }
-  }
+  build: {}
 })

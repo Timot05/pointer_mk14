@@ -250,10 +250,12 @@ show [kneePitch]`,
 
     function loadExample(code: string) {
         loadDropdownOpen = false;
-        page = 'main';
         modelConfigs = {};
         configVersion = 0;
-        if (editorRef) {
+        if (page !== 'main') {
+            initialCode = code;
+            page = 'main';
+        } else if (editorRef) {
             editorRef.setCode(code);
         }
     }
@@ -317,8 +319,132 @@ show [kneePitch]`,
     </header>
     {#if page === 'help'}
         <div class="help-page">
-            <h2>Help</h2>
-            <p>Documentation coming soon.</p>
+        <div class="help-content">
+            <h2>Functions</h2>
+
+            <h3>Origin</h3>
+            <dl>
+                <dt><code>origin</code></dt>
+                <dd>The root reference frame. Starting point for all kinematic chains. Also aliased as <code>ori</code>.</dd>
+            </dl>
+
+            <h3>Translation</h3>
+            <dl>
+                <dt><code>tx &lt;distance&gt; &lt;pose&gt;</code></dt>
+                <dd>Translate along the X-axis by a fixed distance.</dd>
+
+                <dt><code>ty &lt;distance&gt; &lt;pose&gt;</code></dt>
+                <dd>Translate along the Y-axis by a fixed distance.</dd>
+
+                <dt><code>tz &lt;distance&gt; &lt;pose&gt;</code></dt>
+                <dd>Translate along the Z-axis by a fixed distance.</dd>
+
+                <dt><code>txfree &lt;pose&gt;</code></dt>
+                <dd>Translate along X with an automatically created free variable for the distance.</dd>
+
+                <dt><code>tyfree &lt;pose&gt;</code></dt>
+                <dd>Translate along Y with an automatically created free variable for the distance.</dd>
+
+                <dt><code>tzfree &lt;pose&gt;</code></dt>
+                <dd>Translate along Z with an automatically created free variable for the distance.</dd>
+
+                <dt><code>linear_translation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;distance&gt; &lt;pose&gt;</code></dt>
+                <dd>Translate along a custom axis <code>[x, y, z]</code> by a given distance. Curried — can be partially applied.</dd>
+
+                <dt><code>two_dof_translation &lt;pose&gt;</code></dt>
+                <dd>Apply two free-variable translations (2 degrees of freedom).</dd>
+
+                <dt><code>three_dof_translation &lt;pose&gt;</code></dt>
+                <dd>Apply three free-variable translations (3 degrees of freedom).</dd>
+            </dl>
+
+            <h3>Rotation</h3>
+            <dl>
+                <dt><code>rx &lt;angle&gt; &lt;pose&gt;</code></dt>
+                <dd>Rotate around the X-axis by a fixed angle (radians).</dd>
+
+                <dt><code>ry &lt;angle&gt; &lt;pose&gt;</code></dt>
+                <dd>Rotate around the Y-axis by a fixed angle (radians).</dd>
+
+                <dt><code>rz &lt;angle&gt; &lt;pose&gt;</code></dt>
+                <dd>Rotate around the Z-axis by a fixed angle (radians).</dd>
+
+                <dt><code>rxfree &lt;pose&gt;</code></dt>
+                <dd>Rotate around X with an automatically created free variable for the angle.</dd>
+
+                <dt><code>ryfree &lt;pose&gt;</code></dt>
+                <dd>Rotate around Y with an automatically created free variable for the angle.</dd>
+
+                <dt><code>rzfree &lt;pose&gt;</code></dt>
+                <dd>Rotate around Z with an automatically created free variable for the angle.</dd>
+
+                <dt><code>one_dof_rotation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;pose&gt;</code></dt>
+                <dd>Rotate around a custom axis <code>[x, y, z]</code> with a free angle variable. Curried.</dd>
+
+                <dt><code>two_dof_rotation &lt;pose&gt;</code></dt>
+                <dd>Apply two free-variable rotations (2 degrees of freedom).</dd>
+
+                <dt><code>three_dof_rotation &lt;pose&gt;</code></dt>
+                <dd>Apply three free-variable rotations (full 3-DOF rotation).</dd>
+            </dl>
+
+            <h3>Constraints &amp; Solving</h3>
+            <dl>
+                <dt><code>collapse &lt;target&gt; &lt;pose&gt;</code></dt>
+                <dd>Constrain two poses to meet at the same position. Used to close kinematic loops.</dd>
+
+                <dt><code>unknown ()</code></dt>
+                <dd>Create an explicit free variable. Shorthand: <code>?</code></dd>
+
+                <dt><code>solve ()</code></dt>
+                <dd>Run the constraint solver on the current system using gradient descent.</dd>
+
+                <dt><code>show &lt;[variables]&gt;</code></dt>
+                <dd>Solve and display the 3D model. Pass a list of named variables (e.g. <code>show [kneePitch]</code>) to make them interactive controls, or <code>show ()</code> for no controls.</dd>
+
+                <dt><code>printfn &lt;value&gt;</code></dt>
+                <dd>Print a value to the output. Works with scalars, lists, tuples, and poses.</dd>
+            </dl>
+
+            <h3>Stack Operations</h3>
+            <dl>
+                <dt><code>dup</code></dt>
+                <dd>Duplicate the top of the stack.</dd>
+
+                <dt><code>drop</code></dt>
+                <dd>Discard the top of the stack.</dd>
+
+                <dt><code>swap</code></dt>
+                <dd>Swap the top two stack elements.</dd>
+
+                <dt><code>rotate</code></dt>
+                <dd>Rotate the top three stack elements: <code>[a, b, c]</code> becomes <code>[c, a, b]</code>.</dd>
+
+                <dt><code>.</code></dt>
+                <dd>Pop the top of the stack (used inside expressions).</dd>
+            </dl>
+
+            <h3>List Operations</h3>
+            <dl>
+                <dt><code>len &lt;list&gt;</code></dt>
+                <dd>Return the number of elements in a list.</dd>
+
+                <dt><code>head &lt;list&gt;</code></dt>
+                <dd>Return the first element of a list.</dd>
+
+                <dt><code>tail &lt;list&gt;</code></dt>
+                <dd>Return all elements except the first.</dd>
+
+                <dt><code>nth &lt;list&gt; &lt;index&gt;</code></dt>
+                <dd>Return the element at a given index (0-based).</dd>
+
+                <dt><code>map &lt;function&gt; &lt;list&gt;</code></dt>
+                <dd>Apply a function to every element in a list.</dd>
+
+                <dt><code>fold &lt;function&gt; &lt;initial&gt; &lt;list&gt;</code></dt>
+                <dd>Reduce a list to a single value using a curried binary function.</dd>
+            </dl>
+        </div>
         </div>
     {:else}
     <div class="content">
@@ -341,18 +467,22 @@ show [kneePitch]`,
                     {#if section.controls.length > 0}
                         <div class="controls-strip">
                             {#each section.controls as v (v.id)}
+                                {@const isFree = v.status === 'free' || v.status === 'solved' || isToggledFree(section.id, v.id)}
                                 <div class="control-row">
-                                    <button
-                                        class="free-toggle"
-                                        class:active={v.status === 'free' || v.status === 'solved' || isToggledFree(section.id, v.id)}
-                                        on:click={() => toggleFreeVar(section.id, v.id)}
-                                        title="Toggle free variable"
-                                    >?</button>
                                     <span class="control-name">{v.name}</span>
                                     <span
                                         class="control-value"
-                                        on:mousedown={(e) => startDrag(section.id, v, e.clientX)}
+                                        class:disabled={isFree}
+                                        on:mousedown={(e) => { if (!isFree) startDrag(section.id, v, e.clientX); }}
                                     >{v.value.toFixed(4)}</span>
+                                    <label class="free-toggle" title="Unknown (let the solver decide)">
+                                        <input
+                                            type="checkbox"
+                                            checked={isFree}
+                                            on:change={() => toggleFreeVar(section.id, v.id)}
+                                        />
+                                        <span>?</span>
+                                    </label>
                                 </div>
                             {/each}
                         </div>
@@ -380,7 +510,7 @@ show [kneePitch]`,
         display: flex;
         flex-direction: column;
         height: 100vh;
-        font-family: monospace;
+        font-family: 'IBM Plex Sans', sans-serif;
         background: #FEFCF3;
         color: #333;
     }
@@ -400,10 +530,11 @@ show [kneePitch]`,
         font-weight: bold;
         cursor: pointer;
         user-select: none;
+        color: #55775C;
     }
 
     .logo:hover {
-        color: #000;
+        color: #3d5a43;
     }
 
     nav {
@@ -451,16 +582,61 @@ show [kneePitch]`,
 
     .help-page {
         flex: 1;
-        padding: 32px;
         overflow-y: auto;
     }
 
-    .help-page h2 {
-        margin: 0 0 16px 0;
+    .help-content {
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 32px;
+    }
+
+    .help-content h2 {
+        margin: 0 0 20px 0;
         font-size: 18px;
     }
 
-    .help-page p {
+    .help-content h3 {
+        margin: 24px 0 8px 0;
+        font-size: 15px;
+        color: #555;
+        border-bottom: 1px solid #D5D0C4;
+        padding-bottom: 4px;
+    }
+
+    .help-content dl {
+        margin: 0;
+    }
+
+    .help-content dt {
+        margin-top: 10px;
+        font-weight: bold;
+    }
+
+    .help-content dt code {
+        background: #F5F0E4;
+        padding: 2px 6px;
+        border-radius: 3px;
+        font-size: 13px;
+        font-family: 'IBM Plex Mono', monospace;
+    }
+
+    .help-content dd {
+        margin: 2px 0 0 20px;
+        color: #666;
+        line-height: 1.5;
+        font-size: 13px;
+    }
+
+    .help-content dd code {
+        background: #F5F0E4;
+        padding: 1px 4px;
+        border-radius: 2px;
+        font-size: 12px;
+        font-family: 'IBM Plex Mono', monospace;
+    }
+
+    .help-content p {
         color: #666;
         line-height: 1.6;
     }
@@ -488,7 +664,7 @@ show [kneePitch]`,
         margin: 0 0 12px 0;
         white-space: pre-wrap;
         word-wrap: break-word;
-        font-family: monospace;
+        font-family: 'IBM Plex Mono', monospace;
         font-size: 13px;
         line-height: 1.5;
     }
@@ -532,26 +708,19 @@ show [kneePitch]`,
     }
 
     .free-toggle {
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: 1px solid #999;
-        border-radius: 3px;
-        background: #FEFCF3;
-        color: #999;
-        font-size: 11px;
-        font-weight: bold;
-        cursor: pointer;
-        line-height: 1;
         display: flex;
         align-items: center;
-        justify-content: center;
+        gap: 3px;
+        cursor: pointer;
+        font-size: 11px;
+        color: #999;
+        user-select: none;
     }
 
-    .free-toggle.active {
-        background: #333;
-        color: #FEFCF3;
-        border-color: #333;
+    .free-toggle input {
+        margin: 0;
+        cursor: pointer;
+        accent-color: #80BE8C;
     }
 
     .control-name {
@@ -569,5 +738,14 @@ show [kneePitch]`,
 
     .control-value:hover {
         background: #E8E3D6;
+    }
+
+    .control-value.disabled {
+        color: #bbb;
+        cursor: default;
+    }
+
+    .control-value.disabled:hover {
+        background: transparent;
     }
 </style>
