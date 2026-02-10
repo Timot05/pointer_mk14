@@ -14,6 +14,13 @@ export default defineConfig({
   define: {
     global: 'globalThis',
   },
+  server: {
+    proxy: {
+      '/eval': 'http://localhost:2014',
+      '/output': 'http://localhost:2014',
+      '/model': 'http://localhost:2014',
+    }
+  },
   build: {
     rollupOptions: {
       output: {

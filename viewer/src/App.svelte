@@ -72,7 +72,7 @@
         updateInFlight[modelId] = true;
         try {
             const config = getConfig(modelId);
-            const response = await fetch(`http://localhost:2014/model/${modelId}`, {
+            const response = await fetch(`/model/${modelId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(config),
@@ -262,7 +262,7 @@ show [kneePitch]`,
         modelConfigs = {};
         configVersion = 0;
         try {
-            const response = await fetch('http://localhost:2014/eval', {
+            const response = await fetch('/eval', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ code }),

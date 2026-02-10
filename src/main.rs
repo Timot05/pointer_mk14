@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
+use tower_http::services::ServeDir;
 
 use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_sections;
@@ -114,12 +115,14 @@ async fn main() {
         .route("/eval", post(post_eval))
         .route("/model/:id", post(post_model))
         .layer(CorsLayer::permissive())
-        .with_state(state);
+        .with_state(state)
+        .fallback_service(ServeDir::new("static"));
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:2014")
+    let port = std::env::var("PORT").unwrap_or_else(|_| "2014".to_string());
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
         .await
-        .expect("Failed to bind to port 2014");
+        .expect("Failed to bind");
 
-    tracing::info!("Server listening on http://localhost:2014");
+    tracing::info!("Server listening on http://localhost:{}", port);
     axum::serve(listener, app).await.unwrap();
 }
