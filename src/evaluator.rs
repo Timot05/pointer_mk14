@@ -662,7 +662,6 @@ fn builtin_show() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         // Extract control variable IDs from the argument
         let control_var_ids: Vec<(VarId, String)> = match value {
-            RtValue::Unit => vec![],
             RtValue::List(items) => {
                 let mut ids = Vec::new();
                 for item in items {
@@ -674,13 +673,13 @@ fn builtin_show() -> RtValue {
                             return Err("show: list items must be named variables (use `let name = ...`)".into());
                         }
                         _ => {
-                            return Err("show expects () or a list of scalar variables".into());
+                            return Err("show expects a list of scalar variables".into());
                         }
                     }
                 }
                 ids
             }
-            _ => return Err("show expects () or a list of variables".into()),
+            _ => return Err("show expects a list, e.g. `show []` or `show [x, y]`".into()),
         };
 
         // 1. Snapshot the current system state
@@ -850,6 +849,37 @@ fn builtin_fold() -> RtValue {
                 Ok(acc)
             })))
         })))
+    }))
+}
+
+fn format_value(value: &RtValue, ctx: &Ctx) -> String {
+    match value {
+        RtValue::Scalar(vid, val, _) => {
+            let resolved = val.or_else(|| ctx.last_solved.get(vid).copied());
+            match resolved {
+                Some(v) => format!("{}", v),
+                None => "?".into(),
+            }
+        }
+        RtValue::Pose(id) => format!("pose({:?})", id),
+        RtValue::Func(_) => "<function>".into(),
+        RtValue::List(items) => {
+            let inner: Vec<String> = items.iter().map(|v| format_value(v, ctx)).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        RtValue::Tuple(items) => {
+            let inner: Vec<String> = items.iter().map(|v| format_value(v, ctx)).collect();
+            format!("({})", inner.join(", "))
+        }
+        RtValue::Unit => "()".into(),
+    }
+}
+
+fn builtin_printfn() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        let text = format_value(&value, ctx);
+        ctx.sections.push(OutputSection::Text { content: text });
+        Ok(RtValue::Unit)
     }))
 }
 
@@ -1098,6 +1128,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("nth".into(), builtin_nth());
     ctx.env.insert("map".into(), builtin_map());
     ctx.env.insert("fold".into(), builtin_fold());
+    ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
 
     ctx

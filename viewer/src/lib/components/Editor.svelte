@@ -17,6 +17,10 @@
         });
     }
 
+    export function getCode(): string {
+        return view?.state.doc.toString() ?? '';
+    }
+
     const setHighlight = StateEffect.define<{ from: number; to: number }[] | null>();
 
     const highlightField = StateField.define({
@@ -105,6 +109,10 @@
             state,
             parent: container,
         });
+
+        if (initialCode) {
+            onEval(initialCode);
+        }
     });
 
     $: if (view) {

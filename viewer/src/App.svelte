@@ -1,6 +1,7 @@
 <script lang="ts">
     import ThrelteViewer from './lib/components/ThrelteViewer.svelte';
     import Editor from './lib/components/Editor.svelte';
+    import HelpPage from './lib/components/HelpPage.svelte';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -156,7 +157,7 @@
         {
             name: 'Simple translation',
             code: `tx 0.1 origin
-show ()`,
+show []`,
         },
         {
             name: 'Rotation chain',
@@ -165,7 +166,7 @@ rx angle origin
 tz 0.2 pop
 ry angle pop
 tz 0.2 pop
-show ()`,
+show []`,
         },
         {
             name: 'Robot leg',
@@ -250,10 +251,12 @@ show [kneePitch]`,
 
     function loadExample(code: string) {
         loadDropdownOpen = false;
-        page = 'main';
         modelConfigs = {};
         configVersion = 0;
-        if (editorRef) {
+        if (page !== 'main') {
+            initialCode = code;
+            page = 'main';
+        } else if (editorRef) {
             editorRef.setCode(code);
         }
     }
@@ -312,14 +315,11 @@ show [kneePitch]`,
                     </div>
                 {/if}
             </div>
-            <span class="nav-link" on:click={() => { page = 'help'; loadDropdownOpen = false; }}>Help</span>
+            <span class="nav-link" on:click={() => { if (editorRef) initialCode = editorRef.getCode(); page = 'help'; loadDropdownOpen = false; }}>Help</span>
         </nav>
     </header>
     {#if page === 'help'}
-        <div class="help-page">
-            <h2>Help</h2>
-            <p>Documentation coming soon.</p>
-        </div>
+        <HelpPage />
     {:else}
     <div class="content">
         <aside class="editor-pane">
@@ -341,18 +341,22 @@ show [kneePitch]`,
                     {#if section.controls.length > 0}
                         <div class="controls-strip">
                             {#each section.controls as v (v.id)}
+                                {@const isFree = v.status === 'free' || v.status === 'solved' || isToggledFree(section.id, v.id)}
                                 <div class="control-row">
-                                    <button
-                                        class="free-toggle"
-                                        class:active={v.status === 'free' || v.status === 'solved' || isToggledFree(section.id, v.id)}
-                                        on:click={() => toggleFreeVar(section.id, v.id)}
-                                        title="Toggle free variable"
-                                    >?</button>
                                     <span class="control-name">{v.name}</span>
                                     <span
                                         class="control-value"
-                                        on:mousedown={(e) => startDrag(section.id, v, e.clientX)}
+                                        class:disabled={isFree}
+                                        on:mousedown={(e) => { if (!isFree) startDrag(section.id, v, e.clientX); }}
                                     >{v.value.toFixed(4)}</span>
+                                    <label class="free-toggle" title="Unknown (let the solver decide)">
+                                        <input
+                                            type="checkbox"
+                                            checked={isFree}
+                                            on:change={() => toggleFreeVar(section.id, v.id)}
+                                        />
+                                        <span>?</span>
+                                    </label>
                                 </div>
                             {/each}
                         </div>
@@ -380,7 +384,7 @@ show [kneePitch]`,
         display: flex;
         flex-direction: column;
         height: 100vh;
-        font-family: monospace;
+        font-family: 'IBM Plex Sans', sans-serif;
         background: #FEFCF3;
         color: #333;
     }
@@ -400,10 +404,11 @@ show [kneePitch]`,
         font-weight: bold;
         cursor: pointer;
         user-select: none;
+        color: #55775C;
     }
 
     .logo:hover {
-        color: #000;
+        color: #3d5a43;
     }
 
     nav {
@@ -449,22 +454,6 @@ show [kneePitch]`,
         background: #F5F0E4;
     }
 
-    .help-page {
-        flex: 1;
-        padding: 32px;
-        overflow-y: auto;
-    }
-
-    .help-page h2 {
-        margin: 0 0 16px 0;
-        font-size: 18px;
-    }
-
-    .help-page p {
-        color: #666;
-        line-height: 1.6;
-    }
-
     .content {
         display: flex;
         flex: 1;
@@ -488,7 +477,7 @@ show [kneePitch]`,
         margin: 0 0 12px 0;
         white-space: pre-wrap;
         word-wrap: break-word;
-        font-family: monospace;
+        font-family: 'IBM Plex Mono', monospace;
         font-size: 13px;
         line-height: 1.5;
     }
@@ -532,26 +521,19 @@ show [kneePitch]`,
     }
 
     .free-toggle {
-        width: 18px;
-        height: 18px;
-        padding: 0;
-        border: 1px solid #999;
-        border-radius: 3px;
-        background: #FEFCF3;
-        color: #999;
-        font-size: 11px;
-        font-weight: bold;
-        cursor: pointer;
-        line-height: 1;
         display: flex;
         align-items: center;
-        justify-content: center;
+        gap: 3px;
+        cursor: pointer;
+        font-size: 11px;
+        color: #999;
+        user-select: none;
     }
 
-    .free-toggle.active {
-        background: #333;
-        color: #FEFCF3;
-        border-color: #333;
+    .free-toggle input {
+        margin: 0;
+        cursor: pointer;
+        accent-color: #80BE8C;
     }
 
     .control-name {
@@ -569,5 +551,14 @@ show [kneePitch]`,
 
     .control-value:hover {
         background: #E8E3D6;
+    }
+
+    .control-value.disabled {
+        color: #bbb;
+        cursor: default;
+    }
+
+    .control-value.disabled:hover {
+        background: transparent;
     }
 </style>

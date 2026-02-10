@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::{
     extract::{Path, State},
     http::StatusCode,
-    response::Json,
+    response::{IntoResponse, Json},
     routing::{get, post},
     Router,
 };
+use axum_extra::extract::cookie::{Cookie, CookieJar};
+use rand::Rng;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::RwLock;
@@ -18,8 +21,44 @@ use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_sections;
 use pointer_mk14::output::{ModelSnapshot, OutputSection, RuntimeConfig};
 
-type Sections = Arc<RwLock<Vec<OutputSection>>>;
-type ModelSnapshots = Arc<RwLock<HashMap<usize, ModelSnapshot>>>;
+struct Session {
+    sections: Vec<OutputSection>,
+    model_snapshots: HashMap<usize, ModelSnapshot>,
+    last_active: Instant,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            sections: Vec::new(),
+            model_snapshots: HashMap::new(),
+            last_active: Instant::now(),
+        }
+    }
+}
+
+type Sessions = Arc<RwLock<HashMap<String, Session>>>;
+
+fn generate_session_id() -> String {
+    let mut rng = rand::rng();
+    (0..16).map(|_| format!("{:02x}", rng.random::<u8>())).collect()
+}
+
+fn get_or_create_session_id(jar: &CookieJar) -> (String, bool) {
+    if let Some(cookie) = jar.get("sid") {
+        (cookie.value().to_string(), false)
+    } else {
+        (generate_session_id(), true)
+    }
+}
+
+fn session_cookie(jar: CookieJar, sid: &str, is_new: bool) -> CookieJar {
+    if is_new {
+        jar.add(Cookie::build(("sid", sid.to_string())).path("/"))
+    } else {
+        jar
+    }
+}
 
 fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnapshot>) {
     let program = match dsl_parser::parse(source) {
@@ -52,13 +91,20 @@ fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnap
 
 #[derive(Clone)]
 struct AppState {
-    sections: Sections,
-    model_snapshots: ModelSnapshots,
+    sessions: Sessions,
 }
 
-async fn get_output(State(state): State<AppState>) -> Json<Vec<OutputSection>> {
-    let sections = state.sections.read().await;
-    Json(sections.clone())
+async fn get_output(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> impl IntoResponse {
+    let (sid, is_new) = get_or_create_session_id(&jar);
+    let sessions = state.sessions.read().await;
+    let sections = sessions
+        .get(&sid)
+        .map(|s| s.sections.clone())
+        .unwrap_or_default();
+    (session_cookie(jar, &sid, is_new), Json(sections))
 }
 
 #[derive(Deserialize)]
@@ -68,25 +114,31 @@ struct EvalRequest {
 
 async fn post_eval(
     State(state): State<AppState>,
+    jar: CookieJar,
     Json(body): Json<EvalRequest>,
-) -> Json<Vec<OutputSection>> {
+) -> impl IntoResponse {
+    let (sid, is_new) = get_or_create_session_id(&jar);
     let (new_sections, new_snapshots) = compile_source(&body.code);
-    let mut s = state.sections.write().await;
-    *s = new_sections.clone();
-    let mut snaps = state.model_snapshots.write().await;
-    *snaps = new_snapshots;
-    Json(new_sections)
+    let mut sessions = state.sessions.write().await;
+    let session = sessions.entry(sid.clone()).or_insert_with(Session::new);
+    session.sections = new_sections.clone();
+    session.model_snapshots = new_snapshots;
+    session.last_active = Instant::now();
+    (session_cookie(jar, &sid, is_new), Json(new_sections))
 }
 
 async fn post_model(
     State(state): State<AppState>,
+    jar: CookieJar,
     Path(model_id): Path<usize>,
     Json(config): Json<RuntimeConfig>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
-    tracing::info!("POST /model/{} config: {:?}", model_id, config);
-    let snaps = state.model_snapshots.read().await;
-    let snapshot = snaps.get(&model_id).ok_or_else(|| {
-        tracing::error!("model {} not found, available: {:?}", model_id, snaps.keys().collect::<Vec<_>>());
+) -> Result<impl IntoResponse, StatusCode> {
+    let (sid, is_new) = get_or_create_session_id(&jar);
+    tracing::info!("POST /model/{} session={} config: {:?}", model_id, sid, config);
+    let sessions = state.sessions.read().await;
+    let session = sessions.get(&sid).ok_or(StatusCode::NOT_FOUND)?;
+    let snapshot = session.model_snapshots.get(&model_id).ok_or_else(|| {
+        tracing::error!("model {} not found for session {}", model_id, sid);
         StatusCode::NOT_FOUND
     })?;
     let (nodes, variables, controls) =
@@ -95,20 +147,38 @@ async fn post_model(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     tracing::info!("POST /model/{} -> {} nodes", model_id, nodes.len());
-    Ok(Json(json!({ "nodes": nodes, "variables": variables, "controls": controls })))
+    Ok((
+        session_cookie(jar, &sid, is_new),
+        Json(json!({ "nodes": nodes, "variables": variables, "controls": controls })),
+    ))
+}
+
+const SESSION_TTL_SECS: u64 = 3600; // 1 hour
+
+async fn cleanup_sessions(sessions: Sessions) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        let mut map = sessions.write().await;
+        let before = map.len();
+        map.retain(|_, s| s.last_active.elapsed().as_secs() < SESSION_TTL_SECS);
+        let removed = before - map.len();
+        if removed > 0 {
+            tracing::info!("Cleaned up {} expired sessions, {} remaining", removed, map.len());
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    let sections: Sections = Arc::new(RwLock::new(Vec::new()));
-    let model_snapshots: ModelSnapshots = Arc::new(RwLock::new(HashMap::new()));
+    let sessions: Sessions = Arc::new(RwLock::new(HashMap::new()));
 
     let state = AppState {
-        sections: sections.clone(),
-        model_snapshots: model_snapshots.clone(),
+        sessions: sessions.clone(),
     };
+
+    tokio::spawn(cleanup_sessions(sessions));
 
     let app = Router::new()
         .route("/output", get(get_output))
