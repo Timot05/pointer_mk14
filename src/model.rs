@@ -42,7 +42,7 @@ pub enum InputType {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ConstraintStatus {
     Passive,
-    Fixed(InputType),
+    Fixed,
     Active(InputType),
 }
 

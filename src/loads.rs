@@ -83,7 +83,7 @@ fn error_between_constrained(
     let dt = [e6[0], e6[1], e6[2]];
     let dr = [e6[3], e6[4], e6[5]];
 
-    if matches!(cs, ConstraintStatus::Fixed(_)) {
+    if matches!(cs, ConstraintStatus::Fixed) {
         return vec![dt[0], dt[1], dt[2], dr[0], dr[1], dr[2]];
     }
 
@@ -257,7 +257,7 @@ pub fn build_node_statuses_from_system(system: &System) -> HashMap<NodeId, Const
     let mut statuses = HashMap::new();
     for (idx, node) in system.nodes.iter().enumerate() {
         let status = match node {
-            Node::Position { .. } => ConstraintStatus::Fixed(InputType::OneDofInput(VarRef::Id(VarId(usize::MAX)))),
+            Node::Position { .. } => ConstraintStatus::Fixed,
             Node::Operation { op_type, .. } => match op_type {
                 OperationType::OneDofRot { constraint_status, .. }
                 | OperationType::TwoDofRot { constraint_status, .. }
@@ -415,7 +415,7 @@ pub fn constraint_component_labels(
     node_id: &NodeId,
     status: &ConstraintStatus,
 ) -> Vec<String> {
-    if matches!(status, ConstraintStatus::Fixed(_)) {
+    if matches!(status, ConstraintStatus::Fixed) {
         return vec![
             "x".to_string(),
             "y".to_string(),
@@ -556,7 +556,7 @@ pub fn build_residual_from_plan<'a>(
                 let op = operation_for_node(system, row.first);
                 // For collapse point constraints, use Fixed status to constrain all 6 DOFs
                 let status = if row.is_collapse_point {
-                    ConstraintStatus::Fixed(InputType::OneDofInput(VarRef::Id(VarId(usize::MAX))))
+                    ConstraintStatus::Fixed
                 } else {
                     node_statuses
                         .get(&row.first)
@@ -679,7 +679,7 @@ pub fn build_generalized_forces(
                         Node::Position { .. } => Ok(vec![0.0; 6]),
                     }
                 }
-                ConstraintStatus::Passive | ConstraintStatus::Fixed(_) => Ok(vec![0.0; 6]),
+                ConstraintStatus::Passive | ConstraintStatus::Fixed => Ok(vec![0.0; 6]),
             }
         })
         .collect::<Result<Vec<Vec<f64>>, String>>()
@@ -769,7 +769,7 @@ pub fn compute_fixed_operation_forces(
             .get(&row.first)
             .cloned()
             .unwrap_or(ConstraintStatus::Passive);
-        if !matches!(status, ConstraintStatus::Fixed(_)) {
+        if !matches!(status, ConstraintStatus::Fixed) {
             continue;
         }
         let Node::Operation { op_type, .. } = &system.nodes[row.first.0] else {
@@ -926,9 +926,7 @@ mod tests {
                 op_type: OperationType::OneDofTrans {
                     axis: [1.0, 0.0, 0.0],
                     dist: VarRef::Id(VarId(0)),
-                    constraint_status: ConstraintStatus::Fixed(InputType::OneDofInput(
-                        VarRef::Id(VarId(2)),
-                    )),
+                    constraint_status: ConstraintStatus::Fixed,
                 },
                 previous: NodeId(0),
             },
@@ -966,6 +964,7 @@ mod tests {
 
         let anchor = reactions.get("f").expect("f reaction");
         let f = anchor[0].abs();
+        println!("reaction force is {:?}", f)
         assert!((f - 5.0).abs() < 1e-6, "expected |reaction| ~= 5, got {f}");
     }
 
@@ -981,9 +980,7 @@ mod tests {
                 op_type: OperationType::OneDofTrans {
                     axis: [1.0, 0.0, 0.0],
                     dist: VarRef::Id(VarId(0)),
-                    constraint_status: ConstraintStatus::Fixed(InputType::OneDofInput(
-                        VarRef::Id(VarId(10)),
-                    )),
+                    constraint_status: ConstraintStatus::Fixed,
                 },
                 previous: NodeId(0),
             }, // 1 branch A tx
@@ -991,9 +988,7 @@ mod tests {
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 1.0, 0.0],
                     dist: VarRef::Id(VarId(5)),
-                    constraint_status: ConstraintStatus::Fixed(InputType::OneDofInput(
-                        VarRef::Id(VarId(11)),
-                    )),
+                    constraint_status: ConstraintStatus::Fixed,
                 },
                 previous: NodeId(1),
             }, // 2 branch A ty

@@ -1074,9 +1074,7 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             angle: resolve_var(angle, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed(input) => {
-                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
-                }
+                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1087,9 +1085,7 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             b: resolve_var(b, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed(input) => {
-                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
-                }
+                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1101,9 +1097,7 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             c: resolve_var(c, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed(input) => {
-                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
-                }
+                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1114,9 +1108,7 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             dist: resolve_var(dist, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed(input) => {
-                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
-                }
+                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1127,9 +1119,7 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             b: resolve_var(b, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed(input) => {
-                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
-                }
+                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1141,9 +1131,7 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             c: resolve_var(c, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed(input) => {
-                    ConstraintStatus::Fixed(resolve_input(input, name_map)?)
-                }
+                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
