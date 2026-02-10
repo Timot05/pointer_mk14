@@ -239,13 +239,8 @@ let thighPistonRod = tzfree pop
 ryfree thighPistonRod
 let thighPiston = collapse patellaOrigin pop
 
-let kneePitch = 0.000000
 solve ()
-show [kneePitch]
-
-let kneePitch = -0.4
-solve ()
-show [kneePitch]`,
+show [kneePitch; footPitch; footRoll]`,
         },
         {
             name: 'Hand',

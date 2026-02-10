@@ -557,8 +557,8 @@
     near={0.0001}
     far={1000}
 >
-    <OrbitControls 
-        maxDistance={10}
+    <OrbitControls
+        maxDistance={100}
         minDistance={0.01}
         target={$cameraTarget}
         onchange={(event) => {
