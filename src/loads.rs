@@ -588,38 +588,23 @@ pub fn build_residual_from_plan<'a>(
     }
 }
 
-/// Convert an InputType to a 6-DOF generalized force vector based on operation type
-fn rotate_axis_to_world(q: &Quaternion, axis: [f64; 3]) -> [f64; 3] {
-    let v = [
-        Dual::constant(axis[0]),
-        Dual::constant(axis[1]),
-        Dual::constant(axis[2]),
-    ];
-    let r = q.rotate(&v);
-    [r[0].value(), r[1].value(), r[2].value()]
-}
-
 fn input_to_generalized_force(
     op: &OperationType,
-    parent_rot: &Quaternion,
+    _parent_rot: &Quaternion,
     input: &InputType,
     values: &HashMap<VarId, f64>,
 ) -> Result<Vec<f64>, String> {
     let vals = input_values(values, input)?;
 
+    // Forces/torques must be in body frame (matching the tangent perturbation convention).
+    // The joint axis is defined in parent frame; for 1-DOF translations the body frame
+    // has the same orientation as the parent, and for 1-DOF rotations the axis is
+    // invariant under rotation about itself, so we use the axis directly.
     Ok(match (op, input) {
         (OperationType::OneDofRot { axis, .. }, InputType::OneDofInput(_)) => {
-            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
-            let axis_world = rotate_axis_to_world(parent_rot, [axis_norm.0, axis_norm.1, axis_norm.2]);
+            let (ax, ay, az) = normalize3f(axis[0], axis[1], axis[2]);
             let torque = vals[0];
-            vec![
-                0.0,
-                0.0,
-                0.0,
-                axis_world[0] * torque,
-                axis_world[1] * torque,
-                axis_world[2] * torque,
-            ]
+            vec![0.0, 0.0, 0.0, ax * torque, ay * torque, az * torque]
         }
         (OperationType::TwoDofRot { .. }, InputType::TwoDofInput(_, _)) => {
             vec![0.0, 0.0, 0.0, vals[0], vals[1], 0.0]
@@ -628,17 +613,9 @@ fn input_to_generalized_force(
             vec![0.0, 0.0, 0.0, vals[0], vals[1], vals[2]]
         }
         (OperationType::OneDofTrans { axis, .. }, InputType::OneDofInput(_)) => {
-            let axis_norm = normalize3f(axis[0], axis[1], axis[2]);
-            let axis_world = rotate_axis_to_world(parent_rot, [axis_norm.0, axis_norm.1, axis_norm.2]);
+            let (ax, ay, az) = normalize3f(axis[0], axis[1], axis[2]);
             let force = vals[0];
-            vec![
-                axis_world[0] * force,
-                axis_world[1] * force,
-                axis_world[2] * force,
-                0.0,
-                0.0,
-                0.0,
-            ]
+            vec![ax * force, ay * force, az * force, 0.0, 0.0, 0.0]
         }
         (OperationType::TwoDofTrans { .. }, InputType::TwoDofInput(_, _)) => {
             vec![vals[0], vals[1], 0.0, 0.0, 0.0, 0.0]
@@ -964,7 +941,7 @@ mod tests {
 
         let anchor = reactions.get("f").expect("f reaction");
         let f = anchor[0].abs();
-        println!("reaction force is {:?}", f)
+        println!("reaction force is {:?}", f);
         assert!((f - 5.0).abs() < 1e-6, "expected |reaction| ~= 5, got {f}");
     }
 
@@ -1081,5 +1058,107 @@ mod tests {
         let expected = 1.0 / 2.0_f64.sqrt(); // 0.707...
 
         println!("tx_reaction: {}, ty_reaction: {}, expected: {}", tx_reaction, ty_reaction, expected);
+    }
+
+    #[test]
+    fn test_rotated_active_force_body_frame() {
+        // Verify that generalized forces are correctly in body frame.
+        //
+        // Layout:
+        //   Branch A: origin -> ty(1, fixed) -> rz(90°, passive)
+        //   Branch B: origin -> rz(90°, passive) -> tx(1, active 3N)
+        //   Both meet at a collapse position node.
+        //
+        // Branch A end: ty(1) → (0,1,0) rot=0, then rz(90°) → (0,1,0) rot=90°
+        // Branch B end: rz(90°) → (0,0,0) rot=90°, then tx(1) along local X
+        //               (= world Y after 90°) → (0,1,0) rot=90°
+        // Both endpoints: position (0,1,0), rotation 90° about Z. ✓
+        //
+        // The active 3N force on branch B's tx joint is along local X.
+        // After the 90° rotation, local X = world Y, so the force pushes in +Y.
+        // The fixed ty joint on branch A must resist this → reaction ~3N.
+        //
+        // If forces were incorrectly put in world frame (via rotate_axis_to_world),
+        // the generalized force would be [0,3,0,...] instead of [3,0,0,...] in the
+        // body-frame convention, producing wrong reaction magnitudes.
+        let nodes = vec![
+            Node::Position { previous: vec![] }, // 0: origin
+            Node::Operation {                    // 1: ty(1) fixed
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: VarRef::Id(VarId(0)),
+                    constraint_status: ConstraintStatus::Fixed,
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {                    // 2: rz(90°) passive
+                op_type: OperationType::OneDofRot {
+                    axis: [0.0, 0.0, 1.0],
+                    angle: VarRef::Id(VarId(1)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(1),
+            },
+            Node::Operation {                    // 3: rz(90°) passive
+                op_type: OperationType::OneDofRot {
+                    axis: [0.0, 0.0, 1.0],
+                    angle: VarRef::Id(VarId(2)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {                    // 4: tx(1) active 3N
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarRef::Id(VarId(3)),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(4)),
+                    )),
+                },
+                previous: NodeId(3),
+            },
+            Node::Position {                     // 5: collapse
+                previous: vec![NodeId(2), NodeId(4)],
+            },
+        ];
+
+        let mut node_names = HashMap::new();
+        node_names.insert(NodeId(1), "fixed_ty".to_string());
+        node_names.insert(NodeId(4), "active_tx".to_string());
+        let system = System::new(nodes, node_names, HashMap::new());
+
+        let mut values = HashMap::new();
+        values.insert(VarId(0), 1.0);                          // ty distance
+        values.insert(VarId(1), std::f64::consts::FRAC_PI_2);  // rz angle branch A
+        values.insert(VarId(2), std::f64::consts::FRAC_PI_2);  // rz angle branch B
+        values.insert(VarId(3), 1.0);                          // tx distance
+        values.insert(VarId(4), 3.0);                          // 3N force
+
+        // Verify endpoints coincide
+        let base_transforms = compute_base_transforms(&system, &values).unwrap();
+        let end_a = &base_transforms[2];
+        let end_b = &base_transforms[4];
+        let e = rigid_transform::error_between(end_a, end_b);
+        let diff: Vec<f64> = e.iter().map(|d| d.value().abs()).collect();
+        assert!(
+            diff.iter().all(|v| *v < 1e-9),
+            "branch ends should coincide, diff = {:?}",
+            diff
+        );
+
+        print_jacobian_debug(&system, &values, "test_rotated_active_force_body_frame");
+
+        let reactions =
+            compute_fixed_operation_forces(&system, &values).expect("reactions");
+
+        println!("rotated reactions: {:?}", reactions);
+        let reaction = reactions.get("fixed_ty").expect("fixed_ty reaction");
+        let f = reaction[0];
+        println!("fixed_ty reaction: {}", f);
+        assert!(
+            (f.abs() - 3.0).abs() < 1e-6,
+            "expected |reaction| ~= 3N, got {}",
+            f
+        );
     }
 }
