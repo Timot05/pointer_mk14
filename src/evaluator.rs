@@ -662,7 +662,6 @@ fn builtin_show() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         // Extract control variable IDs from the argument
         let control_var_ids: Vec<(VarId, String)> = match value {
-            RtValue::Unit => vec![],
             RtValue::List(items) => {
                 let mut ids = Vec::new();
                 for item in items {
@@ -674,13 +673,13 @@ fn builtin_show() -> RtValue {
                             return Err("show: list items must be named variables (use `let name = ...`)".into());
                         }
                         _ => {
-                            return Err("show expects () or a list of scalar variables".into());
+                            return Err("show expects a list of scalar variables".into());
                         }
                     }
                 }
                 ids
             }
-            _ => return Err("show expects () or a list of variables".into()),
+            _ => return Err("show expects a list, e.g. `show []` or `show [x, y]`".into()),
         };
 
         // 1. Snapshot the current system state

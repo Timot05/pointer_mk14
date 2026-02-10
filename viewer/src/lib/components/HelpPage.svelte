@@ -27,7 +27,7 @@ printfn a
     <p class="text-gray-500 leading-relaxed">In short, to provide a more stable and automated CAD workflow across part design, assembly design and product variant management.</p>
     <p class="text-gray-500 leading-relaxed mt-4">Constraint solvers are one of the two fundamental technologies in CAD, alongside the geometric kernel. Conventional constraint systems work by first placing an element, then constraining its position. If you add a hole for a fastener to a 3D model, for example, that change only affects the part itself.</p>
     <p class="text-gray-500 leading-relaxed mt-4">Downstream structures that depend on that model &mdash; such as an assembly &mdash; have no context for the new feature. You're forced to add the matching fastener manually, and to remove it if the hole disappears. Maintaining this consistency is tedious and error-prone, and can lead to supply chain issues.</p>
-    <p class="text-gray-500 leading-relaxed mt-4 font-bold">So let's fix it.</p>
+    <p class="text-gray-500 leading-relaxed mt-4">So let's fix it.</p>
     <p class="text-gray-500 leading-relaxed mt-4">Instead of defining elements directly, in Dekal you define functions that instantiate elements. Want to place holes in a part? Pass a hole specification to a function and it handles the rest.</p>
     <p class="text-gray-500 leading-relaxed mt-4">This has two key implications:</p>
     <ul class="list-disc ml-6 mt-2 text-gray-500 leading-relaxed space-y-2">
@@ -39,13 +39,13 @@ printfn a
     <p class="text-gray-500 leading-relaxed">Dekal takes the form of a programming language &mdash; the most expressive interface for the system described above.</p>
     <p class="text-gray-500 leading-relaxed mt-4">Specifically, Dekal is a stack-based, array-oriented, functional language with curried functions by default. It draws inspiration from OCaml, APL, J and Uiua.</p>
 
-    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Functional:</span> Functional languages map naturally onto the sequential, history-based editing models used in CAD. They're also a natural fit for the paradigm above &mdash; and they can express a wide range of design variants from just a few composable functions.</p>
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Why functional:</span> Functional languages map naturally onto the sequential, history-based editing models used in CAD. They're also a natural fit for the paradigm above &mdash; and they can express a wide range of design variants from just a few composable functions.</p>
 
-    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Stack-based:</span> Naming things is tedious. Instead of labeling every intermediate result, push it onto a stack and grab it when you need it.</p>
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Why stack-based:</span> Naming things is tedious. Instead of labeling every intermediate result, push it onto a stack and grab it when you need it.</p>
 
-    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Array-oriented:</span> Repeating the same operation is tedious. Put your elements in an array and transform them all with a single command.</p>
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Why array-oriented:</span> Repeating the same operation is tedious. Put your elements in an array and transform them all with a single command.</p>
 
-    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Curried:</span> When you supply only some of a function's arguments, you get back a new function that accepts the rest.</p>
+    <p class="text-gray-500 leading-relaxed mt-4"><span class="font-bold text-gray-700">Why curried:</span> When you supply only some of a function's arguments, you get back a new function that accepts the rest.</p>
     <p class="text-gray-500 leading-relaxed mt-4">For example, imagine driving a hundred fasteners into a wall. Define a <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">drill</code> function that takes a torque, speed, tip, fastener and location:</p>
     <pre class="bg-[#F5F0E4] rounded p-4 my-4 text-sm font-['IBM_Plex_Mono',monospace] leading-relaxed overflow-x-auto"><code>let drill = fun torque speed tip fastener location ->
     // shoot the fastener
@@ -56,6 +56,7 @@ let setup_drill = drill 1nm 100rad/s torx // setup the drill once
 scan id (repeat (tx 0.1 origin) nb_hole) origin // 100 hole locations
 map setup_drill (repeat fastener nb_hole) // 100 drills with fasteners
 zip_with pop pop // use all the drills on all the holes</code></pre>
+<p class="text-gray-500 leading-relaxed mt-4">Neat.</p>
 
     <h2 class="text-xl font-bold mt-10 mb-5">Functions</h2>
 
@@ -137,7 +138,7 @@ zip_with pop pop // use all the drills on all the holes</code></pre>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Run the constraint solver on the current system using gradient descent.</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">show &lt;[variables]&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Solve and display the 3D model. Pass a list of named variables (e.g. <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">show [kneePitch]</code>) to make them interactive controls, or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">show ()</code> for no controls.</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Solve and display the 3D model. Pass an empty list for no controls (<code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">show []</code>) or a list of named variables to make them interactive (<code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">show [kneePitch]</code>).</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">printfn &lt;value&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Print a value to the output. Works with scalars, lists, tuples, and poses.</dd>

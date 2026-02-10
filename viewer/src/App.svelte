@@ -157,7 +157,7 @@
         {
             name: 'Simple translation',
             code: `tx 0.1 origin
-show ()`,
+show []`,
         },
         {
             name: 'Rotation chain',
@@ -166,7 +166,7 @@ rx angle origin
 tz 0.2 pop
 ry angle pop
 tz 0.2 pop
-show ()`,
+show []`,
         },
         {
             name: 'Robot leg',
@@ -315,7 +315,7 @@ show [kneePitch]`,
                     </div>
                 {/if}
             </div>
-            <span class="nav-link" on:click={() => { page = 'help'; loadDropdownOpen = false; }}>Help</span>
+            <span class="nav-link" on:click={() => { if (editorRef) initialCode = editorRef.getCode(); page = 'help'; loadDropdownOpen = false; }}>Help</span>
         </nav>
     </header>
     {#if page === 'help'}
