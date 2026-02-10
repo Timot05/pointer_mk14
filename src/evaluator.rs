@@ -656,19 +656,6 @@ fn op_dof_count(op: &OperationType) -> usize {
     }
 }
 
-fn builtin_fixed() -> RtValue {
-    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, pose| {
-        let RtValue::Pose(id) = pose else {
-            return Err("fixed expects a pose".into());
-        };
-        let Node::Operation { ref mut op_type, .. } = ctx.builder.nodes[id.0] else {
-            return Err("fixed expects an operation node".into());
-        };
-        *op_constraint_status_mut(op_type) = ConstraintStatus::Fixed;
-        Ok(RtValue::Pose(id))
-    }))
-}
-
 fn builtin_passive() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, pose| {
         let RtValue::Pose(id) = pose else {
@@ -1081,6 +1068,38 @@ fn builtin_solve() -> RtValue {
 }
 
 
+fn builtin_solve_load() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Unit => {}
+            _ => return Err("solve_load expects unit `()`".into()),
+        }
+
+        let (system, constants, _node_spans) = ctx.builder.snapshot();
+        let name_map = build_name_map(ctx);
+        let resolved = resolve_system(&system, &name_map)?;
+        let all_values = build_value_map(ctx, &constants);
+
+        let result = crate::loads::compute_reaction_forces(&resolved, &all_values)
+            .map_err(|e| format!("solve_load: {e}"))?;
+
+        // Write solved reaction values back into env scalars
+        for (vid, val) in &result.solved_vars {
+            for env_val in ctx.env.values_mut() {
+                if let RtValue::Scalar(ev_vid, slot, _) = env_val {
+                    if ev_vid == vid {
+                        *slot = Some(*val);
+                    }
+                }
+            }
+        }
+
+        let msg = format!("solve_load: {} reaction variables solved", result.solved_vars.len());
+        ctx.sections.push(OutputSection::Text { content: msg });
+        Ok(RtValue::Unit)
+    }))
+}
+
 fn build_name_map(ctx: &Ctx) -> HashMap<String, VarId> {
     ctx.env
         .iter()
@@ -1159,7 +1178,6 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             angle: resolve_var(angle, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1170,7 +1188,6 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             b: resolve_var(b, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1182,7 +1199,6 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             c: resolve_var(c, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1193,7 +1209,6 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             dist: resolve_var(dist, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1204,7 +1219,6 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             b: resolve_var(b, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1216,7 +1230,6 @@ fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<O
             c: resolve_var(c, name_map)?,
             constraint_status: match constraint_status {
                 ConstraintStatus::Passive => ConstraintStatus::Passive,
-                ConstraintStatus::Fixed => ConstraintStatus::Fixed,
                 ConstraintStatus::Active(input) => {
                     ConstraintStatus::Active(resolve_input(input, name_map)?)
                 }
@@ -1259,7 +1272,6 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("rxfree".into(), builtin_rxfree());
     ctx.env.insert("ryfree".into(), builtin_ryfree());
     ctx.env.insert("rzfree".into(), builtin_rzfree());
-    ctx.env.insert("fixed".into(), builtin_fixed());
     ctx.env.insert("passive".into(), builtin_passive());
     ctx.env.insert("active".into(), builtin_active());
     ctx.env.insert("collapse".into(), builtin_collapse());
@@ -1344,6 +1356,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("zip_with".into(), builtin_zip_with());
     ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
+    ctx.env.insert("solve_load".into(), builtin_solve_load());
 
     ctx
 }

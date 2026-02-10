@@ -10,6 +10,17 @@ use crate::model::{
     ConstraintStatus, InputType, Node, NodeId, OperationType, System, VarId, VarRef,
 };
 
+/// Effective constraint status used internally by the loads solver.
+/// `FullyConstrained` replaces the old `Fixed` concept: it means all 6 DOFs are locked
+/// and reaction forces must be solved for. This applies to Position nodes and to
+/// Operation nodes whose `Active` input values are unresolved (unknown).
+#[derive(Clone, Debug)]
+enum EffectiveStatus {
+    FullyConstrained,
+    Passive,
+    Active(InputType),
+}
+
 // -------------------------
 // float vec helpers
 // -------------------------
@@ -75,7 +86,7 @@ fn error6_in_frame(frame: &RigidTransform, a: &RigidTransform, b: &RigidTransfor
 fn error_between_constrained(
     frame: &RigidTransform,
     op: Option<&OperationType>,
-    cs: &ConstraintStatus,
+    fully_constrained: bool,
     a: &RigidTransform,
     b: &RigidTransform,
 ) -> Vec<Dual> {
@@ -83,7 +94,7 @@ fn error_between_constrained(
     let dt = [e6[0], e6[1], e6[2]];
     let dr = [e6[3], e6[4], e6[5]];
 
-    if matches!(cs, ConstraintStatus::Fixed) {
+    if fully_constrained {
         return vec![dt[0], dt[1], dt[2], dr[0], dr[1], dr[2]];
     }
 
@@ -121,6 +132,23 @@ fn var_value(values: &HashMap<VarId, f64>, var: &VarRef) -> Result<f64, String> 
             "unresolved VarRef::Name('{}') in loads; call resolve_system first",
             name
         )),
+    }
+}
+
+fn is_var_resolved(values: &HashMap<VarId, f64>, var: &VarRef) -> bool {
+    match var {
+        VarRef::Id(id) => values.contains_key(id),
+        VarRef::Name(_) => false,
+    }
+}
+
+fn is_input_resolved(values: &HashMap<VarId, f64>, input: &InputType) -> bool {
+    match input {
+        InputType::OneDofInput(a) => is_var_resolved(values, a),
+        InputType::TwoDofInput(a, b) => is_var_resolved(values, a) && is_var_resolved(values, b),
+        InputType::ThreeDofInput(a, b, c) => {
+            is_var_resolved(values, a) && is_var_resolved(values, b) && is_var_resolved(values, c)
+        }
     }
 }
 
@@ -252,20 +280,32 @@ fn compute_base_transforms(
     Ok(transforms)
 }
 
-/// Build node statuses directly from the system's constraint_status fields.
-pub fn build_node_statuses_from_system(system: &System) -> HashMap<NodeId, ConstraintStatus> {
+/// Build effective statuses for all nodes, resolving Active-with-unknowns to FullyConstrained.
+fn build_effective_statuses(system: &System, values: &HashMap<VarId, f64>) -> HashMap<NodeId, EffectiveStatus> {
     let mut statuses = HashMap::new();
     for (idx, node) in system.nodes.iter().enumerate() {
         let status = match node {
-            Node::Position { .. } => ConstraintStatus::Fixed,
-            Node::Operation { op_type, .. } => match op_type {
-                OperationType::OneDofRot { constraint_status, .. }
-                | OperationType::TwoDofRot { constraint_status, .. }
-                | OperationType::ThreeDofRot { constraint_status, .. }
-                | OperationType::OneDofTrans { constraint_status, .. }
-                | OperationType::TwoDofTrans { constraint_status, .. }
-                | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status.clone(),
-            },
+            Node::Position { .. } => EffectiveStatus::FullyConstrained,
+            Node::Operation { op_type, .. } => {
+                let cs = match op_type {
+                    OperationType::OneDofRot { constraint_status, .. }
+                    | OperationType::TwoDofRot { constraint_status, .. }
+                    | OperationType::ThreeDofRot { constraint_status, .. }
+                    | OperationType::OneDofTrans { constraint_status, .. }
+                    | OperationType::TwoDofTrans { constraint_status, .. }
+                    | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status,
+                };
+                match cs {
+                    ConstraintStatus::Passive => EffectiveStatus::Passive,
+                    ConstraintStatus::Active(input) => {
+                        if is_input_resolved(values, input) {
+                            EffectiveStatus::Active(input.clone())
+                        } else {
+                            EffectiveStatus::FullyConstrained
+                        }
+                    }
+                }
+            }
         };
         statuses.insert(NodeId(idx), status);
     }
@@ -362,9 +402,9 @@ fn operation_for_node(system: &System, node_id: NodeId) -> Option<&OperationType
     }
 }
 
-pub fn build_constraint_plan(
+fn build_constraint_plan(
     system: &System,
-    node_statuses: &HashMap<NodeId, ConstraintStatus>,
+    node_statuses: &HashMap<NodeId, EffectiveStatus>,
 ) -> Result<ConstraintPlan, String> {
     let (input_vector_ids, constraints) = collect_constraints(system);
 
@@ -372,23 +412,12 @@ pub fn build_constraint_plan(
     let mut row_start = 0usize;
 
     for (first, second, is_collapse_point) in constraints.iter().cloned() {
-        // For collapse point constraints, always use full 6DOF constraint
-        let labels = if is_collapse_point {
-            vec![
-                "x".to_string(),
-                "y".to_string(),
-                "z".to_string(),
-                "rx".to_string(),
-                "ry".to_string(),
-                "rz".to_string(),
-            ]
-        } else {
-            let status = node_statuses
-                .get(&first)
-                .cloned()
-                .unwrap_or(ConstraintStatus::Passive);
-            constraint_component_labels(system, &first, &status)
-        };
+        let fully_constrained = is_collapse_point
+            || matches!(
+                node_statuses.get(&first),
+                Some(EffectiveStatus::FullyConstrained) | None
+            );
+        let labels = constraint_component_labels(system, &first, fully_constrained);
         let row_len = labels.len();
 
         rows.push(RowSpec {
@@ -410,12 +439,12 @@ pub fn build_constraint_plan(
     })
 }
 
-pub fn constraint_component_labels(
+fn constraint_component_labels(
     system: &System,
     node_id: &NodeId,
-    status: &ConstraintStatus,
+    fully_constrained: bool,
 ) -> Vec<String> {
-    if matches!(status, ConstraintStatus::Fixed) {
+    if fully_constrained {
         return vec![
             "x".to_string(),
             "y".to_string(),
@@ -496,11 +525,11 @@ pub fn get_pos_exact(base_transforms: &[RigidTransform], node_id: NodeId) -> Rig
 }
 
 /// Get position with disturbances applied
-pub fn get_pos_disturbed(
+fn get_pos_disturbed(
     system: &System,
     base_transforms: &[RigidTransform],
     disturbed_tfms: &dyn Fn(NodeId) -> RigidTransform,
-    node_statuses: &HashMap<NodeId, ConstraintStatus>,
+    node_statuses: &HashMap<NodeId, EffectiveStatus>,
     node_id: NodeId,
 ) -> RigidTransform {
     match &system.nodes[node_id.0] {
@@ -514,11 +543,11 @@ pub fn get_pos_disturbed(
 }
 
 /// Get position at the tail (after the operation/disturbance)
-pub fn get_pos_disturbed_tail(
+fn get_pos_disturbed_tail(
     system: &System,
     base_transforms: &[RigidTransform],
     disturbed_tfms: &dyn Fn(NodeId) -> RigidTransform,
-    node_statuses: &HashMap<NodeId, ConstraintStatus>,
+    node_statuses: &HashMap<NodeId, EffectiveStatus>,
     node_id: NodeId,
 ) -> RigidTransform {
     get_pos_disturbed(system, base_transforms, disturbed_tfms, node_statuses, node_id)
@@ -530,11 +559,11 @@ pub fn get_zero_vector(input_vector_ids: &[NodeId]) -> Vec<Dual> {
 }
 
 /// Build residual function from a prepared constraint plan.
-pub fn build_residual_from_plan<'a>(
+fn build_residual_from_plan<'a>(
     system: &'a System,
     base_transforms: &'a [RigidTransform],
     plan: &'a ConstraintPlan,
-    node_statuses: &'a HashMap<NodeId, ConstraintStatus>,
+    node_statuses: &'a HashMap<NodeId, EffectiveStatus>,
 ) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a {
     move |q: &[Dual]| -> Vec<Dual> {
         let get_tangent_fn = |id: NodeId| get_tangent(&plan.input_vector_ids, q, id);
@@ -554,22 +583,18 @@ pub fn build_residual_from_plan<'a>(
                         Node::Position { previous, .. } if previous.is_empty()
                     );
                 let op = operation_for_node(system, row.first);
-                // For collapse point constraints, use Fixed status to constrain all 6 DOFs
-                let status = if row.is_collapse_point {
-                    ConstraintStatus::Fixed
-                } else {
-                    node_statuses
-                        .get(&row.first)
-                        .cloned()
-                        .unwrap_or(ConstraintStatus::Passive)
-                };
+                let fully_constrained = row.is_collapse_point
+                    || matches!(
+                        node_statuses.get(&row.first),
+                        Some(EffectiveStatus::FullyConstrained) | None
+                    );
 
                 if is_position_self_constraint {
                     let frame = get_pos_exact(base_transforms, row.first);
                     error_between_constrained(
                         &frame,
                         op,
-                        &status,
+                        fully_constrained,
                         &get_tail(row.first),
                         &get_pos_exact(base_transforms, row.second),
                     )
@@ -578,7 +603,7 @@ pub fn build_residual_from_plan<'a>(
                     error_between_constrained(
                         &frame,
                         op,
-                        &status,
+                        fully_constrained,
                         &get_tail(row.first),
                         &get_disturbed(row.second),
                     )
@@ -628,11 +653,11 @@ fn input_to_generalized_force(
 }
 
 /// Build generalized forces vector from node statuses
-pub fn build_generalized_forces(
+fn build_generalized_forces(
     system: &System,
     base_transforms: &[RigidTransform],
     input_vector_ids: &[NodeId],
-    node_statuses: &HashMap<NodeId, ConstraintStatus>,
+    node_statuses: &HashMap<NodeId, EffectiveStatus>,
     values: &HashMap<VarId, f64>,
 ) -> Result<Vec<f64>, String> {
     input_vector_ids
@@ -642,21 +667,17 @@ pub fn build_generalized_forces(
                 return Ok(vec![0.0; 6]);
             }
 
-            match node_statuses
-                .get(&node_id)
-                .cloned()
-                .unwrap_or(ConstraintStatus::Passive)
-            {
-                ConstraintStatus::Active(input) => {
+            match node_statuses.get(&node_id) {
+                Some(EffectiveStatus::Active(input)) => {
                     match &system.nodes[node_id.0] {
                         Node::Operation { op_type, previous } => {
                             let parent_rot = &base_transforms[previous.0].rotation;
-                            input_to_generalized_force(op_type, parent_rot, &input, values)
+                            input_to_generalized_force(op_type, parent_rot, input, values)
                         }
                         Node::Position { .. } => Ok(vec![0.0; 6]),
                     }
                 }
-                ConstraintStatus::Passive | ConstraintStatus::Fixed => Ok(vec![0.0; 6]),
+                _ => Ok(vec![0.0; 6]),
             }
         })
         .collect::<Result<Vec<Vec<f64>>, String>>()
@@ -719,13 +740,49 @@ pub fn solve_lagrange_multipliers(
     }
 }
 
-/// Top-level: compute reaction forces for Fixed operations
-pub fn compute_fixed_operation_forces(
+fn input_var_ids(input: &InputType) -> Vec<VarId> {
+    match input {
+        InputType::OneDofInput(a) => vec![a],
+        InputType::TwoDofInput(a, b) => vec![a, b],
+        InputType::ThreeDofInput(a, b, c) => vec![a, b, c],
+    }
+    .into_iter()
+    .filter_map(|vr| match vr {
+        VarRef::Id(id) => Some(*id),
+        VarRef::Name(_) => None,
+    })
+    .collect()
+}
+
+fn op_active_input(op: &OperationType) -> Option<&InputType> {
+    let cs = match op {
+        OperationType::OneDofRot { constraint_status, .. }
+        | OperationType::TwoDofRot { constraint_status, .. }
+        | OperationType::ThreeDofRot { constraint_status, .. }
+        | OperationType::OneDofTrans { constraint_status, .. }
+        | OperationType::TwoDofTrans { constraint_status, .. }
+        | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status,
+    };
+    match cs {
+        ConstraintStatus::Active(input) => Some(input),
+        ConstraintStatus::Passive => None,
+    }
+}
+
+/// Result of the loads solver: named reaction forces + VarId assignments for unknowns.
+pub struct ReactionResult {
+    pub reactions: HashMap<String, Vec<f64>>,
+    pub solved_vars: Vec<(VarId, f64)>,
+}
+
+/// Top-level: compute reaction forces for fully-constrained operations.
+/// Returns named reaction forces and VarId→value pairs for unknown Active inputs.
+pub fn compute_reaction_forces(
     system: &System,
     values: &HashMap<VarId, f64>,
-) -> Result<HashMap<String, Vec<f64>>, String> {
+) -> Result<ReactionResult, String> {
     let base_transforms = compute_base_transforms(system, values)?;
-    let node_statuses = build_node_statuses_from_system(system);
+    let node_statuses = build_effective_statuses(system, values);
     let plan = build_constraint_plan(system, &node_statuses)?;
     let residual_fn = build_residual_from_plan(system, &base_transforms, &plan, &node_statuses);
     let zero_vector = get_zero_vector(&plan.input_vector_ids);
@@ -740,13 +797,13 @@ pub fn compute_fixed_operation_forces(
     )?;
     let lambda = solve_lagrange_multipliers(&jacobian, &generalized_forces)?;
 
-    let mut output = HashMap::new();
+    let mut reactions = HashMap::new();
+    let mut solved_vars = Vec::new();
     for row in &plan.rows {
-        let status = node_statuses
-            .get(&row.first)
-            .cloned()
-            .unwrap_or(ConstraintStatus::Passive);
-        if !matches!(status, ConstraintStatus::Fixed) {
+        if !matches!(
+            node_statuses.get(&row.first),
+            Some(EffectiveStatus::FullyConstrained)
+        ) {
             continue;
         }
         let Node::Operation { op_type, .. } = &system.nodes[row.first.0] else {
@@ -761,15 +818,24 @@ pub fn compute_fixed_operation_forces(
         let torque = [slice[3], slice[4], slice[5]];
 
         let projected = project_wrench(op_type, &force, &torque);
+
+        // Write projected values back to unresolved Active input VarIds
+        if let Some(input) = op_active_input(op_type) {
+            let var_ids = input_var_ids(input);
+            for (vid, &val) in var_ids.iter().zip(projected.iter()) {
+                solved_vars.push((*vid, val));
+            }
+        }
+
         let name = system
             .node_names
             .get(&row.first)
             .cloned()
             .unwrap_or_else(|| format!("node{}", row.first.0));
-        output.insert(name, projected);
+        reactions.insert(name, projected);
     }
 
-    Ok(output)
+    Ok(ReactionResult { reactions, solved_vars })
 }
 
 #[cfg(test)]
@@ -809,7 +875,7 @@ mod tests {
         use crate::dual;
 
         let base_transforms = compute_base_transforms(system, values).unwrap();
-        let node_statuses = build_node_statuses_from_system(system);
+        let node_statuses = build_effective_statuses(system, values);
         let plan = build_constraint_plan(system, &node_statuses).unwrap();
         let residual_fn = build_residual_from_plan(system, &base_transforms, &plan, &node_statuses);
         let zero_vector = get_zero_vector(&plan.input_vector_ids);
@@ -894,7 +960,7 @@ mod tests {
 
     #[test]
     fn test_simple_fixed_reaction_loop() {
-        // origin -> op_fixed (x)
+        // origin -> op_constrained (x, active with unknown)
         // origin -> op_active (x)
         // both meet at a position node (loop)
         let nodes = vec![
@@ -903,7 +969,9 @@ mod tests {
                 op_type: OperationType::OneDofTrans {
                     axis: [1.0, 0.0, 0.0],
                     dist: VarRef::Id(VarId(0)),
-                    constraint_status: ConstraintStatus::Fixed,
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(100)), // unresolved → fully constrained
+                    )),
                 },
                 previous: NodeId(0),
             },
@@ -935,7 +1003,7 @@ mod tests {
         print_jacobian_debug(&system, &values, "test_simple_fixed_reaction_loop");
 
         let reactions =
-            compute_fixed_operation_forces(&system, &values).expect("reactions");
+            compute_reaction_forces(&system, &values).expect("reactions").reactions;
 
         println!("reactions: {:?}", reactions);
 
@@ -946,9 +1014,9 @@ mod tests {
     }
 
     #[test]
-    fn test_branching_loads_fixed_active() {
+    fn test_branching_loads_active() {
         // Model similar to test_dxdc_branching with extra TY on branch A.
-        // Branch A: tx var0 -> ty var5 (both Fixed)
+        // Branch A: tx var0 -> ty var5 (both constrained via active-unknown)
         // Branch B: ty var1 -> rz var2 -> tx var3 -> rz var4
         // Node 5 (tx in branch B) is Active with 1N force.
         let nodes = vec![
@@ -957,7 +1025,9 @@ mod tests {
                 op_type: OperationType::OneDofTrans {
                     axis: [1.0, 0.0, 0.0],
                     dist: VarRef::Id(VarId(0)),
-                    constraint_status: ConstraintStatus::Fixed,
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(100)), // unresolved → fully constrained
+                    )),
                 },
                 previous: NodeId(0),
             }, // 1 branch A tx
@@ -965,7 +1035,9 @@ mod tests {
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 1.0, 0.0],
                     dist: VarRef::Id(VarId(5)),
-                    constraint_status: ConstraintStatus::Fixed,
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(101)), // unresolved → fully constrained
+                    )),
                 },
                 previous: NodeId(1),
             }, // 2 branch A ty
@@ -1046,7 +1118,7 @@ mod tests {
         print_jacobian_debug(&system, &values, "test_branching_loads_fixed_active");
 
         let reactions =
-            compute_fixed_operation_forces(&system, &values).expect("reactions");
+            compute_reaction_forces(&system, &values).expect("reactions").reactions;
 
         println!("branching reactions: {:?}", reactions);
         assert!(reactions.contains_key("branchA_tx"));
@@ -1065,7 +1137,7 @@ mod tests {
         // Verify that generalized forces are correctly in body frame.
         //
         // Layout:
-        //   Branch A: origin -> ty(1, fixed) -> rz(90°, passive)
+        //   Branch A: origin -> ty(1, constrained) -> rz(90°, passive)
         //   Branch B: origin -> rz(90°, passive) -> tx(1, active 3N)
         //   Both meet at a collapse position node.
         //
@@ -1076,18 +1148,20 @@ mod tests {
         //
         // The active 3N force on branch B's tx joint is along local X.
         // After the 90° rotation, local X = world Y, so the force pushes in +Y.
-        // The fixed ty joint on branch A must resist this → reaction ~3N.
+        // The constrained ty joint on branch A must resist this → reaction ~3N.
         //
         // If forces were incorrectly put in world frame (via rotate_axis_to_world),
         // the generalized force would be [0,3,0,...] instead of [3,0,0,...] in the
         // body-frame convention, producing wrong reaction magnitudes.
         let nodes = vec![
             Node::Position { previous: vec![] }, // 0: origin
-            Node::Operation {                    // 1: ty(1) fixed
+            Node::Operation {                    // 1: ty(1) constrained (active-unknown)
                 op_type: OperationType::OneDofTrans {
                     axis: [0.0, 1.0, 0.0],
                     dist: VarRef::Id(VarId(0)),
-                    constraint_status: ConstraintStatus::Fixed,
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(100)), // unresolved → fully constrained
+                    )),
                 },
                 previous: NodeId(0),
             },
@@ -1123,7 +1197,7 @@ mod tests {
         ];
 
         let mut node_names = HashMap::new();
-        node_names.insert(NodeId(1), "fixed_ty".to_string());
+        node_names.insert(NodeId(1), "constrained_ty".to_string());
         node_names.insert(NodeId(4), "active_tx".to_string());
         let system = System::new(nodes, node_names, HashMap::new());
 
@@ -1149,12 +1223,12 @@ mod tests {
         print_jacobian_debug(&system, &values, "test_rotated_active_force_body_frame");
 
         let reactions =
-            compute_fixed_operation_forces(&system, &values).expect("reactions");
+            compute_reaction_forces(&system, &values).expect("reactions").reactions;
 
         println!("rotated reactions: {:?}", reactions);
-        let reaction = reactions.get("fixed_ty").expect("fixed_ty reaction");
+        let reaction = reactions.get("constrained_ty").expect("constrained_ty reaction");
         let f = reaction[0];
-        println!("fixed_ty reaction: {}", f);
+        println!("constrained_ty reaction: {}", f);
         assert!(
             (f.abs() - 3.0).abs() < 1e-6,
             "expected |reaction| ~= 3N, got {}",
