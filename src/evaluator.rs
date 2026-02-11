@@ -54,7 +54,7 @@ pub type Block = Program;
 // Evaluator
 
 use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus, InputType};
-use crate::output::{OutputSection, ModelSnapshot, MeshAttachmentOutput};
+use crate::output::{OutputSection, ModelSnapshot, MeshAttachmentOutput, AnimationFrame};
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
@@ -872,6 +872,84 @@ fn builtin_show() -> RtValue {
 }
 
 
+fn builtin_animate() -> RtValue {
+    // animate fn steps — curried 2-arg
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func: RtValue| {
+        let RtValue::Func(f) = func else {
+            return Err("animate expects a function as first argument".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, steps_val: RtValue| {
+            let steps = as_const(steps_val, "animate steps")? as usize;
+            if steps == 0 {
+                return Err("animate: steps must be > 0".into());
+            }
+
+            // Save ctx state that the user function will mutate
+            let saved_builder = ctx.builder.clone();
+            let saved_next_var = ctx.next_var;
+            let saved_free_vars = ctx.free_vars.clone();
+            let saved_mesh_attachments = ctx.mesh_attachments.clone();
+            let saved_last_solved = ctx.last_solved.clone();
+            let saved_sections_len = ctx.sections.len();
+            let saved_next_model_id = ctx.next_model_id;
+            let saved_snapshot_keys: Vec<usize> = ctx.model_snapshots.keys().copied().collect();
+
+            let mut frames = Vec::with_capacity(steps);
+
+            for i in 0..steps {
+                // Restore ctx state for each frame
+                ctx.builder = saved_builder.clone();
+                ctx.next_var = saved_next_var;
+                ctx.free_vars = saved_free_vars.clone();
+                ctx.mesh_attachments = saved_mesh_attachments.clone();
+                ctx.last_solved = saved_last_solved.clone();
+                ctx.sections.truncate(saved_sections_len);
+                ctx.next_model_id = saved_next_model_id;
+                // Remove any snapshots added by previous frames
+                ctx.model_snapshots.retain(|k, _| saved_snapshot_keys.contains(k));
+
+                let t = if steps == 1 { 0.0 } else { i as f64 / (steps - 1) as f64 };
+                let t_var = ctx.fresh_var();
+                ctx.builder.add_constant(t_var, t);
+                let t_val = RtValue::Scalar(t_var, Some(t), None);
+
+                f.call(ctx, t_val)?;
+
+                // Drain Model sections produced by the function call
+                let new_sections: Vec<OutputSection> = ctx.sections.drain(saved_sections_len..).collect();
+                let mut frame_nodes = Vec::new();
+                let mut frame_meshes = Vec::new();
+
+                for section in new_sections {
+                    if let OutputSection::Model { nodes, meshes, .. } = section {
+                        frame_nodes.extend(nodes);
+                        frame_meshes.extend(meshes);
+                    }
+                }
+
+                frames.push(AnimationFrame {
+                    nodes: frame_nodes,
+                    meshes: frame_meshes,
+                });
+            }
+
+            // Final restore of ctx state
+            ctx.builder = saved_builder;
+            ctx.next_var = saved_next_var;
+            ctx.free_vars = saved_free_vars;
+            ctx.mesh_attachments = saved_mesh_attachments;
+            ctx.last_solved = saved_last_solved;
+            ctx.sections.truncate(saved_sections_len);
+            ctx.next_model_id = saved_next_model_id;
+            ctx.model_snapshots.retain(|k, _| saved_snapshot_keys.contains(k));
+
+            ctx.sections.push(OutputSection::Animation { frames });
+
+            Ok(RtValue::Unit)
+        })))
+    }))
+}
+
 fn builtin_len() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         let RtValue::List(items) = value else {
@@ -1559,6 +1637,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("solve_load".into(), builtin_solve_load());
     ctx.env.insert("plot".into(), builtin_plot());
     ctx.env.insert("range".into(), builtin_range());
+    ctx.env.insert("animate".into(), builtin_animate());
 
     ctx
 }

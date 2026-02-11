@@ -425,9 +425,15 @@ impl Parser {
                 self.next();
                 Some(InfixOp::Sub)
             }
+            Token::Star => {
+                self.next();
+                Some(InfixOp::Mul)
+            }
+            Token::Slash => {
+                self.next();
+                Some(InfixOp::Div)
+            }
             _ => {
-                // Check for * and / - these might be parsed as identifiers or we need to add tokens
-                // For now, just support + and -
                 None
             }
         }

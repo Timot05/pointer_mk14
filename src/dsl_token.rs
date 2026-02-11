@@ -49,6 +49,10 @@ pub enum Token {
     Comma,
     #[token("?")]
     Question,
+    #[token("*")]
+    Star,
+    #[token("/")]
+    Slash,
     #[token("|>")]
     Pipe,
     #[token(">>")]

@@ -42,7 +42,8 @@
         | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[] }
         | { type: 'plot'; points: [number, number][] }
         | { type: 'plot3d'; points: [number, number, number][] }
-        | { type: 'surface3d'; rows: [number, number, number][][] };
+        | { type: 'surface3d'; rows: [number, number, number][][] }
+        | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[] }[] };
 
     type ModelConfig = {
         free_vars: number[];
@@ -68,6 +69,39 @@
     let configVersion = 0;
     let updateInFlight: Record<number, boolean> = {};
     let updateDirty: Record<number, boolean> = {};
+
+    // Animation playback state (keyed by section index)
+    let animationPlaying: Record<number, boolean> = {};
+    let animationFrame: Record<number, number> = {};
+    let animationRafId: Record<number, number | null> = {};
+    let animationLastTime: Record<number, number> = {};
+    const ANIMATION_FPS = 30;
+
+    function toggleAnimation(idx: number, frameCount: number) {
+        if (animationPlaying[idx]) {
+            // Pause
+            animationPlaying[idx] = false;
+            if (animationRafId[idx] != null) {
+                cancelAnimationFrame(animationRafId[idx]!);
+                animationRafId[idx] = null;
+            }
+        } else {
+            // Play
+            animationPlaying[idx] = true;
+            animationLastTime[idx] = performance.now();
+            const step = (now: number) => {
+                if (!animationPlaying[idx]) return;
+                const elapsed = now - animationLastTime[idx];
+                if (elapsed >= 1000 / ANIMATION_FPS) {
+                    animationLastTime[idx] = now;
+                    const cur = animationFrame[idx] || 0;
+                    animationFrame[idx] = (cur + 1) % frameCount;
+                }
+                animationRafId[idx] = requestAnimationFrame(step);
+            };
+            animationRafId[idx] = requestAnimationFrame(step);
+        }
+    }
 
     function getConfig(modelId: number): ModelConfig {
         if (!modelConfigs[modelId]) {
@@ -308,6 +342,15 @@ show [phalange_angle]`,
     async function evalCode(code: string) {
         modelConfigs = {};
         configVersion = 0;
+        // Stop any running animations
+        for (const id of Object.keys(animationRafId)) {
+            const rafId = animationRafId[Number(id)];
+            if (rafId != null) cancelAnimationFrame(rafId);
+        }
+        animationPlaying = {};
+        animationFrame = {};
+        animationRafId = {};
+        animationLastTime = {};
         evaluating = true;
         spinnerFrame = 0;
         spinnerInterval = setInterval(() => { spinnerFrame = (spinnerFrame + 1) % spinnerChars.length; }, 80);
@@ -400,6 +443,26 @@ show [phalange_angle]`,
                     <PlotChart3D points={section.points} />
                 {:else if section.type === 'surface3d'}
                     <SurfacePlot3D rows={section.rows} />
+                {:else if section.type === 'animation'}
+                    <div class="animation-controls">
+                        <button on:click={() => toggleAnimation(i, section.frames.length)}>
+                            {animationPlaying[i] ? '⏸' : '▶'}
+                        </button>
+                        <input type="range" min={0} max={section.frames.length - 1}
+                            bind:value={animationFrame[i]}
+                            on:input={() => { animationPlaying[i] = false; if (animationRafId[i] != null) { cancelAnimationFrame(animationRafId[i]); animationRafId[i] = null; } }}
+                        />
+                        <span>{(animationFrame[i] || 0) + 1} / {section.frames.length}</span>
+                    </div>
+                    <div class="viewer-block">
+                        <ThrelteViewer
+                            compiledModel={{
+                                nodes: section.frames[animationFrame[i] || 0]?.nodes || [],
+                                variables: [],
+                                meshes: section.frames[animationFrame[i] || 0]?.meshes || []
+                            }}
+                        />
+                    </div>
                 {:else if section.type === '3d'}
                     {#if section.controls.length > 0}
                         <div class="controls-strip">
@@ -580,6 +643,75 @@ show [phalange_angle]`,
         border-radius: 2px 2px 0 0;
         margin-top: 12px;
         font-size: 13px;
+    }
+
+    .animation-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        background: #F5F0E4;
+        border: 1px solid #D5D0C4;
+        border-bottom: none;
+        border-radius: 2px 2px 0 0;
+        margin-top: 12px;
+        font-size: 13px;
+        font-family: 'IBM Plex Mono', monospace;
+    }
+
+    .animation-controls button {
+        background: none;
+        border: 1px solid #D5D0C4;
+        border-radius: 3px;
+        cursor: pointer;
+        padding: 2px 8px;
+        font-size: 14px;
+        line-height: 1;
+    }
+
+    .animation-controls button:hover {
+        background: #E8E3D6;
+    }
+
+    .animation-controls input[type="range"] {
+        flex: 1;
+        accent-color: #80BE8C;
+        height: 4px;
+        -webkit-appearance: none;
+        appearance: none;
+        background: #D5D0C4;
+        border-radius: 2px;
+        outline: none;
+    }
+
+    .animation-controls input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 6px;
+        height: 14px;
+        border-radius: 2px;
+        background: #80BE8C;
+        cursor: pointer;
+    }
+
+    .animation-controls input[type="range"]::-moz-range-thumb {
+        width: 6px;
+        height: 14px;
+        border-radius: 2px;
+        background: #80BE8C;
+        border: none;
+        cursor: pointer;
+    }
+
+    .animation-controls input[type="range"]::-moz-range-track {
+        height: 4px;
+        background: #D5D0C4;
+        border-radius: 2px;
+    }
+
+    .animation-controls span {
+        color: #666;
+        white-space: nowrap;
     }
 
     .control-row {

@@ -32,6 +32,14 @@ pub enum OutputSection {
     Plot3D { points: Vec<[f64; 3]> },
     #[serde(rename = "surface3d")]
     SurfacePlot3D { rows: Vec<Vec<[f64; 3]>> },
+    #[serde(rename = "animation")]
+    Animation { frames: Vec<AnimationFrame> },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AnimationFrame {
+    pub nodes: Vec<ModelNode>,
+    pub meshes: Vec<MeshAttachmentOutput>,
 }
 
 #[derive(Clone, Debug)]
