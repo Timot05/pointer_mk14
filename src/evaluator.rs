@@ -771,19 +771,17 @@ fn builtin_show() -> RtValue {
         if !solved.converged {
             ctx.sections.push(OutputSection::Text {
                 content: "show: solver did not converge".into(),
+                verbose: false,
             });
             return Err("show: solver did not converge".into());
         }
 
         // Update builder constants and env with solved values
-        let mut new_constants: Vec<(VarId, f64)> = solved
-            .values
-            .iter()
-            .map(|(&vid, &val)| (vid, val))
-            .filter(|(vid, _)| !ctx.free_vars.contains(vid))
-            .collect();
-        new_constants.sort_by_key(|(vid, _)| vid.0);
-        ctx.builder.set_constants(new_constants);
+        for (&vid, &val) in &solved.values {
+            if !ctx.free_vars.contains(&vid) {
+                ctx.builder.upsert_constant(vid, val);
+            }
+        }
 
         for value in ctx.env.values_mut() {
             if let RtValue::Scalar(vid, slot, _) = value {
@@ -795,7 +793,7 @@ fn builtin_show() -> RtValue {
         ctx.last_solved = solved.values.clone();
 
         let msg = format!("solved: converged, {} variables", solved.values.len());
-        ctx.sections.push(OutputSection::Text { content: msg });
+        ctx.sections.push(OutputSection::Text { content: msg, verbose: true });
 
         // 3. Build all_values and 3D section
         let all_values = build_value_map(ctx, &constants);
@@ -1012,7 +1010,7 @@ fn format_value(value: &RtValue, ctx: &Ctx) -> String {
 fn builtin_printfn() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         let text = format_value(&value, ctx);
-        ctx.sections.push(OutputSection::Text { content: text });
+        ctx.sections.push(OutputSection::Text { content: text, verbose: false });
         Ok(RtValue::Unit)
     }))
 }
@@ -1035,21 +1033,16 @@ fn builtin_solve() -> RtValue {
 
         let solved = crate::gradient_solver::solve_system(&resolved, &filtered_constants);
         if !solved.converged {
-            println!("solve: did not converge");
-            ctx.sections.push(OutputSection::Text {
-                content: "solve: did not converge".into(),
-            });
-            return Err("solve: solver did not converge".into());
+            let msg = "solve: solver did not converge";
+            ctx.sections.push(OutputSection::Text { content: msg.into(), verbose: false });
+            return Err(msg.into());
         }
 
-        let mut new_constants: Vec<(VarId, f64)> = solved
-            .values
-            .iter()
-            .map(|(&vid, &val)| (vid, val))
-            .filter(|(vid, _)| !ctx.free_vars.contains(vid))
-            .collect();
-        new_constants.sort_by_key(|(vid, _)| vid.0);
-        ctx.builder.set_constants(new_constants);
+        for (&vid, &val) in &solved.values {
+            if !ctx.free_vars.contains(&vid) {
+                ctx.builder.upsert_constant(vid, val);
+            }
+        }
 
         for value in ctx.env.values_mut() {
             if let RtValue::Scalar(vid, slot, _) = value {
@@ -1061,8 +1054,7 @@ fn builtin_solve() -> RtValue {
         ctx.last_solved = solved.values.clone();
 
         let msg = format!("solved: converged, {} variables", solved.values.len());
-        println!("{}", msg);
-        ctx.sections.push(OutputSection::Text { content: msg });
+        ctx.sections.push(OutputSection::Text { content: msg, verbose: true });
         Ok(RtValue::Unit)
     }))
 }
@@ -1083,6 +1075,12 @@ fn builtin_solve_load() -> RtValue {
         let result = crate::loads::compute_reaction_forces(&resolved, &all_values)
             .map_err(|e| format!("solve_load: {e}"))?;
 
+        if result.solved_vars.is_empty() {
+            let msg = "solve_load: no reaction variables to solve (active constraints need unknown variables)";
+            ctx.sections.push(OutputSection::Text { content: msg.into(), verbose: false });
+            return Err(msg.into());
+        }
+
         // Write solved reaction values back into env scalars
         for (vid, val) in &result.solved_vars {
             for env_val in ctx.env.values_mut() {
@@ -1095,8 +1093,66 @@ fn builtin_solve_load() -> RtValue {
         }
 
         let msg = format!("solve_load: {} reaction variables solved", result.solved_vars.len());
-        ctx.sections.push(OutputSection::Text { content: msg });
+        ctx.sections.push(OutputSection::Text { content: msg, verbose: true });
+
         Ok(RtValue::Unit)
+    }))
+}
+
+fn resolve_scalar(v: &RtValue, ctx: &Ctx) -> Option<f64> {
+    match v {
+        RtValue::Scalar(_, Some(x), _) => Some(*x),
+        RtValue::Scalar(vid, None, _) => ctx.last_solved.get(vid).copied(),
+        _ => None,
+    }
+}
+
+fn builtin_plot() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        let RtValue::List(items) = value else {
+            return Err("plot expects a list of (x, y) tuples".into());
+        };
+        let mut points = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            let RtValue::Tuple(pair) = item else {
+                return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
+            };
+            if pair.len() != 2 {
+                return Err(format!("plot: item {} must be a 2-tuple, got {}-tuple", i, pair.len()));
+            }
+            let x = resolve_scalar(&pair[0], ctx)
+                .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
+            let y = resolve_scalar(&pair[1], ctx)
+                .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
+            points.push([x, y]);
+        }
+        ctx.sections.push(OutputSection::Plot { points });
+        Ok(RtValue::Unit)
+    }))
+}
+
+fn builtin_range() -> RtValue {
+    // range start end count
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, start_val| {
+        let start = as_const(start_val, "range start")?;
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, end_val| {
+            let end = as_const(end_val, "range end")?;
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, count_val| {
+                let count = as_const(count_val, "range count")? as usize;
+                if count < 2 {
+                    return Err("range: count must be at least 2".into());
+                }
+                let step = (end - start) / (count - 1) as f64;
+                let mut items = Vec::with_capacity(count);
+                for i in 0..count {
+                    let v = start + step * i as f64;
+                    let vid = ctx.fresh_var();
+                    ctx.builder.add_constant(vid, v);
+                    items.push(RtValue::Scalar(vid, Some(v), None));
+                }
+                Ok(RtValue::List(items))
+            })))
+        })))
     }))
 }
 
@@ -1357,6 +1413,8 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
     ctx.env.insert("solve_load".into(), builtin_solve_load());
+    ctx.env.insert("plot".into(), builtin_plot());
+    ctx.env.insert("range".into(), builtin_range());
 
     ctx
 }

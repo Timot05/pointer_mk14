@@ -12,7 +12,11 @@ use crate::translation::Translation;
 #[serde(tag = "type")]
 pub enum OutputSection {
     #[serde(rename = "text")]
-    Text { content: String },
+    Text {
+        content: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        verbose: bool,
+    },
     #[serde(rename = "3d")]
     Model {
         id: usize,
@@ -20,6 +24,8 @@ pub enum OutputSection {
         variables: Vec<ModelVariable>,
         controls: Vec<ModelVariable>,
     },
+    #[serde(rename = "plot")]
+    Plot { points: Vec<[f64; 2]> },
 }
 
 #[derive(Clone, Debug)]

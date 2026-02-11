@@ -1,0 +1,145 @@
+<script lang="ts">
+    export let points: [number, number][] = [];
+
+    const width = 600;
+    const height = 250;
+    const pad = { top: 16, right: 20, bottom: 32, left: 52 };
+
+    $: plotW = width - pad.left - pad.right;
+    $: plotH = height - pad.top - pad.bottom;
+
+    $: xs = points.map(p => p[0]);
+    $: ys = points.map(p => p[1]);
+
+    $: xMin = xs.length ? Math.min(...xs) : 0;
+    $: xMax = xs.length ? Math.max(...xs) : 1;
+    $: yMin = ys.length ? Math.min(...ys) : 0;
+    $: yMax = ys.length ? Math.max(...ys) : 1;
+
+    // Add padding to range so points aren't on edges
+    $: xRange = xMax - xMin || 1;
+    $: yRange = yMax - yMin || 1;
+    $: xLo = xMin - xRange * 0.05;
+    $: xHi = xMax + xRange * 0.05;
+    $: yLo = yMin - yRange * 0.05;
+    $: yHi = yMax + yRange * 0.05;
+
+    function sx(v: number) { return pad.left + ((v - xLo) / (xHi - xLo)) * plotW; }
+    function sy(v: number) { return pad.top + plotH - ((v - yLo) / (yHi - yLo)) * plotH; }
+
+    function niceStep(range: number, targetTicks: number): number {
+        const rough = range / targetTicks;
+        const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+        const norm = rough / mag;
+        let step: number;
+        if (norm < 1.5) step = 1;
+        else if (norm < 3.5) step = 2;
+        else if (norm < 7.5) step = 5;
+        else step = 10;
+        return step * mag;
+    }
+
+    function ticks(lo: number, hi: number, target: number): number[] {
+        if (hi - lo < 1e-12) return [lo];
+        const step = niceStep(hi - lo, target);
+        const start = Math.ceil(lo / step) * step;
+        const result: number[] = [];
+        for (let v = start; v <= hi + step * 0.001; v += step) {
+            result.push(v);
+        }
+        return result;
+    }
+
+    $: xTicks = ticks(xLo, xHi, 6);
+    $: yTicks = ticks(yLo, yHi, 5);
+
+    function fmt(v: number): string {
+        if (Math.abs(v) < 1e-10) return '0';
+        if (Math.abs(v) >= 1000 || (Math.abs(v) < 0.01 && v !== 0)) return v.toExponential(1);
+        const s = v.toPrecision(3);
+        return parseFloat(s).toString();
+    }
+
+    $: polyline = points.map(p => `${sx(p[0])},${sy(p[1])}`).join(' ');
+</script>
+
+<div class="plot-container">
+    <svg viewBox="0 0 {width} {height}" preserveAspectRatio="xMidYMid meet">
+        <!-- gridlines -->
+        {#each xTicks as t}
+            <line x1={sx(t)} y1={pad.top} x2={sx(t)} y2={pad.top + plotH} class="grid" />
+        {/each}
+        {#each yTicks as t}
+            <line x1={pad.left} y1={sy(t)} x2={pad.left + plotW} y2={sy(t)} class="grid" />
+        {/each}
+
+        <!-- axes -->
+        <line x1={pad.left} y1={pad.top + plotH} x2={pad.left + plotW} y2={pad.top + plotH} class="axis" />
+        <line x1={pad.left} y1={pad.top} x2={pad.left} y2={pad.top + plotH} class="axis" />
+
+        <!-- x tick labels -->
+        {#each xTicks as t}
+            <text x={sx(t)} y={pad.top + plotH + 16} class="tick-label" text-anchor="middle">{fmt(t)}</text>
+        {/each}
+
+        <!-- y tick labels -->
+        {#each yTicks as t}
+            <text x={pad.left - 8} y={sy(t) + 4} class="tick-label" text-anchor="end">{fmt(t)}</text>
+        {/each}
+
+        <!-- data line -->
+        {#if points.length > 1}
+            <polyline points={polyline} class="data-line" />
+        {/if}
+
+        <!-- data points -->
+        {#each points as p}
+            <circle cx={sx(p[0])} cy={sy(p[1])} r="3" class="data-dot" />
+        {/each}
+    </svg>
+</div>
+
+<style>
+    .plot-container {
+        width: 100%;
+        max-width: 600px;
+        margin: 12px 0;
+        border: 1px solid #D5D0C4;
+        border-radius: 2px;
+        background: #FEFCF3;
+    }
+
+    svg {
+        display: block;
+        width: 100%;
+        height: auto;
+    }
+
+    .grid {
+        stroke: #E8E3D6;
+        stroke-width: 0.5;
+    }
+
+    .axis {
+        stroke: #999;
+        stroke-width: 1;
+    }
+
+    .tick-label {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 10px;
+        fill: #888;
+    }
+
+    .data-line {
+        fill: none;
+        stroke: #55775C;
+        stroke-width: 2;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+    }
+
+    .data-dot {
+        fill: #55775C;
+    }
+</style>

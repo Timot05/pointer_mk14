@@ -72,6 +72,7 @@ fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnap
             return (
                 vec![OutputSection::Text {
                     content: format!("Parse errors:\n{}", msg),
+                    verbose: false,
                 }],
                 HashMap::new(),
             );
@@ -83,6 +84,7 @@ fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnap
         Err(e) => (
             vec![OutputSection::Text {
                 content: format!("Evaluation error: {}", e),
+                verbose: false,
             }],
             HashMap::new(),
         ),

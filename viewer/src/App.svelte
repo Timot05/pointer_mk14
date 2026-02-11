@@ -2,6 +2,7 @@
     import ThrelteViewer from './lib/components/ThrelteViewer.svelte';
     import Editor from './lib/components/Editor.svelte';
     import HelpPage from './lib/components/HelpPage.svelte';
+    import PlotChart from './lib/components/PlotChart.svelte';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -35,8 +36,9 @@
     };
 
     type OutputSection =
-        | { type: 'text'; content: string }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] };
+        | { type: 'text'; content: string; verbose?: boolean }
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] }
+        | { type: 'plot'; points: [number, number][] };
 
     type ModelConfig = {
         free_vars: number[];
@@ -51,6 +53,7 @@
     let page: 'main' | 'help' = 'main';
     let loadDropdownOpen = false;
     let editorRef: Editor;
+    let showVerbose = false;
 
     // Per-model configs for runtime re-solving
     let modelConfigs: Record<number, ModelConfig> = {};
@@ -266,7 +269,7 @@ let makeFinger = fun atPos ->
 end
 
 let makeThumb = fun atPos ->
-    [trapLength, sectionLength]
+    [trapLength; sectionLength]
     scan app pop atPos
 end
 
@@ -359,16 +362,26 @@ show [phalange_angle]`,
                 <Editor bind:this={editorRef} {initialCode} onEval={evalCode} {highlightSpans} />
             {/if}
         </aside>
+        <div class="output-pane">
+            <label class="verbose-toggle">
+                <input type="checkbox" bind:checked={showVerbose} />
+                <span>verbose</span>
+            </label>
         <main bind:this={mainEl}>
             {#if sections.length === 0}
                 <pre class="empty">waiting for compiler output...</pre>
             {/if}
             {#each sections as section, i}
+                {#if section.type === 'text' && section.verbose === true && !showVerbose}
+                    <!-- hidden -->
+                {:else}
                 {#if i > 0}
                     <hr class="section-divider" />
                 {/if}
                 {#if section.type === 'text'}
                     <pre>{section.content}</pre>
+                {:else if section.type === 'plot'}
+                    <PlotChart points={section.points} />
                 {:else if section.type === '3d'}
                     {#if section.controls.length > 0}
                         <div class="controls-strip">
@@ -405,8 +418,10 @@ show [phalange_angle]`,
                         />
                     </div>
                 {/if}
+                {/if}
             {/each}
         </main>
+        </div>
     </div>
     {/if}
 </div>
@@ -500,7 +515,7 @@ show [phalange_angle]`,
     }
 
     main {
-        flex: 1;
+        height: 100%;
         overflow-y: auto;
         padding: 16px;
     }
@@ -592,5 +607,39 @@ show [phalange_angle]`,
 
     .control-value.disabled:hover {
         background: transparent;
+    }
+
+    .output-pane {
+        position: relative;
+        flex: 1;
+        overflow: hidden;
+    }
+
+    .verbose-toggle {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+        color: #999;
+        cursor: pointer;
+        user-select: none;
+        background: #F5F0E4;
+        border: 1px solid #D5D0C4;
+        border-radius: 3px;
+        padding: 3px 8px;
+    }
+
+    .verbose-toggle:hover {
+        color: #666;
+    }
+
+    .verbose-toggle input {
+        margin: 0;
+        cursor: pointer;
+        accent-color: #80BE8C;
     }
 </style>

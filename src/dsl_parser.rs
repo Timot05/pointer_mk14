@@ -492,7 +492,7 @@ impl Parser {
                             self.next();
                             break;
                         }
-                        Some(Token::Newline) | Some(Token::Semicolon) | Some(Token::Comma) => {
+                        Some(Token::Newline) | Some(Token::Semicolon) => {
                             self.next();
                             continue;
                         }
@@ -506,9 +506,6 @@ impl Parser {
                     items.push(S { node: expr, span: Span { start: start_span.start, end: end_span.end } });
 
                     match self.peek() {
-                        Some(Token::Comma) => {
-                            self.next();
-                        }
                         Some(Token::RightBracket) => {
                             self.next();
                             break;
@@ -516,7 +513,8 @@ impl Parser {
                         Some(Token::Newline) | Some(Token::Semicolon) => {
                             self.next();
                         }
-                        _ => {}
+                        None => break,
+                        _ => break, // no implicit space-separation; require ; or newline
                     }
                 }
                 Some(Expr::List(items))
@@ -813,7 +811,7 @@ mod tests {
 
     #[test]
     fn test_parse_list_literal() {
-        let input = "let xs = [1, 2, 3]";
+        let input = "let xs = [1; 2; 3]";
         let result = parse(input);
         assert!(result.is_ok());
         let program = result.unwrap();
