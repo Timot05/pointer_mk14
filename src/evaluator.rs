@@ -1525,6 +1525,10 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("origin".into(), RtValue::Pose(origin_id));
     ctx.env.insert("ori".into(), RtValue::Pose(origin_id));
 
+    let pi_vid = ctx.fresh_var();
+    ctx.builder.add_constant(pi_vid, std::f64::consts::PI);
+    ctx.env.insert("PI".into(), RtValue::Scalar(pi_vid, Some(std::f64::consts::PI), None));
+
     ctx.env.insert("unknown".into(), builtin_unknown());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("one_dof_rotation".into(), builtin_one_dof_rotation());

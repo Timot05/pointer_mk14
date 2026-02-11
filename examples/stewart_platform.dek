@@ -1,0 +1,85 @@
+// Stewart platform
+// Platform pose (controllable)
+let platX = 0
+let platY = 0
+let height = 0.2
+let roll = 0
+let pitch = 0
+let yaw = 0
+
+// Build platform center
+tx platX origin
+ty platY pop
+tz height pop
+rx roll pop
+ry pitch pop
+let platform = rz yaw pop
+
+// Top attachment points (3 points in triangle, radius 0.04)
+let t1 = tx 0.04 platform
+rz 2.0944 platform
+let t2 = tx 0.04 pop
+rz -2.0944 platform
+let t3 = tx 0.04 pop
+
+// Base attachment points (3 pairs, radius 0.08)
+// Pair 1 near 0°
+rz -0.09 origin
+let b1a = tx 0.08 pop
+rz 0.09 origin
+let b1b = tx 0.08 pop
+
+// Pair 2 near 120°
+rz 2.0044 origin
+let b2a = tx 0.08 pop
+rz 2.1844 origin
+let b2b = tx 0.08 pop
+
+// Pair 3 near 240°
+rz -2.1844 origin
+let b3a = tx 0.08 pop
+rz -2.0044 origin
+let b3b = tx 0.08 pop
+
+// Each pair of legs collapses to a shared top point
+// Pair 1 → t1
+rxyz b1a
+tz 0.2 pop
+tzfree pop
+rxy pop
+collapse t1 pop
+
+rxyz b1b
+tz 0.2 pop
+tzfree pop
+rxy pop
+collapse t1 pop
+
+// Pair 2 → t2
+rxyz b2a
+tz 0.2 pop
+tzfree pop
+rxy pop
+collapse t2 pop
+
+rxyz b2b
+tz 0.2 pop
+tzfree pop
+rxy pop
+collapse t2 pop
+
+// Pair 3 → t3
+rxyz b3a
+tz 0.2 pop
+tzfree pop
+rxy pop
+collapse t3 pop
+
+rxyz b3b
+tz 0.2 pop
+tzfree pop
+rxy pop
+collapse t3 pop
+
+solve ()
+show [platX; platY; height; roll; pitch; yaw]
