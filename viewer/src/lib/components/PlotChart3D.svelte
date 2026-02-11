@@ -130,6 +130,8 @@
     $: xLabelPos = (() => { const [px, py] = project(xHi, yLo, zLo); return { x: px + 10, y: py + 6 }; })();
     $: yLabelPos = (() => { const [px, py] = project(xLo, yHi, zLo); return { x: px - 10, y: py - 4 }; })();
     $: zLabelPos = (() => { const [px, py] = project(xLo, yLo, zHi); return { x: px - 10, y: py + 6 }; })();
+
+    let hovered: { px: number; py: number; x: number; y: number; z: number } | null = null;
 </script>
 
 <div class="plot-container">
@@ -173,9 +175,19 @@
         {/each}
 
         <!-- Data points -->
-        {#each projected as [px, py]}
-            <circle cx={px} cy={py} r="3" class="data-dot" />
+        {#each projected as [px, py], idx}
+            <circle cx={px} cy={py} r="3" class="data-dot"
+                on:mouseenter={() => hovered = { px, py, x: points[idx][0], y: points[idx][1], z: points[idx][2] }}
+                on:mouseleave={() => hovered = null}
+            />
         {/each}
+
+        <!-- hover tooltip -->
+        {#if hovered}
+            {@const label = `x: ${fmt(hovered.x)}  y: ${fmt(hovered.y)}  z: ${fmt(hovered.z)}`}
+            <rect x={hovered.px + 8} y={hovered.py - 28} width={label.length * 6.5 + 16} height="24" rx="3" class="tooltip-bg" />
+            <text x={hovered.px + 16} y={hovered.py - 12} class="tooltip-text">{label}</text>
+        {/if}
     </svg>
 </div>
 
@@ -230,5 +242,24 @@
 
     .data-dot {
         fill: #55775C;
+        cursor: crosshair;
+    }
+
+    .data-dot:hover {
+        fill: #3d5a43;
+        r: 5;
+    }
+
+    .tooltip-bg {
+        fill: #333;
+        fill-opacity: 0.85;
+        pointer-events: none;
+    }
+
+    .tooltip-text {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        fill: #fff;
+        pointer-events: none;
     }
 </style>

@@ -4,6 +4,7 @@
     import HelpPage from './lib/components/HelpPage.svelte';
     import PlotChart from './lib/components/PlotChart.svelte';
     import PlotChart3D from './lib/components/PlotChart3D.svelte';
+    import SurfacePlot3D from './lib/components/SurfacePlot3D.svelte';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -40,7 +41,8 @@
         | { type: 'text'; content: string; verbose?: boolean }
         | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] }
         | { type: 'plot'; points: [number, number][] }
-        | { type: 'plot3d'; points: [number, number, number][] };
+        | { type: 'plot3d'; points: [number, number, number][] }
+        | { type: 'surface3d'; rows: [number, number, number][][] };
 
     type ModelConfig = {
         free_vars: number[];
@@ -56,6 +58,10 @@
     let loadDropdownOpen = false;
     let editorRef: Editor;
     let showVerbose = false;
+    let evaluating = false;
+    let spinnerFrame = 0;
+    let spinnerInterval: ReturnType<typeof setInterval> | null = null;
+    const spinnerChars = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
 
     // Per-model configs for runtime re-solving
     let modelConfigs: Record<number, ModelConfig> = {};
@@ -301,6 +307,9 @@ show [phalange_angle]`,
     async function evalCode(code: string) {
         modelConfigs = {};
         configVersion = 0;
+        evaluating = true;
+        spinnerFrame = 0;
+        spinnerInterval = setInterval(() => { spinnerFrame = (spinnerFrame + 1) % spinnerChars.length; }, 80);
         try {
             const response = await fetch('/eval', {
                 method: 'POST',
@@ -316,6 +325,8 @@ show [phalange_angle]`,
         } catch (error) {
             console.error('Error evaluating code:', error);
         }
+        if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = null; }
+        evaluating = false;
     }
 
     function handleWindowClick(e: MouseEvent) {
@@ -386,6 +397,8 @@ show [phalange_angle]`,
                     <PlotChart points={section.points} />
                 {:else if section.type === 'plot3d'}
                     <PlotChart3D points={section.points} />
+                {:else if section.type === 'surface3d'}
+                    <SurfacePlot3D rows={section.rows} />
                 {:else if section.type === '3d'}
                     {#if section.controls.length > 0}
                         <div class="controls-strip">
@@ -425,6 +438,9 @@ show [phalange_angle]`,
                 {/if}
             {/each}
         </main>
+            {#if evaluating}
+                <div class="eval-toast">{spinnerChars[spinnerFrame]} Evaluating</div>
+            {/if}
         </div>
     </div>
     {/if}
@@ -645,5 +661,20 @@ show [phalange_angle]`,
         margin: 0;
         cursor: pointer;
         accent-color: #80BE8C;
+    }
+
+    .eval-toast {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #333;
+        color: #fff;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 12px;
+        padding: 6px 16px;
+        border-radius: 4px;
+        opacity: 0.85;
+        pointer-events: none;
     }
 </style>

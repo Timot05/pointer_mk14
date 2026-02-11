@@ -28,6 +28,8 @@ pub enum OutputSection {
     Plot { points: Vec<[f64; 2]> },
     #[serde(rename = "plot3d")]
     Plot3D { points: Vec<[f64; 3]> },
+    #[serde(rename = "surface3d")]
+    SurfacePlot3D { rows: Vec<Vec<[f64; 3]>> },
 }
 
 #[derive(Clone, Debug)]

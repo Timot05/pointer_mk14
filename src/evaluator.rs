@@ -897,6 +897,28 @@ fn builtin_map() -> RtValue {
     }))
 }
 
+fn builtin_flat_map() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
+        let RtValue::Func(f) = func else {
+            return Err("flat_map expects a function".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, list| {
+            let RtValue::List(items) = list else {
+                return Err("flat_map expects a list".into());
+            };
+            let mut out = Vec::new();
+            for item in items {
+                let result = f.call(ctx, item)?;
+                match result {
+                    RtValue::List(sub) => out.extend(sub),
+                    other => out.push(other),
+                }
+            }
+            Ok(RtValue::List(out))
+        })))
+    }))
+}
+
 fn builtin_zip_with() -> RtValue {
     // zip_with f [a, b] [x, y] => [f a x, f b y]
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func| {
@@ -1062,38 +1084,27 @@ fn builtin_solve() -> RtValue {
 
 fn builtin_solve_load() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
-        // Accept either () or a list of variable name strings
-        let incoming_names: Vec<String> = match value {
+        let incoming: Vec<VarId> = match value {
             RtValue::List(items) => {
                 items
                     .into_iter()
                     .map(|item| match item {
-                        RtValue::Str(s) => Ok(s),
+                        RtValue::Scalar(vid, _, _) => Ok(vid),
                         other => Err(format!(
-                            "solve_load: expected string in incoming list, got {:?}",
+                            "solve_load: expected scalar variable in incoming list, got {:?}",
                             other
                         )),
                     })
                     .collect::<Result<Vec<_>, _>>()?
             }
-            _ => return Err("solve_load expects `()` or a list of variable names".into()),
+            RtValue::Unit => vec![],
+            _ => return Err("solve_load expects `()` or a list of variables".into()),
         };
 
         let (system, constants, _node_spans) = ctx.builder.snapshot();
         let name_map = build_name_map(ctx);
         let resolved = resolve_system(&system, &name_map)?;
         let all_values = build_value_map(ctx, &constants);
-
-        // Resolve incoming variable names to VarIds
-        let incoming: Vec<VarId> = incoming_names
-            .iter()
-            .map(|name| {
-                name_map
-                    .get(name)
-                    .copied()
-                    .ok_or_else(|| format!("solve_load: unknown variable name '{}'", name))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
 
         let result = crate::loads::compute_reaction_forces(
             &resolved,
@@ -1142,6 +1153,34 @@ fn builtin_plot() -> RtValue {
         };
         if items.is_empty() {
             return Err("plot: list must not be empty".into());
+        }
+        // Detect grid input: list of lists of 3-tuples → SurfacePlot3D
+        if matches!(&items[0], RtValue::List(_)) {
+            let mut rows = Vec::with_capacity(items.len());
+            for (ri, row_item) in items.iter().enumerate() {
+                let RtValue::List(row) = row_item else {
+                    return Err(format!("plot: row {} must be a list, got {:?}", ri, row_item));
+                };
+                let mut row_points = Vec::with_capacity(row.len());
+                for (ci, cell) in row.iter().enumerate() {
+                    let RtValue::Tuple(triple) = cell else {
+                        return Err(format!("plot: row {} item {} must be a 3-tuple, got {:?}", ri, ci, cell));
+                    };
+                    if triple.len() != 3 {
+                        return Err(format!("plot: row {} item {} must be a 3-tuple, got {}-tuple", ri, ci, triple.len()));
+                    }
+                    let x = resolve_scalar(&triple[0], ctx)
+                        .ok_or_else(|| format!("plot: row {} item {} x must be a resolved scalar", ri, ci))?;
+                    let y = resolve_scalar(&triple[1], ctx)
+                        .ok_or_else(|| format!("plot: row {} item {} y must be a resolved scalar", ri, ci))?;
+                    let z = resolve_scalar(&triple[2], ctx)
+                        .ok_or_else(|| format!("plot: row {} item {} z must be a resolved scalar", ri, ci))?;
+                    row_points.push([x, y, z]);
+                }
+                rows.push(row_points);
+            }
+            ctx.sections.push(OutputSection::SurfacePlot3D { rows });
+            return Ok(RtValue::Unit);
         }
         // Detect tuple size from first element
         let first_len = match &items[0] {
@@ -1468,6 +1507,7 @@ pub fn initial_ctx() -> Ctx {
         })))
     })));
     ctx.env.insert("map".into(), builtin_map());
+    ctx.env.insert("flat_map".into(), builtin_flat_map());
     ctx.env.insert("fold".into(), builtin_fold());
     ctx.env.insert("scan".into(), builtin_scan());
     ctx.env.insert("zip_with".into(), builtin_zip_with());
@@ -1787,5 +1827,123 @@ let myNode = tx ? origin
             }
             other => panic!("expected Operation node, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn curried_fun_with_map() {
+        use crate::dsl_parser;
+
+        // Multi-param fun auto-curries: `fun x y -> body end` → Lambda(x, Lambda(y, body))
+        // Partial application `f 1.0` yields a function, then map applies it.
+        let source = r#"
+let f = fun x y -> (x, y) end
+map (f 1.0) [2.0; 3.0] |> plot
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, _) = eval_to_sections(&program).expect("eval failed");
+
+        let plot = sections.iter().find(|s| matches!(s, OutputSection::Plot { .. }));
+        assert!(plot.is_some(), "expected a Plot section, got: {:?}", sections);
+        if let Some(OutputSection::Plot { points }) = plot {
+            assert_eq!(points.len(), 2);
+            assert!((points[0][0] - 1.0).abs() < 1e-10);
+            assert!((points[0][1] - 2.0).abs() < 1e-10);
+            assert!((points[1][0] - 1.0).abs() < 1e-10);
+            assert!((points[1][1] - 3.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn flat_map_2d_grid_to_plot3d() {
+        use crate::dsl_parser;
+
+        // flat_map needs its function as a let-binding since inline `fun` is not
+        // supported in expression position. Inner function via curried multi-param.
+        let source = r#"
+let f = fun x y -> (x, y, x) end
+let xs = [1.0; 2.0]
+let row = fun x -> map (f x) xs end
+flat_map row xs |> plot
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, _) = eval_to_sections(&program).expect("eval failed");
+
+        let plot3d = sections.iter().find(|s| matches!(s, OutputSection::Plot3D { .. }));
+        assert!(plot3d.is_some(), "expected a Plot3D section, got: {:?}", sections);
+        if let Some(OutputSection::Plot3D { points }) = plot3d {
+            assert_eq!(points.len(), 4); // 2×2 grid
+            // (1,1,1), (1,2,1), (2,1,2), (2,2,2)
+            assert!((points[0][0] - 1.0).abs() < 1e-10);
+            assert!((points[0][1] - 1.0).abs() < 1e-10);
+            assert!((points[0][2] - 1.0).abs() < 1e-10);
+            assert!((points[3][0] - 2.0).abs() < 1e-10);
+            assert!((points[3][1] - 2.0).abs() < 1e-10);
+            assert!((points[3][2] - 2.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn nested_fun_in_let_body_parses() {
+        use crate::dsl_parser;
+
+        // Nested `fun` inside another fun body works because the body
+        // is parsed as block items, and `let ... = fun ... end` is a valid item.
+        let source = r#"
+let f = fun a1 ->
+    let g = fun a2 -> (a1, a2) end
+    g
+end
+map (f 1.0) [2.0; 3.0] |> plot
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, _) = eval_to_sections(&program).expect("eval failed");
+
+        let plot = sections.iter().find(|s| matches!(s, OutputSection::Plot { .. }));
+        assert!(plot.is_some(), "expected a Plot section, got: {:?}", sections);
+        if let Some(OutputSection::Plot { points }) = plot {
+            assert_eq!(points.len(), 2);
+            assert!((points[0][0] - 1.0).abs() < 1e-10);
+            assert!((points[0][1] - 2.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn plot_grid_of_3tuples_produces_surface3d() {
+        use crate::dsl_parser;
+        let source = r#"
+let f = fun x y -> (x, y, x) end
+let xs = range 0.0 2.0 3
+let row = fun x -> map (f x) xs end
+map row xs |> plot
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, _) = eval_to_sections(&program).expect("eval failed");
+
+        let surface = sections.iter().find(|s| matches!(s, OutputSection::SurfacePlot3D { .. }));
+        assert!(surface.is_some(), "expected a SurfacePlot3D section, got: {:?}", sections);
+        if let Some(OutputSection::SurfacePlot3D { rows }) = surface {
+            assert_eq!(rows.len(), 3, "expected 3 rows");
+            assert_eq!(rows[0].len(), 3, "expected 3 columns per row");
+            // First point: f(0,0) = (0,0,0)
+            assert!((rows[0][0][0]).abs() < 1e-10);
+            assert!((rows[0][0][1]).abs() < 1e-10);
+            assert!((rows[0][0][2]).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn surface3d_json_format() {
+        use crate::dsl_parser;
+        let source = r#"
+let f = fun x y -> (x, y, x) end
+let xs = range 0.0 1.0 3
+let row = fun x -> map (f x) xs end
+map row xs |> plot
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, _) = eval_to_sections(&program).expect("eval failed");
+        let json = serde_json::to_string_pretty(&sections).unwrap();
+        println!("{}", json);
+        assert!(json.contains("surface3d"));
     }
 }

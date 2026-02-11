@@ -61,6 +61,8 @@
     }
 
     $: polyline = points.map(p => `${sx(p[0])},${sy(p[1])}`).join(' ');
+
+    let hovered: { px: number; py: number; x: number; y: number } | null = null;
 </script>
 
 <div class="plot-container">
@@ -94,8 +96,18 @@
 
         <!-- data points -->
         {#each points as p}
-            <circle cx={sx(p[0])} cy={sy(p[1])} r="3" class="data-dot" />
+            <circle cx={sx(p[0])} cy={sy(p[1])} r="3" class="data-dot"
+                on:mouseenter={() => hovered = { px: sx(p[0]), py: sy(p[1]), x: p[0], y: p[1] }}
+                on:mouseleave={() => hovered = null}
+            />
         {/each}
+
+        <!-- hover tooltip -->
+        {#if hovered}
+            {@const label = `x: ${fmt(hovered.x)}  y: ${fmt(hovered.y)}`}
+            <rect x={hovered.px + 8} y={hovered.py - 28} width={label.length * 6.5 + 16} height="24" rx="3" class="tooltip-bg" />
+            <text x={hovered.px + 16} y={hovered.py - 12} class="tooltip-text">{label}</text>
+        {/if}
     </svg>
 </div>
 
@@ -141,5 +153,24 @@
 
     .data-dot {
         fill: #55775C;
+        cursor: crosshair;
+    }
+
+    .data-dot:hover {
+        fill: #3d5a43;
+        r: 5;
+    }
+
+    .tooltip-bg {
+        fill: #333;
+        fill-opacity: 0.85;
+        pointer-events: none;
+    }
+
+    .tooltip-text {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        fill: #fff;
+        pointer-events: none;
     }
 </style>
