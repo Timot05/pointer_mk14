@@ -306,6 +306,271 @@ fn build_constraint_plan(
 }
 
 // -----------------------------------------------------------------
+// Residual helpers & builder
+// -----------------------------------------------------------------
+
+fn normalize3f(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    let n = (x * x + y * y + z * z).sqrt();
+    if n == 0.0 {
+        panic!("zero-length axis");
+    }
+    (x / n, y / n, z / n)
+}
+
+fn cross3f(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> (f64, f64, f64) {
+    (
+        ay * bz - az * by,
+        az * bx - ax * bz,
+        ax * by - ay * bx,
+    )
+}
+
+/// Build an orthonormal basis (u,v,w) where w is the normalized axis.
+fn basis_from_axis(axis: (f64, f64, f64)) -> ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64)) {
+    let w = normalize3f(axis.0, axis.1, axis.2);
+    let h = if w.0.abs() < 0.9 {
+        (1.0, 0.0, 0.0)
+    } else {
+        (0.0, 1.0, 0.0)
+    };
+    let cross_result = cross3f(w.0, w.1, w.2, h.0, h.1, h.2);
+    let u = normalize3f(cross_result.0, cross_result.1, cross_result.2);
+    let v = cross3f(w.0, w.1, w.2, u.0, u.1, u.2);
+    (u, v, w)
+}
+
+fn dot3_dual_const(bx: f64, by: f64, bz: f64, v: &[Dual]) -> Dual {
+    Dual::constant(bx) * v[0] + Dual::constant(by) * v[1] + Dual::constant(bz) * v[2]
+}
+
+/// Full 6D error [dt; dr] expressed in `frame` coordinates.
+fn error6_in_frame(frame: &RigidTransform, a: &RigidTransform, b: &RigidTransform) -> [Dual; 6] {
+    let e6 = rigid_transform::error_between(a, b);
+    let inv_frame_rot = frame.rotation.conjugate();
+    let dt_w = [e6[0], e6[1], e6[2]];
+    let dr_w = [e6[3], e6[4], e6[5]];
+    let dt_l = inv_frame_rot.rotate(&dt_w);
+    let dr_l = inv_frame_rot.rotate(&dr_w);
+    [dt_l[0], dt_l[1], dt_l[2], dr_l[0], dr_l[1], dr_l[2]]
+}
+
+/// Select error components based on constraint type.
+/// If `is_locked`, all 6 DOFs are constrained.
+fn error_between_constrained(
+    frame: &RigidTransform,
+    constraint_type: &ConstraintType,
+    is_locked: bool,
+    a: &RigidTransform,
+    b: &RigidTransform,
+) -> Vec<Dual> {
+    let e6 = error6_in_frame(frame, a, b);
+    let dt = [e6[0], e6[1], e6[2]];
+    let dr = [e6[3], e6[4], e6[5]];
+
+    if is_locked {
+        return vec![dt[0], dt[1], dt[2], dr[0], dr[1], dr[2]];
+    }
+
+    match constraint_type {
+        ConstraintType::Fixed => {
+            vec![dt[0], dt[1], dt[2], dr[0], dr[1], dr[2]]
+        }
+        ConstraintType::OneDofRot { axis } => {
+            let (u, v, _w) = basis_from_axis((axis[0], axis[1], axis[2]));
+            let r_u = dot3_dual_const(u.0, u.1, u.2, &dr);
+            let r_v = dot3_dual_const(v.0, v.1, v.2, &dr);
+            vec![dt[0], dt[1], dt[2], r_u, r_v]
+        }
+        ConstraintType::TwoDofRot => vec![dt[0], dt[1], dt[2], dr[2]],
+        ConstraintType::ThreeDofRot => vec![dt[0], dt[1], dt[2]],
+        ConstraintType::OneDofTrans { axis } => {
+            let (u, v, _w) = basis_from_axis((axis[0], axis[1], axis[2]));
+            let t_u = dot3_dual_const(u.0, u.1, u.2, &dt);
+            let t_v = dot3_dual_const(v.0, v.1, v.2, &dt);
+            vec![t_u, t_v, dr[0], dr[1], dr[2]]
+        }
+        ConstraintType::TwoDofTrans => vec![dt[2], dr[0], dr[1], dr[2]],
+        ConstraintType::ThreeDofTrans => vec![dr[0], dr[1], dr[2]],
+    }
+}
+
+/// Extract 6-DOF tangent perturbation for a node from the input vector.
+/// Returns identity if the node is not in the input vector.
+pub fn get_tangent(
+    input_vector_ids: &[NodeId],
+    input_vector_values: &[Dual],
+    id: NodeId,
+) -> RigidTransform {
+    match input_vector_ids.iter().position(|&x| x == id) {
+        Some(index) => {
+            let pos = index * 6;
+            RigidTransform::from_tangent(&[
+                input_vector_values[pos],
+                input_vector_values[pos + 1],
+                input_vector_values[pos + 2],
+                input_vector_values[pos + 3],
+                input_vector_values[pos + 4],
+                input_vector_values[pos + 5],
+            ])
+        }
+        None => RigidTransform::identity(),
+    }
+}
+
+/// Fixed operation transform: parent_base⁻¹ * node_base.
+fn op_transform(base_transforms: &[RigidTransform], node_id: NodeId, previous: NodeId) -> RigidTransform {
+    let prev = base_transforms[previous.0];
+    let curr = base_transforms[node_id.0];
+    prev.inverse().compose(&curr)
+}
+
+/// Disturbed position of a node through chain propagation.
+///
+/// - **Position** nodes: `base * tangent(node)`. The tangent is identity
+///   if the node is not in the input vector (e.g. origin).
+/// - **Operation** nodes: `disturbed(parent) * op_fixed * tangent(node)`.
+///   Chain propagation flows through all ancestors. FullyConstrained ops
+///   not in the input vector get tangent = identity automatically.
+fn get_pos_disturbed(
+    system: &System<VarId>,
+    base_transforms: &[RigidTransform],
+    get_tangent_fn: &dyn Fn(NodeId) -> RigidTransform,
+    node_id: NodeId,
+) -> RigidTransform {
+    match &system.nodes[node_id.0] {
+        Node::Position { .. } => {
+            base_transforms[node_id.0].compose(&get_tangent_fn(node_id))
+        }
+        Node::Operation { previous, .. } => {
+            let prev = get_pos_disturbed(system, base_transforms, get_tangent_fn, *previous);
+            prev.compose(&op_transform(base_transforms, node_id, *previous))
+                .compose(&get_tangent_fn(node_id))
+        }
+    }
+}
+
+pub fn get_zero_vector(input_vector_ids: &[NodeId]) -> Vec<Dual> {
+    vec![Dual::constant(0.0); 6 * input_vector_ids.len()]
+}
+
+/// Print the loads Jacobian in a readable table format.
+pub fn print_jacobian_debug(
+    system: &System<VarId>,
+    plan: &ConstraintPlan,
+    jacobian: &[Vec<f64>],
+    title: &str,
+) {
+    let dof_labels = ["tx", "ty", "tz", "rx", "ry", "rz"];
+    let node_name = |nid: NodeId| -> String {
+        system.get_node_name(nid)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("n{}", nid.0))
+    };
+
+    println!("\n=== {} ===", title);
+    println!("Input nodes: {:?}", plan.input_node_ids.iter()
+        .map(|&nid| format!("{}({})", node_name(nid), nid.0))
+        .collect::<Vec<_>>());
+    println!("Rows: {}, Cols: {}\n", plan.total_rows, plan.input_node_ids.len() * 6);
+
+    // Column headers
+    print!("{:>20}", "");
+    for nid in &plan.input_node_ids {
+        let name = node_name(*nid);
+        let short = &name[..name.len().min(4)];
+        for dof in &dof_labels {
+            print!("{:>8}", format!("{}:{}", short, dof));
+        }
+    }
+    println!();
+
+    // Rows
+    let mut row_idx = 0;
+    for row in &plan.rows {
+        let fname = node_name(row.first);
+        let sname = node_name(row.second);
+        for (li, label) in row.labels.iter().enumerate() {
+            print!("{:>20}", format!("{}-{}:{}", fname, sname, label));
+            for val in &jacobian[row_idx + li] {
+                if val.abs() < 1e-10 {
+                    print!("{:>8}", ".");
+                } else {
+                    print!("{:>8.3}", val);
+                }
+            }
+            println!();
+        }
+        row_idx += row.row_len;
+    }
+    println!();
+}
+
+/// Build residual function from a constraint plan.
+///
+/// - **Self-constraints** (first == second): `error(tangent(node), identity)`.
+///   Constrains the locked DOFs of the node's own tangent. No chain propagation.
+/// - **Position-ancestor constraints** (first != second):
+///   `error(disturbed(first), disturbed(second))`. Full chain propagation
+///   couples the position node's DOFs with all ancestor chain DOFs.
+fn build_residual_from_plan<'a>(
+    system: &'a System<VarId>,
+    base_transforms: &'a [RigidTransform],
+    plan: &'a ConstraintPlan,
+    node_statuses: &'a HashMap<NodeId, EffectiveStatus>,
+) -> impl Fn(&[Dual]) -> Vec<Dual> + 'a {
+    move |q: &[Dual]| -> Vec<Dual> {
+        let get_tangent_fn = |id: NodeId| get_tangent(&plan.input_node_ids, q, id);
+
+        plan.rows
+            .iter()
+            .flat_map(|row| {
+                let is_locked = matches!(
+                    node_statuses.get(&row.first),
+                    Some(EffectiveStatus::FullyConstrained) | None
+                );
+
+                if row.first == row.second {
+                    // Self-constraint: tangent(node) vs identity.
+                    // Frame = identity because the tangent and the operation
+                    // axis are both in body frame.
+                    let identity = RigidTransform::identity();
+                    let tangent = get_tangent_fn(row.first);
+                    error_between_constrained(
+                        &identity,
+                        &row.constraint_type,
+                        is_locked,
+                        &tangent,
+                        &identity,
+                    )
+                } else {
+                    // Position-ancestor constraint: full chain propagation.
+                    let frame = base_transforms[row.first.0];
+                    let a = get_pos_disturbed(
+                        system,
+                        base_transforms,
+                        &get_tangent_fn,
+                        row.first,
+                    );
+                    let b = get_pos_disturbed(
+                        system,
+                        base_transforms,
+                        &get_tangent_fn,
+                        row.second,
+                    );
+                    error_between_constrained(
+                        &frame,
+                        &row.constraint_type,
+                        is_locked,
+                        &a,
+                        &b,
+                    )
+                }
+            })
+            .collect()
+    }
+}
+
+// -----------------------------------------------------------------
 // (commented-out code below — kept for reference during rework)
 // -----------------------------------------------------------------
 
@@ -1885,5 +2150,65 @@ mod tests {
 
         // Input DOFs: 3 nodes × 6 = 18
         assert_eq!(plan.input_node_ids.len() * 6, 18);
+    }
+
+    #[test]
+    fn test_jacobian_simple_loop() {
+        // Same model as test_constraint_plan_simple_loop
+        let nodes = vec![
+            Node::Position { previous: vec![] },
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarId(0),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarId(100),
+                    )),
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarId(1),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarId(2),
+                    )),
+                },
+                previous: NodeId(0),
+            },
+            Node::Position {
+                previous: vec![NodeId(1), NodeId(2)],
+            },
+        ];
+
+        let mut node_names = HashMap::new();
+        node_names.insert(NodeId(1), "f".to_string());
+        node_names.insert(NodeId(2), "a".to_string());
+        node_names.insert(NodeId(3), "collapse".to_string());
+        let system = System::new(nodes, node_names, HashMap::new());
+
+        let constants: Vec<(VarId, f64)> = vec![
+            (VarId(0), 1.0),
+            (VarId(1), 1.0),
+            (VarId(2), 5.0),
+            (VarId(100), 0.0), // placeholder so solve doesn't fail
+        ];
+        let output = crate::gradient_solver::solve_system(&system, &constants);
+        let base_transforms = &output.node_transforms;
+
+        let free_vars: HashSet<VarId> = [VarId(0), VarId(1)].into();
+        let moving = compute_moving_nodes(&system, &free_vars, &vec![]);
+        let statuses = build_effective_statuses(&system, &output.values, &moving).unwrap();
+        let plan = build_constraint_plan(&system, &statuses);
+        let residual_fn = build_residual_from_plan(&system, base_transforms, &plan, &statuses);
+        let zero = get_zero_vector(&plan.input_node_ids);
+        let jacobian = crate::dual::jacobian(&residual_fn, &zero).unwrap();
+
+        print_jacobian_debug(&system, &plan, &jacobian, "test_jacobian_simple_loop");
+
+        // Basic sanity: dimensions
+        assert_eq!(jacobian.len(), plan.total_rows);        // 23 rows
+        assert_eq!(jacobian[0].len(), plan.input_node_ids.len() * 6); // 18 cols
     }
 }
