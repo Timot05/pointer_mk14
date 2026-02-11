@@ -2,7 +2,7 @@ use crate::dual::{self, Dual};
 use crate::quaternion::Quaternion;
 use crate::rigid_transform::{RigidTransform, error_between, mean_rigid_transform};
 use crate::translation::Translation as DualTranslation;
-use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, OutputId, TangentType, SolverOutput};
+use crate::model::{System, Node, OperationType, NodeId, VarId, OutputId, TangentType, SolverOutput};
 use nalgebra::linalg::{LU, Cholesky};
 use nalgebra::{DMatrix, DVector};
 use std::collections::{HashMap, HashSet};
@@ -17,20 +17,20 @@ fn normalize3(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
 }
 
 /// Collect all distinct VarIds referenced by operations in the system.
-pub(crate) fn collect_all_var_ids(system: &System) -> Vec<VarId> {
+pub(crate) fn collect_all_var_ids(system: &System<VarId>) -> Vec<VarId> {
     let mut seen = HashSet::new();
     let mut result = Vec::new();
     for node in &system.nodes {
         if let Node::Operation { op_type, .. } = node {
             let ids: Vec<VarId> = match op_type {
-                OperationType::OneDofRot { angle, .. } => vec![var_id_from_ref(angle)],
-                OperationType::OneDofTrans { dist, .. } => vec![var_id_from_ref(dist)],
+                OperationType::OneDofRot { angle, .. } => vec![*angle],
+                OperationType::OneDofTrans { dist, .. } => vec![*dist],
                 OperationType::TwoDofRot { a, b, .. } | OperationType::TwoDofTrans { a, b, .. } => {
-                    vec![var_id_from_ref(a), var_id_from_ref(b)]
+                    vec![*a, *b]
                 }
                 OperationType::ThreeDofRot { a, b, c, .. }
                 | OperationType::ThreeDofTrans { a, b, c, .. } => {
-                    vec![var_id_from_ref(a), var_id_from_ref(b), var_id_from_ref(c)]
+                    vec![*a, *b, *c]
                 }
             };
             for vid in ids {
@@ -44,7 +44,7 @@ pub(crate) fn collect_all_var_ids(system: &System) -> Vec<VarId> {
 }
 
 /// Map Position node indices (excluding node 0 = origin) to consecutive position variable indices.
-pub(crate) fn build_position_node_map(system: &System) -> HashMap<usize, usize> {
+pub(crate) fn build_position_node_map(system: &System<VarId>) -> HashMap<usize, usize> {
     let mut map = HashMap::new();
     let mut pos_idx = 0;
     for (node_id, node) in system.nodes.iter().enumerate() {
@@ -63,10 +63,10 @@ pub(crate) fn build_position_node_map(system: &System) -> HashMap<usize, usize> 
 // -----------------------------------------------------------------
 
 /// Evaluate an operation into a RigidTransform, using `get_value` to resolve VarIds.
-pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType) -> RigidTransform {
+pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType<VarId>) -> RigidTransform {
     match op {
         OperationType::OneDofRot { axis, angle, .. } => {
-            let mag = get_value(var_id_from_ref(angle));
+            let mag = get_value(*angle);
             let (nx, ny, nz) = normalize3(axis[0], axis[1], axis[2]);
             RigidTransform::from_rotation(Quaternion::exp(&[
                 Dual::constant(nx) * mag,
@@ -76,20 +76,20 @@ pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType) ->
         }
         OperationType::TwoDofRot { a, b, .. } => {
             RigidTransform::from_rotation(Quaternion::exp(&[
-                get_value(var_id_from_ref(a)),
-                get_value(var_id_from_ref(b)),
+                get_value(*a),
+                get_value(*b),
                 Dual::constant(0.0),
             ]))
         }
         OperationType::ThreeDofRot { a, b, c, .. } => {
             RigidTransform::from_rotation(Quaternion::exp(&[
-                get_value(var_id_from_ref(a)),
-                get_value(var_id_from_ref(b)),
-                get_value(var_id_from_ref(c)),
+                get_value(*a),
+                get_value(*b),
+                get_value(*c),
             ]))
         }
         OperationType::OneDofTrans { axis, dist, .. } => {
-            let mag = get_value(var_id_from_ref(dist));
+            let mag = get_value(*dist);
             let (nx, ny, nz) = normalize3(axis[0], axis[1], axis[2]);
             RigidTransform::from_translation(DualTranslation::new(
                 Dual::constant(nx) * mag,
@@ -99,25 +99,18 @@ pub(crate) fn eval_op(get_value: &impl Fn(VarId) -> Dual, op: &OperationType) ->
         }
         OperationType::TwoDofTrans { a, b, .. } => {
             RigidTransform::from_translation(DualTranslation::new(
-                get_value(var_id_from_ref(a)),
-                get_value(var_id_from_ref(b)),
+                get_value(*a),
+                get_value(*b),
                 Dual::constant(0.0),
             ))
         }
         OperationType::ThreeDofTrans { a, b, c, .. } => {
             RigidTransform::from_translation(DualTranslation::new(
-                get_value(var_id_from_ref(a)),
-                get_value(var_id_from_ref(b)),
-                get_value(var_id_from_ref(c)),
+                get_value(*a),
+                get_value(*b),
+                get_value(*c),
             ))
         }
-    }
-}
-
-fn var_id_from_ref(var: &VarRef) -> VarId {
-    match var {
-        VarRef::Id(id) => *id,
-        VarRef::Name(name) => panic!("Unresolved VarRef::Name('{}') in solver", name),
     }
 }
 
@@ -127,7 +120,7 @@ fn var_id_from_ref(var: &VarRef) -> VarId {
 
 /// Walk backwards from `node_id` to its starting Position node.
 /// Returns (start_position_index, [operation_node_indices in forward order]).
-fn build_chain(nodes: &[Node], node_id: usize) -> (usize, Vec<usize>) {
+fn build_chain(nodes: &[Node<VarId>], node_id: usize) -> (usize, Vec<usize>) {
     let mut current = node_id;
     let mut ops = Vec::new();
     loop {
@@ -146,7 +139,7 @@ fn build_chain(nodes: &[Node], node_id: usize) -> (usize, Vec<usize>) {
 
 /// Apply a chain: start from the position node's transform, then compose each operation.
 fn apply_chain(
-    nodes: &[Node],
+    nodes: &[Node<VarId>],
     get_value: &impl Fn(VarId) -> Dual,
     get_position: &impl Fn(usize) -> RigidTransform,
     start_node: usize,
@@ -164,7 +157,7 @@ fn apply_chain(
 /// Shared residual logic: given closures for value lookup and position lookup,
 /// compute the residual vector for all Position nodes.
 fn compute_residual(
-    nodes: &[Node],
+    nodes: &[Node<VarId>],
     chains: &[(usize, Vec<usize>)],
     get_value: &impl Fn(VarId) -> Dual,
     get_position: &impl Fn(usize) -> RigidTransform,
@@ -200,7 +193,7 @@ fn compute_residual(
 /// Build the residual function with constants baked in.
 /// The returned closure takes only the unknowns: [var_values..., position_tangents...].
 pub fn make_residual_fn(
-    system: &System,
+    system: &System<VarId>,
     constants: &[(VarId, f64)],
 ) -> impl Fn(&[Dual]) -> Vec<Dual> {
     let nodes = system.nodes.clone();
@@ -247,7 +240,7 @@ pub fn make_residual_fn(
 /// Build a residual function parameterized by both x (unknowns) and c (constants as Duals).
 /// `constant_vars` defines the ordering of `c`.
 pub fn make_residual_fn_param(
-    system: &System,
+    system: &System<VarId>,
     constant_vars: &[VarId],
 ) -> impl Fn(&[Dual], &[Dual]) -> Vec<Dual> {
     let nodes = system.nodes.clone();
@@ -427,7 +420,7 @@ pub fn solve(
 // -----------------------------------------------------------------
 
 /// Build zero initial values for all unknowns.
-pub fn build_initial_values(system: &System, constants: &[(VarId, f64)]) -> Vec<f64> {
+pub fn build_initial_values(system: &System<VarId>, constants: &[(VarId, f64)]) -> Vec<f64> {
     let constant_set: HashSet<VarId> = constants.iter().map(|(vid, _)| *vid).collect();
     let num_vars = collect_all_var_ids(system)
         .into_iter()
@@ -445,7 +438,7 @@ pub struct SolveOutput {
 }
 
 /// Solve the system and return per-VarId values plus absolute transforms per node.
-pub fn solve_system(system: &System, constants: &[(VarId, f64)]) -> SolveOutput {
+pub fn solve_system(system: &System<VarId>, constants: &[(VarId, f64)]) -> SolveOutput {
     let constant_map: HashMap<VarId, f64> = constants.iter().cloned().collect();
     let var_ids: Vec<VarId> = collect_all_var_ids(system)
         .into_iter()
@@ -510,7 +503,7 @@ pub fn solve_system(system: &System, constants: &[(VarId, f64)]) -> SolveOutput 
 
 /// Solve the system and return values + full dx/dc Jacobian.
 pub fn solve_system_with_jacobian(
-    system: &System,
+    system: &System<VarId>,
     constants: &[(VarId, f64)],
 ) -> SolverOutput<OutputId> {
     let constant_vars: Vec<VarId> = constants.iter().map(|(vid, _)| *vid).collect();
@@ -601,7 +594,7 @@ pub fn solve_system_with_jacobian(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus};
+    use crate::model::{System, Node, OperationType, NodeId, VarId, ConstraintStatus};
     use std::collections::HashMap;
 
     #[test]
@@ -616,7 +609,7 @@ mod tests {
                 Node::Operation {
                     op_type: OperationType::OneDofTrans {
                         axis: [1.0, 0.0, 0.0],
-                        dist: VarRef::Id(VarId(0)),
+                        dist: VarId(0),
                         constraint_status: ConstraintStatus::Passive,
                     },
                     previous: NodeId(0),
@@ -624,7 +617,7 @@ mod tests {
                 Node::Operation {
                     op_type: OperationType::OneDofTrans {
                         axis: [1.0, 0.0, 0.0],
-                        dist: VarRef::Id(VarId(1)),
+                        dist: VarId(1),
                         constraint_status: ConstraintStatus::Passive,
                     },
                     previous: NodeId(0),
@@ -671,7 +664,7 @@ mod tests {
             &get_value,
             &OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
-                angle: VarRef::Id(VarId(0)),
+                angle: VarId(0),
                 constraint_status: ConstraintStatus::Passive,
             },
         );

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::dual::Dual;
 use crate::gradient_solver::{build_position_node_map, collect_all_var_ids, eval_op};
-use crate::model::{Node, NodeId, OperationType, System, VarId, VarRef};
+use crate::model::{Node, NodeId, OperationType, System, VarId};
 use crate::quaternion::Quaternion;
 use crate::rigid_transform::RigidTransform;
 use crate::translation::Translation;
@@ -32,7 +32,7 @@ pub enum OutputSection {
 
 #[derive(Clone, Debug)]
 pub struct ModelSnapshot {
-    pub system: System,
+    pub system: System<VarId>,
     pub all_values: HashMap<VarId, f64>,
     pub free_vars: HashSet<VarId>,
     pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
@@ -83,7 +83,7 @@ pub struct NodeVariable {
     pub value: f64,
 }
 
-fn build_chain(nodes: &[Node], node_id: usize) -> (usize, Vec<usize>) {
+fn build_chain(nodes: &[Node<VarId>], node_id: usize) -> (usize, Vec<usize>) {
     let mut current = node_id;
     let mut ops = Vec::new();
     loop {
@@ -101,7 +101,7 @@ fn build_chain(nodes: &[Node], node_id: usize) -> (usize, Vec<usize>) {
 }
 
 fn apply_chain(
-    nodes: &[Node],
+    nodes: &[Node<VarId>],
     get_value: &impl Fn(VarId) -> Dual,
     get_position: &impl Fn(usize) -> RigidTransform,
     start_node: usize,
@@ -132,7 +132,7 @@ fn transform_from_rigid(tfm: &RigidTransform) -> NodeTransform {
     }
 }
 
-fn op_type_name(op: &OperationType) -> &'static str {
+fn op_type_name(op: &OperationType<VarId>) -> &'static str {
     match op {
         OperationType::OneDofRot { .. } => "one_dof_rot",
         OperationType::TwoDofRot { .. } => "two_dof_rot",
@@ -143,7 +143,7 @@ fn op_type_name(op: &OperationType) -> &'static str {
     }
 }
 
-fn op_var_refs_with_labels(op: &OperationType) -> Vec<(&'static str, &VarRef)> {
+fn op_var_ids_with_labels(op: &OperationType<VarId>) -> Vec<(&'static str, &VarId)> {
     match op {
         OperationType::OneDofRot { angle, .. } => vec![("angle", angle)],
         OperationType::OneDofTrans { dist, .. } => vec![("dist", dist)],
@@ -156,15 +156,8 @@ fn op_var_refs_with_labels(op: &OperationType) -> Vec<(&'static str, &VarRef)> {
     }
 }
 
-fn var_id_from_ref(var: &VarRef) -> VarId {
-    match var {
-        VarRef::Id(id) => *id,
-        VarRef::Name(name) => panic!("Unresolved VarRef::Name('{}') in output", name),
-    }
-}
-
 pub fn build_3d_section(
-    system: &System,
+    system: &System<VarId>,
     values: &HashMap<VarId, f64>,
     free_vars: &HashSet<VarId>,
     node_spans: &HashMap<NodeId, Vec<(usize, usize)>>,
@@ -234,10 +227,9 @@ pub fn build_3d_section(
         let (node_type, previous, node_variables) = match node {
             Node::Position { .. } => ("position".to_string(), None, Vec::new()),
             Node::Operation { op_type, previous } => {
-                let vars: Vec<NodeVariable> = op_var_refs_with_labels(op_type)
+                let vars: Vec<NodeVariable> = op_var_ids_with_labels(op_type)
                     .into_iter()
-                    .map(|(label, var_ref)| {
-                        let vid = var_id_from_ref(var_ref);
+                    .map(|(label, &vid)| {
                         let name = system
                             .get_var_name(vid)
                             .map(|s| s.to_string())
@@ -279,7 +271,7 @@ pub fn build_3d_section(
 
     for node in nodes {
         if let Node::Operation { op_type, .. } = node {
-            let refs: Vec<&VarRef> = match op_type {
+            let ids: Vec<&VarId> = match op_type {
                 OperationType::OneDofRot { angle, .. } => vec![angle],
                 OperationType::OneDofTrans { dist, .. } => vec![dist],
                 OperationType::TwoDofRot { a, b, .. } | OperationType::TwoDofTrans { a, b, .. } => {
@@ -291,8 +283,7 @@ pub fn build_3d_section(
                 }
             };
 
-            for var_ref in refs {
-                let vid = var_id_from_ref(var_ref);
+            for &vid in ids {
                 if !seen_vars.insert(vid.0) {
                     continue;
                 }

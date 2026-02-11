@@ -7,7 +7,7 @@ use nalgebra::{DMatrix, DVector};
 use std::collections::{HashMap, HashSet};
 
 use crate::model::{
-    ConstraintStatus, InputType, Node, NodeId, OperationType, System, VarId, VarRef,
+    ConstraintStatus, InputType, Node, NodeId, OperationType, System, VarId,
 };
 
 // which nodes the user wants to set free
@@ -17,22 +17,15 @@ pub type IncomingConfig = Vec<VarId>;
 pub type MovingNodes = Vec<NodeId>;
 
 /// Extract the kinematic VarIds from an OperationType (angle, dist, a, b, c).
-/// Panics on unresolved VarRef::Name — system must be resolved before calling.
-fn op_kinematic_var_ids(op: &OperationType) -> Vec<VarId> {
-    let refs: Vec<&VarRef> = match op {
-        OperationType::OneDofRot { angle, .. } => vec![angle],
-        OperationType::TwoDofRot { a, b, .. } => vec![a, b],
-        OperationType::ThreeDofRot { a, b, c, .. } => vec![a, b, c],
-        OperationType::OneDofTrans { dist, .. } => vec![dist],
-        OperationType::TwoDofTrans { a, b, .. } => vec![a, b],
-        OperationType::ThreeDofTrans { a, b, c, .. } => vec![a, b, c],
-    };
-    refs.into_iter()
-        .map(|vr| match vr {
-            VarRef::Id(id) => *id,
-            VarRef::Name(n) => panic!("unresolved VarRef::Name('{}') in loads solver", n),
-        })
-        .collect()
+fn op_kinematic_var_ids(op: &OperationType<VarId>) -> Vec<VarId> {
+    match op {
+        OperationType::OneDofRot { angle, .. } => vec![*angle],
+        OperationType::TwoDofRot { a, b, .. } => vec![*a, *b],
+        OperationType::ThreeDofRot { a, b, c, .. } => vec![*a, *b, *c],
+        OperationType::OneDofTrans { dist, .. } => vec![*dist],
+        OperationType::TwoDofTrans { a, b, .. } => vec![*a, *b],
+        OperationType::ThreeDofTrans { a, b, c, .. } => vec![*a, *b, *c],
+    }
 }
 
 /// Determine which nodes move given the free variables and incoming config.
@@ -40,7 +33,7 @@ fn op_kinematic_var_ids(op: &OperationType) -> Vec<VarId> {
 /// An Operation node is "moving" if ALL its kinematic VarIds are in
 /// `free_vars ∪ incoming`.
 pub fn compute_moving_nodes(
-    system: &System,
+    system: &System<VarId>,
     free_vars: &HashSet<VarId>,
     incoming: &IncomingConfig,
 ) -> MovingNodes {
@@ -67,10 +60,74 @@ pub fn compute_moving_nodes(
 enum EffectiveStatus {
     FullyConstrained,
     Passive,
-    Active(InputType),
+    Active(InputType<VarId>),
 }
 
-fn build_effective_statuses(system: &System, values: &HashMap<VarId, f64>) -> HashMap<NodeId, EffectiveStatus> {
+fn is_input_known(input: &InputType<VarId>, values: &HashMap<VarId, f64>) -> bool {
+    match input {
+        InputType::OneDofInput(a) => values.contains_key(a),
+        InputType::TwoDofInput(a, b) => values.contains_key(a) && values.contains_key(b),
+        InputType::ThreeDofInput(a, b, c) => {
+            values.contains_key(a) && values.contains_key(b) && values.contains_key(c)
+        }
+    }
+}
+
+fn op_constraint_status(op: &OperationType<VarId>) -> &ConstraintStatus<VarId> {
+    match op {
+        OperationType::OneDofRot { constraint_status, .. }
+        | OperationType::TwoDofRot { constraint_status, .. }
+        | OperationType::ThreeDofRot { constraint_status, .. }
+        | OperationType::OneDofTrans { constraint_status, .. }
+        | OperationType::TwoDofTrans { constraint_status, .. }
+        | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status,
+    }
+}
+
+fn build_effective_statuses(
+    system: &System<VarId>,
+    values: &HashMap<VarId, f64>,
+    moving_nodes: &MovingNodes,
+) -> Result<HashMap<NodeId, EffectiveStatus>, String> {
+    let moving_set: HashSet<NodeId> = moving_nodes.iter().copied().collect();
+    let mut statuses = HashMap::new();
+
+    for (idx, node) in system.nodes.iter().enumerate() {
+        let node_id = NodeId(idx);
+        let status = match node {
+            Node::Position { .. } => EffectiveStatus::FullyConstrained,
+            Node::Operation { op_type, .. } => {
+                let cs = op_constraint_status(op_type);
+                let is_moving = moving_set.contains(&node_id);
+                match cs {
+                    ConstraintStatus::Active(input) => {
+                        if !is_moving {
+                            return Err(format!(
+                                "node {} is Active but not in moving nodes",
+                                idx,
+                            ));
+                        }
+                        if is_input_known(input, values) {
+                            EffectiveStatus::Active(input.clone())
+                        } else {
+                            EffectiveStatus::FullyConstrained
+                        }
+                    }
+                    ConstraintStatus::Passive => {
+                        if is_moving {
+                            EffectiveStatus::Passive
+                        } else {
+                            EffectiveStatus::FullyConstrained
+                        }
+                    }
+                }
+            }
+        };
+        statuses.insert(node_id, status);
+    }
+
+    Ok(statuses)
+}
 
 // // -------------------------
 // // float vec helpers
@@ -833,23 +890,27 @@ fn build_effective_statuses(system: &System, values: &HashMap<VarId, f64>) -> Ha
 //     }
 // }
 
-// /// Result of the loads solver: named reaction forces + VarId assignments for unknowns.
-// pub struct ReactionResult {
-//     pub reactions: HashMap<String, Vec<f64>>,
-//     pub solved_vars: Vec<(VarId, f64)>,
-// }
+/// Result of the loads solver: named reaction forces + VarId assignments for unknowns.
+pub struct ReactionResult {
+    pub reactions: HashMap<String, Vec<f64>>,
+    pub solved_vars: Vec<(VarId, f64)>,
+}
 
-// /// Top-level: compute reaction forces for fully-constrained operations.
-// /// Returns named reaction forces and VarId→value pairs for unknown Active inputs.
-// ///
-// /// `free_vars` — the set of variables that are unknown (will be solved by the kinematic solver).
-// /// `incoming` — additional variables the user is driving externally for this load case.
-// pub fn compute_reaction_forces(
-//     system: &System,
-//     values: &HashMap<VarId, f64>,
-//     free_vars: &HashSet<VarId>,
-//     incoming: &IncomingConfig,
-// ) -> Result<ReactionResult, String> {
+/// Top-level: compute reaction forces for fully-constrained operations.
+/// Returns named reaction forces and VarId→value pairs for unknown Active inputs.
+///
+/// `free_vars` — the set of variables that are unknown (will be solved by the kinematic solver).
+/// `incoming` — additional variables the user is driving externally for this load case.
+pub fn compute_reaction_forces(
+    system: &System<VarId>,
+    values: &HashMap<VarId, f64>,
+    free_vars: &HashSet<VarId>,
+    incoming: &IncomingConfig,
+) -> Result<ReactionResult, String> {
+    todo!("loads solver is being reworked")
+}
+
+// Previously:
 //     let _moving = compute_moving_nodes(system, free_vars, incoming)?;
 //     let base_transforms = compute_base_transforms(system, values)?;
 //     let node_statuses = build_effective_statuses(system, values);

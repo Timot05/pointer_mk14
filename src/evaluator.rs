@@ -140,7 +140,7 @@ impl Ctx {
 
 #[derive(Clone)]
 pub struct ModelBuilder {
-    nodes: Vec<Node>,
+    nodes: Vec<Node<VarRef>>,
     node_names: HashMap<NodeId, String>,
     var_names: HashMap<VarId, String>,
     constants: Vec<(VarId, f64)>,
@@ -160,7 +160,7 @@ impl ModelBuilder {
         }
     }
 
-    pub fn push_named(&mut self, name: Option<String>, node: Node) -> NodeId {
+    pub fn push_named(&mut self, name: Option<String>, node: Node<VarRef>) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(node);
         if let Some(n) = name {
@@ -184,12 +184,12 @@ impl ModelBuilder {
         self.node_names.insert(node_id, name);
     }
 
-    pub fn finish(self) -> (System, Vec<(VarId, f64)>) {
+    pub fn finish(self) -> (System<VarRef>, Vec<(VarId, f64)>) {
         let system = System::new(self.nodes, self.node_names, self.var_names);
         (system, self.constants)
     }
 
-    pub fn snapshot(&self) -> (System, Vec<(VarId, f64)>, HashMap<NodeId, Vec<(usize, usize)>>) {
+    pub fn snapshot(&self) -> (System<VarRef>, Vec<(VarId, f64)>, HashMap<NodeId, Vec<(usize, usize)>>) {
         let system = System::new(
             self.nodes.clone(),
             self.node_names.clone(),
@@ -637,7 +637,7 @@ fn builtin_rzfree() -> RtValue {
     }))
 }
 
-fn op_constraint_status_mut(op: &mut OperationType) -> &mut ConstraintStatus {
+fn op_constraint_status_mut(op: &mut OperationType<VarRef>) -> &mut ConstraintStatus<VarRef> {
     match op {
         OperationType::OneDofRot { constraint_status, .. }
         | OperationType::TwoDofRot { constraint_status, .. }
@@ -648,7 +648,7 @@ fn op_constraint_status_mut(op: &mut OperationType) -> &mut ConstraintStatus {
     }
 }
 
-fn op_dof_count(op: &OperationType) -> usize {
+fn op_dof_count(op: &OperationType<VarRef>) -> usize {
     match op {
         OperationType::OneDofRot { .. } | OperationType::OneDofTrans { .. } => 1,
         OperationType::TwoDofRot { .. } | OperationType::TwoDofTrans { .. } => 2,
@@ -1244,7 +1244,7 @@ fn build_value_map(ctx: &Ctx, constants: &[(VarId, f64)]) -> HashMap<VarId, f64>
     values
 }
 
-fn resolve_system(system: &System, name_map: &HashMap<String, VarId>) -> Result<System, String> {
+fn resolve_system(system: &System<VarRef>, name_map: &HashMap<String, VarId>) -> Result<System<VarId>, String> {
     let mut nodes = Vec::with_capacity(system.nodes.len());
     for node in &system.nodes {
         let resolved = match node {
@@ -1263,18 +1263,17 @@ fn resolve_system(system: &System, name_map: &HashMap<String, VarId>) -> Result<
     ))
 }
 
-fn resolve_var(var: &VarRef, name_map: &HashMap<String, VarId>) -> Result<VarRef, String> {
+fn resolve_var(var: &VarRef, name_map: &HashMap<String, VarId>) -> Result<VarId, String> {
     match var {
-        VarRef::Id(id) => Ok(VarRef::Id(*id)),
+        VarRef::Id(id) => Ok(*id),
         VarRef::Name(name) => name_map
             .get(name)
             .copied()
-            .map(VarRef::Id)
             .ok_or_else(|| format!("unbound variable name '{}'", name)),
     }
 }
 
-fn resolve_input(input: &InputType, name_map: &HashMap<String, VarId>) -> Result<InputType, String> {
+fn resolve_input(input: &InputType<VarRef>, name_map: &HashMap<String, VarId>) -> Result<InputType<VarId>, String> {
     Ok(match input {
         InputType::OneDofInput(a) => InputType::OneDofInput(resolve_var(a, name_map)?),
         InputType::TwoDofInput(a, b) => InputType::TwoDofInput(
@@ -1289,7 +1288,7 @@ fn resolve_input(input: &InputType, name_map: &HashMap<String, VarId>) -> Result
     })
 }
 
-fn resolve_op(op: &OperationType, name_map: &HashMap<String, VarId>) -> Result<OperationType, String> {
+fn resolve_op(op: &OperationType<VarRef>, name_map: &HashMap<String, VarId>) -> Result<OperationType<VarId>, String> {
     Ok(match op {
         OperationType::OneDofRot { axis, angle, constraint_status } => OperationType::OneDofRot {
             axis: *axis,
@@ -1487,7 +1486,7 @@ pub fn eval_to_sections(program: &Program) -> Result<(Vec<OutputSection>, HashMa
     Ok((ctx.sections, ctx.model_snapshots))
 }
 
-pub fn eval_to_system(program: &Program) -> Result<(System, Vec<(VarId, f64)>), String> {
+pub fn eval_to_system(program: &Program) -> Result<(System<VarRef>, Vec<(VarId, f64)>), String> {
     let mut ctx = initial_ctx();
     eval_program(&mut ctx, program)?;
     Ok(ctx.builder.finish())
@@ -1685,7 +1684,7 @@ fn eval_expr(ctx: &mut Ctx, e: &S<Expr>) -> Result<RtValue, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus};
+    use crate::model::{OperationType, NodeId, VarId, VarRef, ConstraintStatus};
 
     fn sp<T>(node: T) -> S<T> {
         S {
