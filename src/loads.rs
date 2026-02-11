@@ -533,7 +533,16 @@ fn get_pos_disturbed(
     node_id: NodeId,
 ) -> RigidTransform {
     match &system.nodes[node_id.0] {
-        Node::Position { .. } => base_transforms[node_id.0].compose(&disturbed_tfms(node_id)),
+        Node::Position { previous } => {
+            if previous.is_empty() {
+                // Origin node: base transform + own disturbance
+                base_transforms[node_id.0].compose(&disturbed_tfms(node_id))
+            } else {
+                // Collapse node: follow the first parent chain's disturbed position
+                // so that perturbations in parent chains propagate through
+                get_pos_disturbed_tail(system, base_transforms, disturbed_tfms, node_statuses, previous[0])
+            }
+        }
         Node::Operation { previous, .. } => {
             let prev = get_pos_disturbed(system, base_transforms, disturbed_tfms, node_statuses, *previous);
             prev.compose(&op_transform(base_transforms, node_id, *previous))
@@ -1232,6 +1241,115 @@ mod tests {
         assert!(
             (f.abs() - 3.0).abs() < 1e-6,
             "expected |reaction| ~= 3N, got {}",
+            f
+        );
+    }
+
+    #[test]
+    fn test_cascaded_collapse_force_propagation() {
+        // Two chains meet at a collapse point (C1), then an end-effector chain
+        // collapses with C1 at a second collapse point (C2).
+        // This tests that forces at the end-effector propagate through
+        // cascaded collapse Position nodes to the base joints.
+        //
+        // Chain A: origin -> ty(1, constrained)
+        // Chain B: origin -> rz(90°, passive) -> tx(1, passive)
+        // C1: collapse(A_end, B_end)
+        // Effector: origin -> txfree(0, passive) -> tyfree(0, active 2N)
+        // C2: collapse(C1, effector_end)
+        //
+        // The active 2N force at the effector's tyfree should produce
+        // a reaction at chain A's constrained ty joint.
+        let nodes = vec![
+            Node::Position { previous: vec![] },        // 0: origin
+            Node::Operation {                           // 1: ty(1) constrained (chain A)
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: VarRef::Id(VarId(0)),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(100)), // unresolved → fully constrained
+                    )),
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {                           // 2: rz(90°) passive (chain B)
+                op_type: OperationType::OneDofRot {
+                    axis: [0.0, 0.0, 1.0],
+                    angle: VarRef::Id(VarId(1)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {                           // 3: tx(1) passive (chain B)
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarRef::Id(VarId(2)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(2),
+            },
+            Node::Position {                            // 4: C1 = collapse(chain A end, chain B end)
+                previous: vec![NodeId(1), NodeId(3)],
+            },
+            Node::Operation {                           // 5: txfree(0) passive (effector)
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarRef::Id(VarId(3)),
+                    constraint_status: ConstraintStatus::Passive,
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {                           // 6: tyfree(0) active 2N (effector)
+                op_type: OperationType::OneDofTrans {
+                    axis: [0.0, 1.0, 0.0],
+                    dist: VarRef::Id(VarId(4)),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarRef::Id(VarId(5)),
+                    )),
+                },
+                previous: NodeId(5),
+            },
+            Node::Position {                            // 7: C2 = collapse(C1, effector end)
+                previous: vec![NodeId(4), NodeId(6)],
+            },
+        ];
+
+        let mut node_names = HashMap::new();
+        node_names.insert(NodeId(1), "constrained_ty".to_string());
+        node_names.insert(NodeId(6), "active_tyfree".to_string());
+        let system = System::new(nodes, node_names, HashMap::new());
+
+        let mut values = HashMap::new();
+        values.insert(VarId(0), 1.0);                          // ty distance (chain A)
+        values.insert(VarId(1), std::f64::consts::FRAC_PI_2);  // rz angle (chain B)
+        values.insert(VarId(2), 1.0);                          // tx distance (chain B)
+        values.insert(VarId(3), 0.0);                          // txfree distance (effector)
+        values.insert(VarId(4), 1.0);                          // tyfree distance (effector)
+        values.insert(VarId(5), 2.0);                          // 2N force
+
+        // Verify chains meet
+        let base_transforms = compute_base_transforms(&system, &values).unwrap();
+        let end_a = &base_transforms[1]; // chain A end
+        let end_b = &base_transforms[3]; // chain B end
+        let end_eff = &base_transforms[6]; // effector end
+        let e_ab = rigid_transform::error_between(end_a, end_b);
+        let diff_ab: Vec<f64> = e_ab.iter().map(|d| d.value().abs()).collect();
+        assert!(
+            diff_ab[0..3].iter().all(|v| *v < 1e-9),
+            "chains A and B should meet, pos diff = {:?}", &diff_ab[0..3]
+        );
+
+        print_jacobian_debug(&system, &values, "test_cascaded_collapse_force_propagation");
+
+        let result = compute_reaction_forces(&system, &values).expect("reactions");
+        println!("cascaded collapse reactions: {:?}", result.reactions);
+
+        let reaction = result.reactions.get("constrained_ty").expect("constrained_ty reaction");
+        let f = reaction[0];
+        println!("constrained_ty reaction: {}", f);
+        assert!(
+            f.abs() > 0.1,
+            "expected nonzero reaction at constrained_ty, got {}",
             f
         );
     }

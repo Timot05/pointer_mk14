@@ -3,6 +3,7 @@
     import Editor from './lib/components/Editor.svelte';
     import HelpPage from './lib/components/HelpPage.svelte';
     import PlotChart from './lib/components/PlotChart.svelte';
+    import PlotChart3D from './lib/components/PlotChart3D.svelte';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -38,7 +39,8 @@
     type OutputSection =
         | { type: 'text'; content: string; verbose?: boolean }
         | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] }
-        | { type: 'plot'; points: [number, number][] };
+        | { type: 'plot'; points: [number, number][] }
+        | { type: 'plot3d'; points: [number, number, number][] };
 
     type ModelConfig = {
         free_vars: number[];
@@ -382,6 +384,8 @@ show [phalange_angle]`,
                     <pre>{section.content}</pre>
                 {:else if section.type === 'plot'}
                     <PlotChart points={section.points} />
+                {:else if section.type === 'plot3d'}
+                    <PlotChart3D points={section.points} />
                 {:else if section.type === '3d'}
                     {#if section.controls.length > 0}
                         <div class="controls-strip">

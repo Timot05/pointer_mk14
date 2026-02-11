@@ -1110,23 +1110,57 @@ fn resolve_scalar(v: &RtValue, ctx: &Ctx) -> Option<f64> {
 fn builtin_plot() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         let RtValue::List(items) = value else {
-            return Err("plot expects a list of (x, y) tuples".into());
+            return Err("plot expects a list of tuples".into());
         };
-        let mut points = Vec::with_capacity(items.len());
-        for (i, item) in items.iter().enumerate() {
-            let RtValue::Tuple(pair) = item else {
-                return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
-            };
-            if pair.len() != 2 {
-                return Err(format!("plot: item {} must be a 2-tuple, got {}-tuple", i, pair.len()));
-            }
-            let x = resolve_scalar(&pair[0], ctx)
-                .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
-            let y = resolve_scalar(&pair[1], ctx)
-                .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
-            points.push([x, y]);
+        if items.is_empty() {
+            return Err("plot: list must not be empty".into());
         }
-        ctx.sections.push(OutputSection::Plot { points });
+        // Detect tuple size from first element
+        let first_len = match &items[0] {
+            RtValue::Tuple(t) => t.len(),
+            _ => return Err(format!("plot: item 0 must be a tuple, got {:?}", items[0])),
+        };
+        match first_len {
+            2 => {
+                let mut points = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let RtValue::Tuple(pair) = item else {
+                        return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
+                    };
+                    if pair.len() != 2 {
+                        return Err(format!("plot: item {} must be a 2-tuple, got {}-tuple", i, pair.len()));
+                    }
+                    let x = resolve_scalar(&pair[0], ctx)
+                        .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
+                    let y = resolve_scalar(&pair[1], ctx)
+                        .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
+                    points.push([x, y]);
+                }
+                ctx.sections.push(OutputSection::Plot { points });
+            }
+            3 => {
+                let mut points = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let RtValue::Tuple(triple) = item else {
+                        return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
+                    };
+                    if triple.len() != 3 {
+                        return Err(format!("plot: item {} must be a 3-tuple, got {}-tuple", i, triple.len()));
+                    }
+                    let x = resolve_scalar(&triple[0], ctx)
+                        .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
+                    let y = resolve_scalar(&triple[1], ctx)
+                        .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
+                    let z = resolve_scalar(&triple[2], ctx)
+                        .ok_or_else(|| format!("plot: item {} z must be a resolved scalar", i))?;
+                    points.push([x, y, z]);
+                }
+                ctx.sections.push(OutputSection::Plot3D { points });
+            }
+            n => {
+                return Err(format!("plot: expected 2-tuples or 3-tuples, got {}-tuple", n));
+            }
+        }
         Ok(RtValue::Unit)
     }))
 }

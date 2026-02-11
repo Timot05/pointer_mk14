@@ -26,6 +26,8 @@ pub enum OutputSection {
     },
     #[serde(rename = "plot")]
     Plot { points: Vec<[f64; 2]> },
+    #[serde(rename = "plot3d")]
+    Plot3D { points: Vec<[f64; 3]> },
 }
 
 #[derive(Clone, Debug)]
