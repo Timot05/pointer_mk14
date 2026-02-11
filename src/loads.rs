@@ -6,6 +6,8 @@ use nalgebra::linalg::SVD;
 use nalgebra::{DMatrix, DVector};
 use std::collections::{HashMap, HashSet};
 
+// Process for 
+
 use crate::model::{
     ConstraintStatus, InputType, Node, NodeId, OperationType, System, VarId,
 };
@@ -128,6 +130,184 @@ fn build_effective_statuses(
 
     Ok(statuses)
 }
+
+// -----------------------------------------------------------------
+// Constraint type, specs & plan
+// -----------------------------------------------------------------
+
+/// Purely geometric joint type — separate from locked/free status.
+/// Determines which DOF components are constrained.
+#[derive(Clone, Debug)]
+pub enum ConstraintType {
+    Fixed,
+    OneDofRot { axis: [f64; 3] },
+    TwoDofRot,
+    ThreeDofRot,
+    OneDofTrans { axis: [f64; 3] },
+    TwoDofTrans,
+    ThreeDofTrans,
+}
+
+fn constraint_type_from_op(op: &OperationType<VarId>) -> ConstraintType {
+    match op {
+        OperationType::OneDofRot { axis, .. } => ConstraintType::OneDofRot { axis: *axis },
+        OperationType::TwoDofRot { .. } => ConstraintType::TwoDofRot,
+        OperationType::ThreeDofRot { .. } => ConstraintType::ThreeDofRot,
+        OperationType::OneDofTrans { axis, .. } => ConstraintType::OneDofTrans { axis: *axis },
+        OperationType::TwoDofTrans { .. } => ConstraintType::TwoDofTrans,
+        OperationType::ThreeDofTrans { .. } => ConstraintType::ThreeDofTrans,
+    }
+}
+
+/// A constraint specification.
+/// `first` is the input node, `second` is its ancestor.
+/// - Operation self-constraints: `first == second`, constraint_type from op
+/// - Position-ancestor constraints: `first` = position node, `second` = ancestor, Fixed
+#[derive(Clone, Debug)]
+struct ConstraintSpec {
+    first: NodeId,
+    second: NodeId,
+    constraint_type: ConstraintType,
+}
+
+/// Return labels for the constrained DOF components given a constraint type.
+/// If `is_locked` is true, all 6 DOFs are constrained regardless of joint type.
+fn constraint_component_labels(ct: &ConstraintType, is_locked: bool) -> Vec<String> {
+    if is_locked {
+        return vec!["x", "y", "z", "rx", "ry", "rz"]
+            .into_iter().map(String::from).collect();
+    }
+    match ct {
+        ConstraintType::Fixed => vec!["x", "y", "z", "rx", "ry", "rz"],
+        ConstraintType::OneDofRot { .. } => vec!["x", "y", "z", "r_perp1", "r_perp2"],
+        ConstraintType::TwoDofRot => vec!["x", "y", "z", "rz"],
+        ConstraintType::ThreeDofRot => vec!["x", "y", "z"],
+        ConstraintType::OneDofTrans { .. } => vec!["t_perp1", "t_perp2", "rx", "ry", "rz"],
+        ConstraintType::TwoDofTrans => vec!["z", "rx", "ry", "rz"],
+        ConstraintType::ThreeDofTrans => vec!["rx", "ry", "rz"],
+    }
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct RowSpec {
+    pub row_start: usize,
+    pub row_len: usize,
+    pub first: NodeId,
+    pub second: NodeId,
+    pub constraint_type: ConstraintType,
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConstraintPlan {
+    /// Operation node IDs that form the DOF input vector (6 tangent DOFs each).
+    pub input_node_ids: Vec<NodeId>,
+    pub rows: Vec<RowSpec>,
+    pub total_rows: usize,
+}
+
+/// Collect the DOF input nodes and all constraints.
+///
+/// Input vector = Operation nodes + non-origin Position nodes (6 DOFs each).
+///
+/// For each input node, constraints are generated against its ancestors:
+/// - **Operation** nodes: ancestor is `[self]` → self-constraint
+///   `(op, op, joint_type)`. Constrains the locked DOFs.
+/// - **Position** nodes: ancestors are the `previous` list → one constraint
+///   per ancestor: `(pos, ancestor, Fixed)`. All 6 DOFs constrained.
+fn collect_constraints(
+    system: &System<VarId>,
+) -> (Vec<NodeId>, Vec<ConstraintSpec>) {
+    // Operation nodes
+    let op_node_ids: Vec<NodeId> = system
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, n)| match n {
+            Node::Operation { .. } => Some(NodeId(idx)),
+            _ => None,
+        })
+        .collect();
+
+    // Position nodes (excluding origin node 0)
+    let pos_node_ids: Vec<NodeId> = system
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, n)| match n {
+            Node::Position { .. } if idx != 0 => Some(NodeId(idx)),
+            _ => None,
+        })
+        .collect();
+
+    let input_node_ids = [op_node_ids, pos_node_ids].concat();
+
+    let mut constraints = Vec::new();
+
+    for &node_id in &input_node_ids {
+        let (ancestors, ct) = match &system.nodes[node_id.0] {
+            Node::Operation { op_type, .. } => {
+                (vec![node_id], constraint_type_from_op(op_type))
+            }
+            Node::Position { previous, .. } => {
+                (previous.clone(), ConstraintType::Fixed)
+            }
+        };
+
+        for ancestor_id in ancestors {
+            constraints.push(ConstraintSpec {
+                first: node_id,
+                second: ancestor_id,
+                constraint_type: ct.clone(),
+            });
+        }
+    }
+
+    (input_node_ids, constraints)
+}
+
+/// Assemble the full constraint plan with row offsets and labels.
+fn build_constraint_plan(
+    system: &System<VarId>,
+    node_statuses: &HashMap<NodeId, EffectiveStatus>,
+) -> ConstraintPlan {
+    let (input_node_ids, constraints) = collect_constraints(system);
+
+    let mut rows = Vec::new();
+    let mut row_start = 0usize;
+
+    for spec in &constraints {
+        let is_locked = matches!(
+            node_statuses.get(&spec.first),
+            Some(EffectiveStatus::FullyConstrained) | None
+        );
+        let labels = constraint_component_labels(&spec.constraint_type, is_locked);
+        let row_len = labels.len();
+
+        rows.push(RowSpec {
+            row_start,
+            row_len,
+            first: spec.first,
+            second: spec.second,
+            constraint_type: spec.constraint_type.clone(),
+            labels,
+        });
+        row_start += row_len;
+    }
+
+    ConstraintPlan {
+        input_node_ids,
+        rows,
+        total_rows: row_start,
+    }
+}
+
+// -----------------------------------------------------------------
+// (commented-out code below — kept for reference during rework)
+// -----------------------------------------------------------------
 
 // // -------------------------
 // // float vec helpers
@@ -388,37 +568,6 @@ fn build_effective_statuses(
 //     Ok(transforms)
 // }
 
-// /// Build effective statuses for all nodes, resolving Active-with-unknowns to FullyConstrained.
-// fn build_effective_statuses(system: &System, values: &HashMap<VarId, f64>) -> HashMap<NodeId, EffectiveStatus> {
-//     let mut statuses = HashMap::new();
-//     for (idx, node) in system.nodes.iter().enumerate() {
-//         let status = match node {
-//             Node::Position { .. } => EffectiveStatus::FullyConstrained,
-//             Node::Operation { op_type, .. } => {
-//                 let cs = match op_type {
-//                     OperationType::OneDofRot { constraint_status, .. }
-//                     | OperationType::TwoDofRot { constraint_status, .. }
-//                     | OperationType::ThreeDofRot { constraint_status, .. }
-//                     | OperationType::OneDofTrans { constraint_status, .. }
-//                     | OperationType::TwoDofTrans { constraint_status, .. }
-//                     | OperationType::ThreeDofTrans { constraint_status, .. } => constraint_status,
-//                 };
-//                 match cs {
-//                     ConstraintStatus::Passive => EffectiveStatus::Passive,
-//                     ConstraintStatus::Active(input) => {
-//                         if is_input_resolved(values, input) {
-//                             EffectiveStatus::Active(input.clone())
-//                         } else {
-//                             EffectiveStatus::FullyConstrained
-//                         }
-//                     }
-//                 }
-//             }
-//         };
-//         statuses.insert(NodeId(idx), status);
-//     }
-//     statuses
-// }
 
 // /// A constraint specification: (first, second, is_closure)
 // /// For self-constraints: first == second (the operation node), is_closure = false
@@ -896,21 +1045,16 @@ pub struct ReactionResult {
     pub solved_vars: Vec<(VarId, f64)>,
 }
 
-/// Top-level: compute reaction forces for fully-constrained operations.
-/// Returns named reaction forces and VarId→value pairs for unknown Active inputs.
-///
-/// `free_vars` — the set of variables that are unknown (will be solved by the kinematic solver).
-/// `incoming` — additional variables the user is driving externally for this load case.
 pub fn compute_reaction_forces(
-    system: &System<VarId>,
-    values: &HashMap<VarId, f64>,
-    free_vars: &HashSet<VarId>,
-    incoming: &IncomingConfig,
+    _system: &System<VarId>,
+    _values: &HashMap<VarId, f64>,
+    _free_vars: &HashSet<VarId>,
+    _incoming: &IncomingConfig,
 ) -> Result<ReactionResult, String> {
     todo!("loads solver is being reworked")
 }
 
-// Previously:
+// // Previously:
 //     let _moving = compute_moving_nodes(system, free_vars, incoming)?;
 //     let base_transforms = compute_base_transforms(system, values)?;
 //     let node_statuses = build_effective_statuses(system, values);
@@ -1624,3 +1768,122 @@ pub fn compute_reaction_forces(
 //         assert_eq!(moving, vec![NodeId(1)]); // only the operation, not the position
 //     }
 // }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_constraint_plan_simple_loop() {
+        // origin(0) -> op_constrained(1, tx active unknown) \
+        //                                                     -> collapse(3)
+        // origin(0) -> op_active(2, tx active known)        /
+        let nodes = vec![
+            Node::Position { previous: vec![] },
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarId(0),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarId(100), // not in values → FullyConstrained
+                    )),
+                },
+                previous: NodeId(0),
+            },
+            Node::Operation {
+                op_type: OperationType::OneDofTrans {
+                    axis: [1.0, 0.0, 0.0],
+                    dist: VarId(1),
+                    constraint_status: ConstraintStatus::Active(InputType::OneDofInput(
+                        VarId(2),
+                    )),
+                },
+                previous: NodeId(0),
+            },
+            Node::Position {
+                previous: vec![NodeId(1), NodeId(2)],
+            },
+        ];
+
+        let mut node_names = HashMap::new();
+        node_names.insert(NodeId(1), "f".to_string());
+        node_names.insert(NodeId(2), "a".to_string());
+        let system = System::new(nodes, node_names, HashMap::new());
+
+        let mut values = HashMap::new();
+        values.insert(VarId(0), 1.0);
+        values.insert(VarId(1), 1.0);
+        values.insert(VarId(2), 5.0);
+
+        // Both ops must be moving (their kinematic vars are free)
+        let free_vars: HashSet<VarId> = [VarId(0), VarId(1)].into();
+        let moving = compute_moving_nodes(&system, &free_vars, &vec![]);
+
+        let statuses = build_effective_statuses(&system, &values, &moving).unwrap();
+
+        // Node 1: Active but input VarId(100) not in values → FullyConstrained
+        assert!(matches!(statuses[&NodeId(1)], EffectiveStatus::FullyConstrained));
+        // Node 2: Active and input VarId(2) is in values → Active
+        assert!(matches!(statuses[&NodeId(2)], EffectiveStatus::Active(_)));
+        // Node 3: Position → FullyConstrained
+        assert!(matches!(statuses[&NodeId(3)], EffectiveStatus::FullyConstrained));
+
+        // --- collect_constraints ---
+        let (input_ids, constraints) = collect_constraints(&system);
+
+        // Input vector: ops [1, 2] + non-origin positions [3]
+        assert_eq!(input_ids, vec![NodeId(1), NodeId(2), NodeId(3)]);
+
+        // 4 constraints:
+        //   (1, 1, OneDofTrans) — op1 self
+        //   (2, 2, OneDofTrans) — op2 self
+        //   (3, 1, Fixed)       — pos→ancestor op1
+        //   (3, 2, Fixed)       — pos→ancestor op2
+        assert_eq!(constraints.len(), 4);
+
+        assert_eq!(constraints[0].first, NodeId(1));
+        assert_eq!(constraints[0].second, NodeId(1));
+        assert!(matches!(constraints[0].constraint_type, ConstraintType::OneDofTrans { .. }));
+
+        assert_eq!(constraints[1].first, NodeId(2));
+        assert_eq!(constraints[1].second, NodeId(2));
+        assert!(matches!(constraints[1].constraint_type, ConstraintType::OneDofTrans { .. }));
+
+        assert_eq!(constraints[2].first, NodeId(3));
+        assert_eq!(constraints[2].second, NodeId(1));
+        assert!(matches!(constraints[2].constraint_type, ConstraintType::Fixed));
+
+        assert_eq!(constraints[3].first, NodeId(3));
+        assert_eq!(constraints[3].second, NodeId(2));
+        assert!(matches!(constraints[3].constraint_type, ConstraintType::Fixed));
+
+        // --- build_constraint_plan ---
+        let plan = build_constraint_plan(&system, &statuses);
+
+        assert_eq!(plan.input_node_ids, vec![NodeId(1), NodeId(2), NodeId(3)]);
+        assert_eq!(plan.rows.len(), 4);
+
+        // Row 0: node1 self, FullyConstrained → 6 labels (all locked)
+        assert_eq!(plan.rows[0].row_len, 6);
+        assert_eq!(plan.rows[0].row_start, 0);
+
+        // Row 1: node2 self, Active OneDofTrans → 5 labels (t_perp1, t_perp2, rx, ry, rz)
+        assert_eq!(plan.rows[1].row_len, 5);
+        assert_eq!(plan.rows[1].row_start, 6);
+        assert_eq!(plan.rows[1].labels[0], "t_perp1");
+
+        // Row 2: pos3→op1, Fixed + FullyConstrained → 6 labels
+        assert_eq!(plan.rows[2].row_len, 6);
+        assert_eq!(plan.rows[2].row_start, 11);
+
+        // Row 3: pos3→op2, Fixed + FullyConstrained → 6 labels
+        assert_eq!(plan.rows[3].row_len, 6);
+        assert_eq!(plan.rows[3].row_start, 17);
+
+        // Total: 6 + 5 + 6 + 6 = 23
+        assert_eq!(plan.total_rows, 23);
+
+        // Input DOFs: 3 nodes × 6 = 18
+        assert_eq!(plan.input_node_ids.len() * 6, 18);
+    }
+}
