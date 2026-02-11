@@ -1062,18 +1062,46 @@ fn builtin_solve() -> RtValue {
 
 fn builtin_solve_load() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
-        match value {
-            RtValue::Unit => {}
-            _ => return Err("solve_load expects unit `()`".into()),
-        }
+        // Accept either () or a list of variable name strings
+        let incoming_names: Vec<String> = match value {
+            RtValue::List(items) => {
+                items
+                    .into_iter()
+                    .map(|item| match item {
+                        RtValue::Str(s) => Ok(s),
+                        other => Err(format!(
+                            "solve_load: expected string in incoming list, got {:?}",
+                            other
+                        )),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            }
+            _ => return Err("solve_load expects `()` or a list of variable names".into()),
+        };
 
         let (system, constants, _node_spans) = ctx.builder.snapshot();
         let name_map = build_name_map(ctx);
         let resolved = resolve_system(&system, &name_map)?;
         let all_values = build_value_map(ctx, &constants);
 
-        let result = crate::loads::compute_reaction_forces(&resolved, &all_values)
-            .map_err(|e| format!("solve_load: {e}"))?;
+        // Resolve incoming variable names to VarIds
+        let incoming: Vec<VarId> = incoming_names
+            .iter()
+            .map(|name| {
+                name_map
+                    .get(name)
+                    .copied()
+                    .ok_or_else(|| format!("solve_load: unknown variable name '{}'", name))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let result = crate::loads::compute_reaction_forces(
+            &resolved,
+            &all_values,
+            &ctx.free_vars,
+            &incoming,
+        )
+        .map_err(|e| format!("solve_load: {e}"))?;
 
         if result.solved_vars.is_empty() {
             let msg = "solve_load: no reaction variables to solve (active constraints need unknown variables)";
