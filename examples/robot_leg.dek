@@ -1,0 +1,72 @@
+// Robot leg
+// Define free variables
+let footRoll = 0.0
+let footPitch = 0
+let kneePitch = 0
+
+// Pitch roll origin
+tz 0.08 origin; dup
+
+// Calf piston arrival
+ry 0.349 pop
+tx -0.1 pop; dup
+
+let calfPistonArrivalLeft = ty 0.02 pop
+let calfPistonArrivalRight = ty -0.02 pop
+
+// calf origin
+let roll_op = rx footRoll pop
+tz 0.02 roll_op
+let pitch_op = ry footPitch pop
+
+// Knee origin
+ry 0.1745329252 pitch_op
+let knee = tz 0.5 pop
+
+// Calf piston start
+ry 0.1745329252 knee
+tz -0.1 pop; dup
+let pistonRefRight = ty -0.02 pop
+let pistonRefLeft = ty 0.02 pop
+
+rxyz pistonRefRight
+let pistonRightOp = tzfree pop
+rxy pistonRightOp
+collapse calfPistonArrivalRight pop
+
+rxyz pistonRefLeft
+let pistonleftOp = tzfree pop
+rxy pistonleftOp
+collapse calfPistonArrivalLeft pop
+
+// patella tibia attach point
+ry 0.6981317008 knee
+let patellaAttachPoint = tx 0.08 pop
+
+// patella transfer origin
+ry kneePitch knee
+ry -0.1745329252 pop
+tz 0.05 pop
+let transferOrigin = ryfree pop
+
+// patella origin
+tx 0.1 transferOrigin
+let patellaOrigin = ryfree pop
+ryfree (tz -0.12 patellaOrigin)
+let patellaEnd = collapse patellaAttachPoint pop
+
+// thigh origin
+ry kneePitch knee
+ry -0.3490658504 pop
+let thighOrigin = tz 0.5 pop
+
+// Thigh piston
+ry -0.3 thighOrigin
+tz -0.08 pop
+ryfree pop
+let thighPistonRod = tzfree pop
+ryfree thighPistonRod
+let thighPiston = collapse patellaOrigin pop
+
+solve ()
+show [kneePitch; footPitch; footRoll]

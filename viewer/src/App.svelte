@@ -199,143 +199,24 @@
         window.addEventListener('mouseup', onUp);
     }
 
-    const examples: { name: string; code: string }[] = [
-        {
-            name: 'Simple translation',
-            code: `tx 0.1 origin
-show []`,
-        },
-        {
-            name: 'Rotation chain',
-            code: `let angle = 0.5
-rx angle origin
-tz 0.2 pop
-ry angle pop
-tz 0.2 pop
-show []`,
-        },
-        {
-            name: 'Robot leg',
-            code: `// Define free variables
-let footRoll = 0.0
-let footPitch = 0
-let kneePitch = 0
+    let examples: { name: string; file: string }[] = [];
 
-// Pitch roll origin
-tz 0.08 origin; dup
-
-// Calf piston arrival
-ry 0.349 pop
-tx -0.1 pop; dup
-
-let calfPistonArrivalLeft = ty 0.02 pop
-let calfPistonArrivalRight = ty -0.02 pop
-
-// calf origin
-let roll_op = rx footRoll pop
-tz 0.02 roll_op
-let pitch_op = ry footPitch pop
-
-// Knee origin
-ry 0.1745329252 pitch_op
-let knee = tz 0.5 pop
-
-// Calf piston start
-ry 0.1745329252 knee
-tz -0.1 pop; dup
-let pistonRefRight = ty -0.02 pop
-let pistonRefLeft = ty 0.02 pop
-
-rxyz pistonRefRight
-let pistonRightOp = tzfree pop
-rxy pistonRightOp
-collapse calfPistonArrivalRight pop
-
-rxyz pistonRefLeft
-let pistonleftOp = tzfree pop
-rxy pistonleftOp
-collapse calfPistonArrivalLeft pop
-
-// patella tibia attach point
-ry 0.6981317008 knee
-let patellaAttachPoint = tx 0.08 pop
-
-// patella transfer origin
-ry kneePitch knee
-ry -0.1745329252 pop
-tz 0.05 pop
-let transferOrigin = ryfree pop
-
-// patella origin
-tx 0.1 transferOrigin
-let patellaOrigin = ryfree pop
-ryfree (tz -0.12 patellaOrigin)
-let patellaEnd = collapse patellaAttachPoint pop
-
-// thigh origin
-ry kneePitch knee
-ry -0.3490658504 pop
-let thighOrigin = tz 0.5 pop
-
-// Thigh piston
-ry -0.3 thighOrigin
-tz -0.08 pop
-ryfree pop
-let thighPistonRod = tzfree pop
-ryfree thighPistonRod
-let thighPiston = collapse patellaOrigin pop
-
-solve ()
-show [kneePitch; footPitch; footRoll]`,
-        },
-        {
-            name: 'Hand',
-            code: `let BodyLast = fun oneFn twoFn someList ->
-    rev someList
-    drop 1 pop
-    rev pop
-    oneFn pop
-    last someList
-    twoFn pop
-end
-
-let phalange_angle = 0
-
-let fingerLocs = [tx 0.098 >> ty 0.028; tx 0.1; tx 0.095 >> ty -0.025; tx 0.085 >> ty -0.05; tx 0.05 >> ty 0.04 >> rz 0.849]
-let sectionLength = ry phalange_angle >> tx 0.03
-let trapLength = rz -0.319 >> tx 0.02
-let yawLength = tx 0.004
-
-let makeFinger = fun atPos ->
-    cons yawLength (repeat 3 sectionLength)
-    scan app pop atPos
-end
-
-let makeThumb = fun atPos ->
-    [trapLength; sectionLength]
-    scan app pop atPos
-end
-
-let makeHand = fun atPos ->
-    map (app atPos) fingerLocs
-    BodyLast (map makeFinger) makeThumb pop
-end
-
-makeHand origin
-
-show [phalange_angle]`,
-        },
-    ];
-
-    function loadExample(code: string) {
+    async function loadExample(file: string) {
         loadDropdownOpen = false;
         modelConfigs = {};
         configVersion = 0;
-        if (page !== 'main') {
-            initialCode = code;
-            page = 'main';
-        } else if (editorRef) {
-            editorRef.setCode(code);
+        try {
+            const response = await fetch(`/examples/${file}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const code = await response.text();
+            if (page !== 'main') {
+                initialCode = code;
+                page = 'main';
+            } else if (editorRef) {
+                editorRef.setCode(code);
+            }
+        } catch (error) {
+            console.error('Error loading example:', error);
         }
     }
 
@@ -382,8 +263,16 @@ show [phalange_angle]`,
         }
     }
 
-    onMount(() => {
+    onMount(async () => {
         window.addEventListener('click', handleWindowClick);
+        try {
+            const response = await fetch('/examples');
+            if (response.ok) {
+                examples = await response.json();
+            }
+        } catch (error) {
+            console.error('Error fetching examples:', error);
+        }
     });
 
     onDestroy(() => {
@@ -402,7 +291,7 @@ show [phalange_angle]`,
                 {#if loadDropdownOpen}
                     <div class="dropdown">
                         {#each examples as ex}
-                            <div class="dropdown-item" on:click={() => loadExample(ex.code)}>{ex.name}</div>
+                            <div class="dropdown-item" on:click={() => loadExample(ex.file)}>{ex.name}</div>
                         {/each}
                     </div>
                 {/if}

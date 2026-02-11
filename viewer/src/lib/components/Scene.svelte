@@ -7,6 +7,7 @@
     import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
     import Selectable from './Selectable.svelte'
     import AssemblyInstances from './AssemblyInstances.svelte'
+    import DslMeshInstances from './DslMeshInstances.svelte'
     import { selectedElement } from '../stores/selectedElementStore';
     import { selectedPointId } from '../stores/selectedPointStore';
     import { threeToCadPos, threeToCadQuat, cadToThreePos, toScalarLast, cadToThreeQuat, getLocationFromCadOrigin } from '../utils/coordinateUtils.js'
@@ -628,15 +629,15 @@
     </Suspense>
 {/each}
 
-<!-- DSL Mesh Attachments -->
-{#each dslMeshes as dslMesh}
-    {@const node = nodeMap.get(dslMesh.node_id)}
-    {#if node}
-        {@const pos = cadToThreePos(node.transform.pos)}
-        {@const quat = cadToThreeQuat(toScalarLast(node.transform.quat))}
-        <Suspense>
-            <GLTF url={dslMesh.url} position={pos} quaternion={quat} scale={[1,1,1]} />
-        </Suspense>
+<!-- DSL Mesh Attachments (grouped by URL, instanced) -->
+{#each Array.from(new Set(dslMeshes.map(m => m.url))) as url}
+    {@const meshesForUrl = dslMeshes.filter(m => m.url === url)}
+    {@const tfms = meshesForUrl
+        .map(m => nodeMap.get(m.node_id))
+        .filter(Boolean)
+        .map(node => node.transform)}
+    {#if tfms.length > 0}
+        <DslMeshInstances {url} transforms={tfms} />
     {/if}
 {/each}
 

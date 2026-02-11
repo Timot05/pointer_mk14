@@ -1,0 +1,35 @@
+// Hand
+let BodyLast = fun oneFn twoFn someList ->
+    rev someList
+    drop 1 pop
+    rev pop
+    oneFn pop
+    last someList
+    twoFn pop
+end
+
+let phalange_angle = 0
+
+let fingerLocs = [tx 0.098 >> ty 0.028; tx 0.1; tx 0.095 >> ty -0.025; tx 0.085 >> ty -0.05; tx 0.05 >> ty 0.04 >> rz 0.849]
+let sectionLength = ry phalange_angle >> tx 0.03
+let trapLength = rz -0.319 >> tx 0.02
+let yawLength = tx 0.004
+
+let makeFinger = fun atPos ->
+    cons yawLength (repeat 3 sectionLength)
+    scan app pop atPos
+end
+
+let makeThumb = fun atPos ->
+    [trapLength; sectionLength]
+    scan app pop atPos
+end
+
+let makeHand = fun atPos ->
+    map (app atPos) fingerLocs
+    BodyLast (map makeFinger) makeThumb pop
+end
+
+makeHand origin
+
+show [phalange_angle]
