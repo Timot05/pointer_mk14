@@ -143,7 +143,7 @@ async fn post_model(
         tracing::error!("model {} not found for session {}", model_id, sid);
         StatusCode::NOT_FOUND
     })?;
-    let (nodes, variables, controls) =
+    let (nodes, variables, controls, meshes) =
         pointer_mk14::output::resolve_with_config(snapshot, &config).map_err(|e| {
             tracing::error!("resolve_with_config failed: {}", e);
             StatusCode::INTERNAL_SERVER_ERROR
@@ -151,7 +151,7 @@ async fn post_model(
     tracing::info!("POST /model/{} -> {} nodes", model_id, nodes.len());
     Ok((
         session_cookie(jar, &sid, is_new),
-        Json(json!({ "nodes": nodes, "variables": variables, "controls": controls })),
+        Json(json!({ "nodes": nodes, "variables": variables, "controls": controls, "meshes": meshes })),
     ))
 }
 

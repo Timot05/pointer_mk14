@@ -54,7 +54,7 @@ pub type Block = Program;
 // Evaluator
 
 use crate::model::{System, Node, OperationType, NodeId, VarId, VarRef, ConstraintStatus, InputType};
-use crate::output::{OutputSection, ModelSnapshot};
+use crate::output::{OutputSection, ModelSnapshot, MeshAttachmentOutput};
 use std::{collections::{HashMap, HashSet}, rc::Rc, fmt};
 
 // Runtime value types
@@ -103,6 +103,12 @@ impl fmt::Debug for RtValue {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct MeshAttachment {
+    pub url: String,
+    pub node_id: NodeId,
+}
+
 // Context for the evaluator
 pub struct Ctx {
     pub env: HashMap<String, RtValue>,
@@ -114,6 +120,7 @@ pub struct Ctx {
     pub sections: Vec<OutputSection>,
     pub model_snapshots: HashMap<usize, ModelSnapshot>,
     pub next_model_id: usize,
+    pub mesh_attachments: Vec<MeshAttachment>,
 }
 
 impl Ctx {
@@ -128,6 +135,7 @@ impl Ctx {
             sections: Vec::new(),
             model_snapshots: HashMap::new(),
             next_model_id: 0,
+            mesh_attachments: Vec::new(),
         }
     }
 
@@ -731,6 +739,26 @@ fn builtin_collapse() -> RtValue {
     }))
 }
 
+fn builtin_mesh() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, url_arg: RtValue| {
+        let url = match url_arg {
+            RtValue::Str(s) => s,
+            _ => return Err("mesh expects a string URL as first argument".into()),
+        };
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, pose: RtValue| {
+            let node_id = match pose {
+                RtValue::Pose(id) => id,
+                _ => return Err("mesh expects a pose as second argument".into()),
+            };
+            ctx.mesh_attachments.push(MeshAttachment {
+                url: url.clone(),
+                node_id,
+            });
+            Ok(RtValue::Pose(node_id))
+        })))
+    }))
+}
+
 fn builtin_show() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         // Extract control variable IDs from the argument
@@ -806,7 +834,16 @@ fn builtin_show() -> RtValue {
             &control_var_ids, &all_values, &ctx.free_vars,
         );
 
-        // 5. Store snapshot for runtime re-solving
+        // 5. Convert mesh attachments
+        let mesh_attachments: Vec<MeshAttachmentOutput> = ctx.mesh_attachments
+            .iter()
+            .map(|ma| MeshAttachmentOutput {
+                url: ma.url.clone(),
+                node_id: ma.node_id.0,
+            })
+            .collect();
+
+        // 6. Store snapshot for runtime re-solving
         let model_id = ctx.next_model_id;
         ctx.next_model_id += 1;
         ctx.model_snapshots.insert(model_id, ModelSnapshot {
@@ -815,15 +852,20 @@ fn builtin_show() -> RtValue {
             free_vars: ctx.free_vars.clone(),
             node_spans,
             control_var_ids,
+            mesh_attachments: mesh_attachments.clone(),
         });
 
-        // 6. Push Model section
+        // 7. Push Model section
         ctx.sections.push(OutputSection::Model {
             id: model_id,
             nodes,
             variables,
             controls,
+            meshes: mesh_attachments,
         });
+
+        // Clear mesh attachments after storing
+        ctx.mesh_attachments.clear();
 
         Ok(RtValue::Unit)
     }))
@@ -1431,6 +1473,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("passive".into(), builtin_passive());
     ctx.env.insert("active".into(), builtin_active());
     ctx.env.insert("collapse".into(), builtin_collapse());
+    ctx.env.insert("mesh".into(), builtin_mesh());
     ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("len".into(), builtin_len());
     ctx.env.insert("head".into(), builtin_head());
@@ -1945,5 +1988,32 @@ map row xs |> plot
         let json = serde_json::to_string_pretty(&sections).unwrap();
         println!("{}", json);
         assert!(json.contains("surface3d"));
+    }
+
+    #[test]
+    fn mesh_attachment_appears_in_show_output() {
+        use crate::dsl_parser;
+
+        let source = r#"
+tx 0.1 origin
+mesh "http://localhost:8080/end.gltf" pop
+show []
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, snapshots) = eval_to_sections(&program).expect("eval failed");
+        let json = serde_json::to_string_pretty(&sections).unwrap();
+        println!("{}", json);
+
+        let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+        assert!(model.is_some(), "expected a Model section");
+        if let Some(OutputSection::Model { meshes, .. }) = model {
+            assert!(!meshes.is_empty(), "expected mesh attachments in Model section");
+            assert_eq!(meshes[0].url, "http://localhost:8080/end.gltf");
+            assert_eq!(meshes[0].node_id, 1); // node after origin
+        }
+
+        // Also check snapshot has the mesh
+        let snapshot = snapshots.get(&0).expect("snapshot 0");
+        assert!(!snapshot.mesh_attachments.is_empty(), "expected mesh attachments in snapshot");
     }
 }

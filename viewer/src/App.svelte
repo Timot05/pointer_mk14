@@ -39,7 +39,7 @@
 
     type OutputSection =
         | { type: 'text'; content: string; verbose?: boolean }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] }
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[] }
         | { type: 'plot'; points: [number, number][] }
         | { type: 'plot3d'; points: [number, number, number][] }
         | { type: 'surface3d'; rows: [number, number, number][][] };
@@ -97,6 +97,7 @@
                     section.nodes = data.nodes;
                     section.variables = data.variables;
                     if (data.controls) section.controls = data.controls;
+                    if (data.meshes) section.meshes = data.meshes;
                 }
             }
             sections = sections; // trigger reactivity
@@ -425,7 +426,7 @@ show [phalange_angle]`,
                     {/if}
                     <div class="viewer-block">
                         <ThrelteViewer
-                            compiledModel={{ nodes: section.nodes, variables: section.variables }}
+                            compiledModel={{ nodes: section.nodes, variables: section.variables, meshes: section.meshes || [] }}
                             onNodeHover={(node) => {
                                 highlightSpans = node.spans?.length ? node.spans : null;
                             }}

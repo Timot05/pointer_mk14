@@ -28,6 +28,7 @@
     export let onNodeHoverEnd = () => {}
     export let onNodeClick = (node) => {}
     export let selectedNodeIds = new Set()
+    export let dslMeshes = []
     export let cameraPosition = sharedCameraPosition
     export let cameraTarget = sharedCameraTarget
     export let showNames = false
@@ -627,6 +628,17 @@
     </Suspense>
 {/each}
 
+<!-- DSL Mesh Attachments -->
+{#each dslMeshes as dslMesh}
+    {@const node = nodeMap.get(dslMesh.node_id)}
+    {#if node}
+        {@const pos = cadToThreePos(node.transform.pos)}
+        {@const quat = cadToThreeQuat(toScalarLast(node.transform.quat))}
+        <Suspense>
+            <GLTF url={dslMesh.url} position={pos} quaternion={quat} scale={[1,1,1]} />
+        </Suspense>
+    {/if}
+{/each}
 
 <!-- Assemblies using InstancedMeshes -->
 {#if assemblies && Array.isArray(assemblies) && assemblies.length > 0}

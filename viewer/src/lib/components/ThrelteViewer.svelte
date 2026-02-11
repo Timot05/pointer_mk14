@@ -3,7 +3,7 @@
     import Scene from './Scene.svelte'
     import { writable } from 'svelte/store'
 
-    export let compiledModel: { nodes: any[]; variables: any[] } = { nodes: [], variables: [] }
+    export let compiledModel: { nodes: any[]; variables: any[]; meshes?: any[] } = { nodes: [], variables: [], meshes: [] }
     export let onNodeHover: (node: any) => void = () => {}
     export let onNodeHoverEnd: () => void = () => {}
     export let onNodeClick: (node: any) => void = () => {}
@@ -41,6 +41,7 @@
             {onNodeHoverEnd}
             {onNodeClick}
             {selectedNodeIds}
+            dslMeshes={compiledModel.meshes || []}
         />
     </Canvas>
 </div>

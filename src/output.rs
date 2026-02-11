@@ -23,6 +23,8 @@ pub enum OutputSection {
         nodes: Vec<ModelNode>,
         variables: Vec<ModelVariable>,
         controls: Vec<ModelVariable>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        meshes: Vec<MeshAttachmentOutput>,
     },
     #[serde(rename = "plot")]
     Plot { points: Vec<[f64; 2]> },
@@ -39,6 +41,7 @@ pub struct ModelSnapshot {
     pub free_vars: HashSet<VarId>,
     pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
     pub control_var_ids: Vec<(VarId, String)>,
+    pub mesh_attachments: Vec<MeshAttachmentOutput>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -83,6 +86,12 @@ pub struct NodeVariable {
     pub name: String,
     pub status: String,
     pub value: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MeshAttachmentOutput {
+    pub url: String,
+    pub node_id: usize,
 }
 
 fn build_chain(nodes: &[Node<VarId>], node_id: usize) -> (usize, Vec<usize>) {
@@ -325,7 +334,7 @@ pub fn build_3d_section(
 pub fn resolve_with_config(
     snapshot: &ModelSnapshot,
     config: &RuntimeConfig,
-) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>), String> {
+) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>, Vec<MeshAttachmentOutput>), String> {
     let mut values = snapshot.all_values.clone();
     let mut free_vars = snapshot.free_vars.clone();
 
@@ -360,7 +369,7 @@ pub fn resolve_with_config(
 
     let controls = build_controls(&snapshot.control_var_ids, &values, &free_vars);
 
-    Ok((nodes, variables, controls))
+    Ok((nodes, variables, controls, snapshot.mesh_attachments.clone()))
 }
 
 pub fn build_controls(
@@ -411,7 +420,7 @@ mod tests {
 
         // Resolve with empty config should produce same nodes
         let config = RuntimeConfig::default();
-        let (resolved_nodes, _, _) = resolve_with_config(snapshot, &config).unwrap();
+        let (resolved_nodes, _, _, _) = resolve_with_config(snapshot, &config).unwrap();
         assert_eq!(resolved_nodes.len(), initial_nodes.len());
 
         // Check first operation node has non-zero position (tx 0.1)
@@ -429,7 +438,7 @@ mod tests {
         let snapshot = snapshots.get(&0).expect("snapshot 0");
 
         // Resolve with empty config
-        let (nodes_default, _, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
+        let (nodes_default, _, _, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
 
         // Find the tx var_id from the operation node
         let op_node = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
@@ -440,7 +449,7 @@ mod tests {
         let mut var_values = HashMap::new();
         var_values.insert(var_id, 0.5); // change from 0.1 to 0.5
         let config = RuntimeConfig { free_vars: vec![], var_values };
-        let (nodes_changed, _, _) = resolve_with_config(snapshot, &config).unwrap();
+        let (nodes_changed, _, _, _) = resolve_with_config(snapshot, &config).unwrap();
 
         let op_default = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
         let op_changed = nodes_changed.iter().find(|n| n.node_type != "position").unwrap();
