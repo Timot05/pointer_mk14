@@ -31,4 +31,4 @@ end
 
 makeHand origin
 
-show [phalange_angle]
+show origin [phalange_angle]

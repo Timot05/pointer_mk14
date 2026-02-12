@@ -759,115 +759,134 @@ fn builtin_mesh() -> RtValue {
     }))
 }
 
+fn extract_control_var_ids(items: Vec<RtValue>) -> Result<Vec<(VarId, String)>, String> {
+    let mut ids = Vec::new();
+    for item in items {
+        match item {
+            RtValue::Scalar(vid, _, Some(name)) => {
+                ids.push((vid, name));
+            }
+            RtValue::Scalar(_, _, None) => {
+                return Err("show: list items must be named variables (use `let name = ...`)".into());
+            }
+            _ => {
+                return Err("show expects a list of scalar variables".into());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn show_impl(ctx: &mut Ctx, control_var_ids: Vec<(VarId, String)>, root_filter: Option<NodeId>) -> Result<RtValue, String> {
+    // 1. Snapshot the current system state
+    let (system, constants, node_spans) = ctx.builder.snapshot();
+    let name_map = build_name_map(ctx);
+    let resolved = resolve_system(&system, &name_map)?;
+
+    // 2. Auto-solve (same logic as builtin_solve)
+    let filtered_constants: Vec<(VarId, f64)> = constants
+        .iter()
+        .cloned()
+        .filter(|(vid, _)| !ctx.free_vars.contains(vid))
+        .collect();
+
+    let solved = crate::gradient_solver::solve_system(&resolved, &filtered_constants);
+    if !solved.converged {
+        ctx.sections.push(OutputSection::Text {
+            content: "show: solver did not converge".into(),
+            verbose: false,
+        });
+        return Err("show: solver did not converge".into());
+    }
+
+    // Update builder constants and env with solved values
+    for (&vid, &val) in &solved.values {
+        if !ctx.free_vars.contains(&vid) {
+            ctx.builder.upsert_constant(vid, val);
+        }
+    }
+
+    for value in ctx.env.values_mut() {
+        if let RtValue::Scalar(vid, slot, _) = value {
+            if let Some(v) = solved.values.get(vid) {
+                *slot = Some(*v);
+            }
+        }
+    }
+    ctx.last_solved = solved.values.clone();
+
+    let msg = format!("solved: converged, {} variables", solved.values.len());
+    ctx.sections.push(OutputSection::Text { content: msg, verbose: true });
+
+    // 3. Build all_values and 3D section
+    let all_values = build_value_map(ctx, &constants);
+    let (nodes, variables) = crate::output::build_3d_section(
+        &resolved, &all_values, &ctx.free_vars, &node_spans, root_filter,
+    );
+
+    // 4. Build controls from the control var IDs
+    let controls = crate::output::build_controls(
+        &control_var_ids, &all_values, &ctx.free_vars,
+    );
+
+    // 5. Convert mesh attachments, filtering by root if needed
+    let all_mesh_attachments: Vec<MeshAttachmentOutput> = ctx.mesh_attachments
+        .iter()
+        .map(|ma| MeshAttachmentOutput {
+            url: ma.url.clone(),
+            node_id: ma.node_id.0,
+        })
+        .collect();
+
+    let mesh_attachments = if let Some(root) = root_filter {
+        let included = crate::output::collect_downstream(&resolved.nodes, root);
+        all_mesh_attachments.into_iter().filter(|m| included.contains(&m.node_id)).collect()
+    } else {
+        all_mesh_attachments
+    };
+
+    // 6. Store snapshot for runtime re-solving
+    let model_id = ctx.next_model_id;
+    ctx.next_model_id += 1;
+    ctx.model_snapshots.insert(model_id, ModelSnapshot {
+        system: resolved,
+        all_values,
+        free_vars: ctx.free_vars.clone(),
+        node_spans,
+        control_var_ids,
+        mesh_attachments: mesh_attachments.clone(),
+        root_filter,
+    });
+
+    // 7. Push Model section
+    ctx.sections.push(OutputSection::Model {
+        id: model_id,
+        nodes,
+        variables,
+        controls,
+        meshes: mesh_attachments,
+    });
+
+    // Clear mesh attachments after storing
+    ctx.mesh_attachments.clear();
+
+    Ok(RtValue::Unit)
+}
+
 fn builtin_show() -> RtValue {
-    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
-        // Extract control variable IDs from the argument
-        let control_var_ids: Vec<(VarId, String)> = match value {
-            RtValue::List(items) => {
-                let mut ids = Vec::new();
-                for item in items {
-                    match item {
-                        RtValue::Scalar(vid, _, Some(name)) => {
-                            ids.push((vid, name));
-                        }
-                        RtValue::Scalar(_, _, None) => {
-                            return Err("show: list items must be named variables (use `let name = ...`)".into());
-                        }
-                        _ => {
-                            return Err("show expects a list of scalar variables".into());
-                        }
-                    }
-                }
-                ids
-            }
-            _ => return Err("show expects a list, e.g. `show []` or `show [x, y]`".into()),
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value: RtValue| {
+        let root = match value {
+            RtValue::Pose(node_id) => node_id,
+            _ => return Err("show expects a node, e.g. `show myNode []`".into()),
         };
-
-        // 1. Snapshot the current system state
-        let (system, constants, node_spans) = ctx.builder.snapshot();
-        let name_map = build_name_map(ctx);
-        let resolved = resolve_system(&system, &name_map)?;
-
-        // 2. Auto-solve (same logic as builtin_solve)
-        let filtered_constants: Vec<(VarId, f64)> = constants
-            .iter()
-            .cloned()
-            .filter(|(vid, _)| !ctx.free_vars.contains(vid))
-            .collect();
-
-        let solved = crate::gradient_solver::solve_system(&resolved, &filtered_constants);
-        if !solved.converged {
-            ctx.sections.push(OutputSection::Text {
-                content: "show: solver did not converge".into(),
-                verbose: false,
-            });
-            return Err("show: solver did not converge".into());
-        }
-
-        // Update builder constants and env with solved values
-        for (&vid, &val) in &solved.values {
-            if !ctx.free_vars.contains(&vid) {
-                ctx.builder.upsert_constant(vid, val);
-            }
-        }
-
-        for value in ctx.env.values_mut() {
-            if let RtValue::Scalar(vid, slot, _) = value {
-                if let Some(v) = solved.values.get(vid) {
-                    *slot = Some(*v);
-                }
-            }
-        }
-        ctx.last_solved = solved.values.clone();
-
-        let msg = format!("solved: converged, {} variables", solved.values.len());
-        ctx.sections.push(OutputSection::Text { content: msg, verbose: true });
-
-        // 3. Build all_values and 3D section
-        let all_values = build_value_map(ctx, &constants);
-        let (nodes, variables) = crate::output::build_3d_section(
-            &resolved, &all_values, &ctx.free_vars, &node_spans,
-        );
-
-        // 4. Build controls from the control var IDs
-        let controls = crate::output::build_controls(
-            &control_var_ids, &all_values, &ctx.free_vars,
-        );
-
-        // 5. Convert mesh attachments
-        let mesh_attachments: Vec<MeshAttachmentOutput> = ctx.mesh_attachments
-            .iter()
-            .map(|ma| MeshAttachmentOutput {
-                url: ma.url.clone(),
-                node_id: ma.node_id.0,
-            })
-            .collect();
-
-        // 6. Store snapshot for runtime re-solving
-        let model_id = ctx.next_model_id;
-        ctx.next_model_id += 1;
-        ctx.model_snapshots.insert(model_id, ModelSnapshot {
-            system: resolved,
-            all_values,
-            free_vars: ctx.free_vars.clone(),
-            node_spans,
-            control_var_ids,
-            mesh_attachments: mesh_attachments.clone(),
-        });
-
-        // 7. Push Model section
-        ctx.sections.push(OutputSection::Model {
-            id: model_id,
-            nodes,
-            variables,
-            controls,
-            meshes: mesh_attachments,
-        });
-
-        // Clear mesh attachments after storing
-        ctx.mesh_attachments.clear();
-
-        Ok(RtValue::Unit)
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, value: RtValue| {
+            let items = match value {
+                RtValue::List(items) => items,
+                _ => return Err("show <node> expects a list, e.g. `show myNode []`".into()),
+            };
+            let control_var_ids = extract_control_var_ids(items)?;
+            show_impl(ctx, control_var_ids, Some(root))
+        })))
     }))
 }
 
@@ -2080,7 +2099,7 @@ map row xs |> plot
         let source = r#"
 tx 0.1 origin
 mesh "http://localhost:8080/end.gltf" pop
-show []
+show origin []
 "#;
         let program = dsl_parser::parse(source).expect("parse failed");
         let (sections, snapshots) = eval_to_sections(&program).expect("eval failed");
@@ -2113,24 +2132,14 @@ collapse pop pop
 
 tz 0.1 pop
 
-show []
+show origin []
 "#;
         let program = dsl_parser::parse(source).expect("parse failed");
         let (sections, _) = eval_to_sections(&program).expect("eval failed");
 
         let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
         assert!(model.is_some(), "expected a Model section");
-        // Also dump the raw system graph
-        let program2 = dsl_parser::parse(source).expect("parse failed");
-        let (system, _consts) = eval_to_system(&program2).expect("eval failed");
-        for (i, node) in system.nodes.iter().enumerate() {
-            eprintln!("raw node {}: {:?}", i, node);
-        }
-
         if let Some(OutputSection::Model { nodes, .. }) = model {
-            for n in nodes {
-                eprintln!("resolved node {}: type={} name={:?} pos={:?}", n.id, n.node_type, n.name, n.transform.pos);
-            }
             // The last node should be the tz 0.1 applied after the collapse
             let last = nodes.last().expect("should have nodes");
             let [x, y, z] = last.transform.pos;

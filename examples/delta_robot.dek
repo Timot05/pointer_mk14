@@ -42,4 +42,4 @@ rxy pop
 collapse effector pop
 
 solve ()
-show [motor1; motor2; motor3]
+show origin [motor1; motor2; motor3]

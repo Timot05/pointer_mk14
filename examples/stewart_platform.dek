@@ -81,4 +81,4 @@ rxy pop
 collapse t3 pop
 
 solve ()
-show [platX; platY; height; roll; pitch; yaw]
+show origin [platX; platY; height; roll; pitch; yaw]

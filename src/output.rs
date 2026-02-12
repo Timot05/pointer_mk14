@@ -2,11 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::dual::Dual;
-use crate::gradient_solver::{build_position_node_map, collect_all_var_ids, eval_op};
+use crate::gradient_solver::eval_op;
 use crate::model::{Node, NodeId, OperationType, System, VarId};
-use crate::quaternion::Quaternion;
 use crate::rigid_transform::RigidTransform;
-use crate::translation::Translation;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
@@ -50,6 +48,7 @@ pub struct ModelSnapshot {
     pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
     pub control_var_ids: Vec<(VarId, String)>,
     pub mesh_attachments: Vec<MeshAttachmentOutput>,
+    pub root_filter: Option<NodeId>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -102,39 +101,6 @@ pub struct MeshAttachmentOutput {
     pub node_id: usize,
 }
 
-fn build_chain(nodes: &[Node<VarId>], node_id: usize) -> (usize, Vec<usize>) {
-    let mut current = node_id;
-    let mut ops = Vec::new();
-    loop {
-        match &nodes[current] {
-            Node::Position { .. } => {
-                ops.reverse();
-                return (current, ops);
-            }
-            Node::Operation { previous, .. } => {
-                ops.push(current);
-                current = previous.0;
-            }
-        }
-    }
-}
-
-fn apply_chain(
-    nodes: &[Node<VarId>],
-    get_value: &impl Fn(VarId) -> Dual,
-    get_position: &impl Fn(usize) -> RigidTransform,
-    start_node: usize,
-    op_nodes: &[usize],
-) -> RigidTransform {
-    let mut result = get_position(start_node);
-    for &op_node_id in op_nodes {
-        if let Node::Operation { op_type, .. } = &nodes[op_node_id] {
-            result = result.compose(&eval_op(get_value, op_type));
-        }
-    }
-    result
-}
-
 fn transform_from_rigid(tfm: &RigidTransform) -> NodeTransform {
     NodeTransform {
         pos: [
@@ -175,74 +141,67 @@ fn op_var_ids_with_labels(op: &OperationType<VarId>) -> Vec<(&'static str, &VarI
     }
 }
 
+pub fn collect_downstream(nodes: &[Node<VarId>], root: NodeId) -> HashSet<usize> {
+    let mut included = HashSet::new();
+    included.insert(root.0);
+    for i in (root.0 + 1)..nodes.len() {
+        let dominated = match &nodes[i] {
+            Node::Position { previous } => previous.iter().any(|p| included.contains(&p.0)),
+            Node::Operation { previous, .. } => included.contains(&previous.0),
+        };
+        if dominated {
+            included.insert(i);
+        }
+    }
+    included
+}
+
 pub fn build_3d_section(
     system: &System<VarId>,
     values: &HashMap<VarId, f64>,
     free_vars: &HashSet<VarId>,
     node_spans: &HashMap<NodeId, Vec<(usize, usize)>>,
+    root_filter: Option<NodeId>,
 ) -> (Vec<ModelNode>, Vec<ModelVariable>) {
     let nodes = &system.nodes;
-    let chains: Vec<_> = (0..nodes.len()).map(|i| build_chain(nodes, i)).collect();
-
-    let var_ids: Vec<VarId> = collect_all_var_ids(system);
-    let var_map: HashMap<VarId, usize> = var_ids
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(i, vid)| (vid, i))
-        .collect();
-    let pos_map = build_position_node_map(system);
-
-    let zero_values = vec![0.0; var_ids.len() + pos_map.len() * 6];
 
     let get_value = |var_id: VarId| -> Dual {
         values
             .get(&var_id)
             .copied()
             .map(Dual::constant)
-            .or_else(|| var_map.get(&var_id).map(|&idx| Dual::constant(zero_values[idx])))
             .unwrap_or_else(|| Dual::constant(0.0))
     };
 
-    let get_position = |node_id: usize| -> RigidTransform {
-        if let Some(&pos_idx) = pos_map.get(&node_id) {
-            let o = var_ids.len() + pos_idx * 6;
-            RigidTransform::new(
-                Quaternion::exp(&[
-                    Dual::constant(zero_values[o + 3]),
-                    Dual::constant(zero_values[o + 4]),
-                    Dual::constant(zero_values[o + 5]),
-                ]),
-                Translation::new(
-                    Dual::constant(zero_values[o]),
-                    Dual::constant(zero_values[o + 1]),
-                    Dual::constant(zero_values[o + 2]),
-                ),
-            )
-        } else {
-            RigidTransform::identity()
-        }
-    };
-
-    let mut transforms: Vec<RigidTransform> = (0..nodes.len())
-        .map(|i| {
-            let (start, ref ops) = chains[i];
-            apply_chain(nodes, &get_value, &get_position, start, ops)
-        })
-        .collect();
-
-    // Fix up position nodes that have previous ops (collapse nodes):
-    // their transform equals the transform of any incoming operation chain.
+    // Compute transforms in node-index order (which is topological: every
+    // node's parent always has a smaller index).
+    let mut transforms: Vec<RigidTransform> = Vec::with_capacity(nodes.len());
     for (i, node) in nodes.iter().enumerate() {
-        if let Node::Position { previous } = node {
-            if let Some(prev_id) = previous.first() {
-                transforms[i] = transforms[prev_id.0].clone();
+        let tfm = match node {
+            Node::Position { previous } => {
+                if let Some(prev_id) = previous.first() {
+                    transforms[prev_id.0].clone()
+                } else {
+                    RigidTransform::identity()
+                }
             }
-        }
+            Node::Operation { op_type, previous } => {
+                transforms[previous.0].clone().compose(&eval_op(&get_value, op_type))
+            }
+        };
+        transforms.push(tfm);
+        debug_assert_eq!(transforms.len(), i + 1);
     }
+
+    let included = root_filter.map(|root| collect_downstream(nodes, root));
 
     let mut model_nodes = Vec::with_capacity(nodes.len());
     for (idx, node) in nodes.iter().enumerate() {
+        if let Some(ref set) = included {
+            if !set.contains(&idx) {
+                continue;
+            }
+        }
         let (node_type, previous, node_variables) = match node {
             Node::Position { .. } => ("position".to_string(), None, Vec::new()),
             Node::Operation { op_type, previous } => {
@@ -288,7 +247,12 @@ pub fn build_3d_section(
     let mut model_variables = Vec::new();
     let mut seen_vars: HashSet<usize> = HashSet::new();
 
-    for node in nodes {
+    for (idx, node) in nodes.iter().enumerate() {
+        if let Some(ref set) = included {
+            if !set.contains(&idx) {
+                continue;
+            }
+        }
         if let Node::Operation { op_type, .. } = node {
             let ids: Vec<&VarId> = match op_type {
                 OperationType::OneDofRot { angle, .. } => vec![angle],
@@ -373,11 +337,18 @@ pub fn resolve_with_config(
         values.insert(vid, val);
     }
 
-    let (nodes, variables) = build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans);
+    let (nodes, variables) = build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans, snapshot.root_filter);
 
     let controls = build_controls(&snapshot.control_var_ids, &values, &free_vars);
 
-    Ok((nodes, variables, controls, snapshot.mesh_attachments.clone()))
+    let meshes = if let Some(root) = snapshot.root_filter {
+        let included = collect_downstream(&snapshot.system.nodes, root);
+        snapshot.mesh_attachments.iter().filter(|m| included.contains(&m.node_id)).cloned().collect()
+    } else {
+        snapshot.mesh_attachments.clone()
+    };
+
+    Ok((nodes, variables, controls, meshes))
 }
 
 pub fn build_controls(
@@ -410,7 +381,7 @@ mod tests {
 
     #[test]
     fn resolve_with_empty_config_returns_valid_nodes() {
-        let source = "tx 0.1 origin\nshow []";
+        let source = "tx 0.1 origin\nshow origin []";
         let program = crate::dsl_parser::parse(source).unwrap();
         let (sections, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
@@ -439,7 +410,7 @@ mod tests {
 
     #[test]
     fn resolve_with_changed_value_produces_different_transforms() {
-        let source = "tx 0.1 origin\nshow []";
+        let source = "tx 0.1 origin\nshow origin []";
         let program = crate::dsl_parser::parse(source).unwrap();
         let (_, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
@@ -489,7 +460,7 @@ let pistonOp = tzfree pop
 two_dof_rotation pistonOp
 collapse arrival pop
 solve ()
-show []
+show origin []
 "#;
         let program = crate::dsl_parser::parse(source).unwrap();
         let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();

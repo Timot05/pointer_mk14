@@ -21,7 +21,7 @@ collapse foo bar
 // multiple states and the interaction with another function reduces it to a given state.
 
 solve ()
-show []
+show origin []
 
 printfn "Why is this better than conventional solvers you might ask? Below are three concrete examples of the benefits of this approach:"
 

@@ -5,6 +5,7 @@
     import PlotChart from './lib/components/PlotChart.svelte';
     import PlotChart3D from './lib/components/PlotChart3D.svelte';
     import SurfacePlot3D from './lib/components/SurfacePlot3D.svelte';
+    import { marked } from 'marked';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -325,7 +326,7 @@
                     <hr class="section-divider" />
                 {/if}
                 {#if section.type === 'text'}
-                    <pre>{section.content}</pre>
+                    <div class="markdown-body">{@html marked(section.content)}</div>
                 {:else if section.type === 'plot'}
                     <PlotChart points={section.points} />
                 {:else if section.type === 'plot3d'}
@@ -504,6 +505,45 @@
 
     pre.empty {
         color: #999;
+    }
+
+    .markdown-body {
+        font-size: 14px;
+        line-height: 1.6;
+        color: #333;
+        word-wrap: break-word;
+    }
+
+    .markdown-body :global(p) {
+        margin: 0 0 8px 0;
+    }
+
+    .markdown-body :global(p:last-child) {
+        margin-bottom: 0;
+    }
+
+    .markdown-body :global(img) {
+        max-width: 100%;
+        border-radius: 4px;
+    }
+
+    .markdown-body :global(code) {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 13px;
+        background: #F5F0E4;
+        padding: 1px 4px;
+        border-radius: 2px;
+    }
+
+    .markdown-body :global(pre) {
+        background: #F5F0E4;
+        padding: 8px 12px;
+        border-radius: 4px;
+        overflow-x: auto;
+    }
+
+    .markdown-body :global(a) {
+        color: #2563eb;
     }
 
     .section-divider {

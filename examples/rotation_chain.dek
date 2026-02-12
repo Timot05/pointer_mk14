@@ -3,4 +3,4 @@ rx angle origin
 tz 0.2 pop
 ry angle pop
 tz 0.2 pop
-show []
+show origin []

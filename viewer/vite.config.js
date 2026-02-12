@@ -20,6 +20,7 @@ export default defineConfig({
       '/output': 'http://localhost:2014',
       '/model': 'http://localhost:2014',
       '/examples': 'http://localhost:2014',
+      '/assets': 'http://localhost:2014',
     }
   },
   build: {}

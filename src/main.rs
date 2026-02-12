@@ -223,6 +223,7 @@ async fn main() {
         .route("/model/:id", post(post_model))
         .route("/examples", get(get_examples))
         .route("/examples/:filename", get(get_example_file))
+        .nest_service("/assets", ServeDir::new("assets"))
         .layer(CorsLayer::permissive())
         .with_state(state)
         .fallback_service(ServeDir::new("static"));

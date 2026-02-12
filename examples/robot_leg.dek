@@ -68,4 +68,4 @@ ryfree thighPistonRod
 let thighPiston = collapse patellaOrigin pop
 
 solve ()
-show [kneePitch; footPitch; footRoll]
+show origin [kneePitch; footPitch; footRoll]
