@@ -2099,4 +2099,44 @@ show []
         let snapshot = snapshots.get(&0).expect("snapshot 0");
         assert!(!snapshot.mesh_attachments.is_empty(), "expected mesh attachments in snapshot");
     }
+
+    #[test]
+    fn collapse_then_tz_gives_correct_position() {
+        use crate::dsl_parser;
+
+        let source = r#"
+txfree origin |> tyfree
+
+tx 0.1 origin |> ty 0.1
+
+collapse pop pop
+
+tz 0.1 pop
+
+show []
+"#;
+        let program = dsl_parser::parse(source).expect("parse failed");
+        let (sections, _) = eval_to_sections(&program).expect("eval failed");
+
+        let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+        assert!(model.is_some(), "expected a Model section");
+        // Also dump the raw system graph
+        let program2 = dsl_parser::parse(source).expect("parse failed");
+        let (system, _consts) = eval_to_system(&program2).expect("eval failed");
+        for (i, node) in system.nodes.iter().enumerate() {
+            eprintln!("raw node {}: {:?}", i, node);
+        }
+
+        if let Some(OutputSection::Model { nodes, .. }) = model {
+            for n in nodes {
+                eprintln!("resolved node {}: type={} name={:?} pos={:?}", n.id, n.node_type, n.name, n.transform.pos);
+            }
+            // The last node should be the tz 0.1 applied after the collapse
+            let last = nodes.last().expect("should have nodes");
+            let [x, y, z] = last.transform.pos;
+            assert!((x - 0.1).abs() < 1e-6, "expected x ≈ 0.1, got {x}");
+            assert!((y - 0.1).abs() < 1e-6, "expected y ≈ 0.1, got {y}");
+            assert!((z - 0.1).abs() < 1e-6, "expected z ≈ 0.1, got {z}");
+        }
+    }
 }

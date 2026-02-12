@@ -1,4 +1,3 @@
-// Hand
 let BodyLast = fun oneFn twoFn someList ->
     rev someList
     drop 1 pop

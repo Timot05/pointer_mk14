@@ -1,4 +1,3 @@
-// Robot leg
 // Define free variables
 let footRoll = 0.0
 let footPitch = 0

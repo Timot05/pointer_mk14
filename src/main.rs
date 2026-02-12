@@ -169,13 +169,10 @@ async fn get_examples() -> Result<impl IntoResponse, StatusCode> {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        let content = std::fs::read_to_string(&path).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let name = content
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("// "))
+        let name = filename
+            .strip_suffix(".dek")
             .unwrap_or(&filename)
-            .to_string();
+            .replace('_', " ");
         examples.push(json!({ "name": name, "file": filename }));
     }
     examples.sort_by(|a, b| {
@@ -190,13 +187,7 @@ async fn get_example_file(Path(filename): Path<String>) -> Result<impl IntoRespo
     }
     let path = std::path::Path::new("examples").join(&filename);
     let content = std::fs::read_to_string(&path).map_err(|_| StatusCode::NOT_FOUND)?;
-    // Skip the first line (// Name comment)
-    let body = content
-        .lines()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(body)
+    Ok(content)
 }
 
 const SESSION_TTL_SECS: u64 = 3600; // 1 hour

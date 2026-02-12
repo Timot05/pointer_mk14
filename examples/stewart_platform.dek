@@ -1,4 +1,3 @@
-// Stewart platform
 // Platform pose (controllable)
 let platX = 0
 let platY = 0

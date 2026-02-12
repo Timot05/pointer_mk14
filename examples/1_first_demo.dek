@@ -1,0 +1,46 @@
+printfn "Let's start by understanding how Dekal differs from conventional constraint solvers."
+
+printfn "In a conventional solver, one starts by defining a feature which is free to move in all degrees of freedom and one later adds a set of constraints to define it's fixed position. One might call this an 'explicit' constraint solver."
+
+printfn "In dekal, one defines multiple mathematical functions that define a subspace of the entire rotations and translations in 3D space (also called Special Euclidean Group (SE(3)). One later 'collapses' those functions together so that the union of those subspaces define a specific point (or a smaller subspace from which an arbitrary point is selected). One might call this an 'implicit' constraint solver."
+
+printfn "Here is a concrete example:"
+
+// let's define a known translation in the x direction followed by an unknown translation in the Y direction
+let foo = tx 1.0 origin |> tyfree
+
+// Now the opposite: unknown in x and known in Y
+let bar = txfree origin |> ty 2.0
+
+// We can now define a point in 3D space by "collapsing" those two functions together
+collapse foo bar
+
+// Hooray! We have defined the point x = 1 y = 2 (and z, rx, ry rz = 0)
+
+// Note: the name 'collapse' is borrowed from quantum mechanics, where a wave function can have
+// multiple states and the interaction with another function reduces it to a given state.
+
+solve ()
+show []
+
+printfn "Why is this better than conventional solvers you might ask? Below are three concrete examples of the benefits of this approach:"
+
+printfn "Let's start by building a crank and piston example:"
+
+// TODO: write the crank and piston example
+
+printfn "The first benefit of this approach, is that your design can be used for more than just defining the structure. For example, if you attach parts to the nodes in your program, it can generate an assembly for you."
+
+// TODO: Show the assembly of the crank example
+
+printfn "The second benefit is that it acts as a 'program' so you can pass variables into it and solve it on the fly, for example to create animations:"
+
+// TODO: animation
+
+printfn "Lastly, the program defines a directed acyclic graph that you can differentiate through. This is the same concept as the one used to train neural nets, which is called back propagation. This can for example be used to compute the loads through the structure:"
+
+printfn "Reaction force of the piston given a 1nm torque on the crank:"
+
+// TODO: graph of the loads in the piston
+
+printfn "Ok let's move on to something more complex."

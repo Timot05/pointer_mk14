@@ -1,4 +1,3 @@
-// Rotation chain
 let angle = 0.5
 rx angle origin
 tz 0.2 pop

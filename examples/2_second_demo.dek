@@ -1,0 +1,15 @@
+printfn "Disney Research recently released their Olaf robot which features a \"spherical 5 bar linkage\" to drive the arm. Let's try to model it!"
+
+printfn "Just for context, here is what a \"normal\" 5 bar linkage looks like."
+
+// TODO: 5 bar linkage
+
+printfn "Are you thrown off by the dek language syntax? The reason dek's syntax was selected is because it let's you define the constraint acyclic graph beautifully. Other languages, like the JAX machine learning framework for example, which also defines one of those graphs, have made the choice to embed themselves in a widely used syntax called python. I'll let you be the judge of what it resulted into."
+
+printfn "If you are curious to learn more about the syntax, navigate to the 'help' section if you'd like to learn more about the syntax."
+
+printfn "Back to our spherical 5 bar linkage:"
+
+// TODO: spherical 5 bar linkage
+
+// TODO: Insert Pulley

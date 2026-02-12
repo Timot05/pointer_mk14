@@ -1,4 +1,3 @@
-// Delta robot
 // Motor angles (controllable)
 let motor1 = -0.8
 let motor2 = -0.8
