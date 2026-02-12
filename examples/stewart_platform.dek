@@ -7,78 +7,47 @@ let pitch = 0
 let yaw = 0
 
 // Build platform center
-tx platX origin
-ty platY pop
-tz height pop
-rx roll pop
-ry pitch pop
-let platform = rz yaw pop
+let platform = tx platX origin |> ty platY |> tz height |> rx roll |> ry pitch |> rz yaw
 
-// Top attachment points (3 points in triangle, radius 0.04)
-let t1 = tx 0.04 platform
-rz 2.0944 platform
-let t2 = tx 0.04 pop
-rz -2.0944 platform
-let t3 = tx 0.04 pop
+// Geometry parameters
+let topRadius = 0.1
+let baseRadius = 0.2
+let pairSpread = 0.5
 
-// Base attachment points (3 pairs, radius 0.08)
-// Pair 1 near 0°
-rz -0.09 origin
-let b1a = tx 0.08 pop
-rz 0.09 origin
-let b1b = tx 0.08 pop
+// A leg connects a base point to a top point
+let leg = fun base top ->
+    rxyz base |> tzfree |> rxy
+    collapse top pop
+end
 
-// Pair 2 near 120°
-rz 2.0044 origin
-let b2a = tx 0.08 pop
-rz 2.1844 origin
-let b2b = tx 0.08 pop
+// A pair of legs from two base angles sharing one top point
+let legPair = fun baseCenter top ->
+    leg (rz (baseCenter - pairSpread) origin |> tx baseRadius) top
+    leg (rz (baseCenter + pairSpread) origin |> tx baseRadius) top
+end
 
-// Pair 3 near 240°
-rz -2.1844 origin
-let b3a = tx 0.08 pop
-rz -2.0044 origin
-let b3b = tx 0.08 pop
+// Top attachment points (triangle, radius topRadius)
+let t1 = tx topRadius platform
+let t2 = rz (PI * 2 / 3) platform |> tx topRadius
+let t3 = rz (PI * -2 / 3) platform |> tx topRadius
 
-// Each pair of legs collapses to a shared top point
-// Pair 1 → t1
-rxyz b1a
-tz 0.2 pop
-tzfree pop
-rxy pop
-collapse t1 pop
-
-rxyz b1b
-tz 0.2 pop
-tzfree pop
-rxy pop
-collapse t1 pop
-
-// Pair 2 → t2
-rxyz b2a
-tz 0.2 pop
-tzfree pop
-rxy pop
-collapse t2 pop
-
-rxyz b2b
-tz 0.2 pop
-tzfree pop
-rxy pop
-collapse t2 pop
-
-// Pair 3 → t3
-rxyz b3a
-tz 0.2 pop
-tzfree pop
-rxy pop
-collapse t3 pop
-
-rxyz b3b
-tz 0.2 pop
-tzfree pop
-rxy pop
-collapse t3 pop
+// Three pairs of legs, each collapsing to a top point
+legPair  0              t1
+legPair (PI * 2 / 3)    t2
+legPair (PI * -2 / 3)   t3
 
 solve ()
 show origin [platX; platY; height; roll; pitch; yaw]
+
+// Animation cycling through all degrees of freedom
+animate (fun t ->
+    let phase = t * PI * 2
+    let platX = (sin phase) * 0.03
+    let platY = (cos phase) * 0.03
+    let height = 0.2 + (sin (phase * 2)) * 0.02
+    let roll = (sin (phase + PI / 3)) * 0.3
+    let pitch = (cos (phase + PI / 6)) * 0.3
+    let yaw = (sin (phase * 0.5)) * 0.2
+    solve ()
+    show origin []
+end) 60

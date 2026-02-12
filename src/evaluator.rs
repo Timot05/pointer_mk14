@@ -969,6 +969,26 @@ fn builtin_animate() -> RtValue {
     }))
 }
 
+fn builtin_sin() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        let x = as_const(value, "sin")?;
+        let result = x.sin();
+        let var_id = ctx.fresh_var();
+        ctx.builder.add_constant(var_id, result);
+        Ok(RtValue::Scalar(var_id, Some(result), None))
+    }))
+}
+
+fn builtin_cos() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        let x = as_const(value, "cos")?;
+        let result = x.cos();
+        let var_id = ctx.fresh_var();
+        ctx.builder.add_constant(var_id, result);
+        Ok(RtValue::Scalar(var_id, Some(result), None))
+    }))
+}
+
 fn builtin_len() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         let RtValue::List(items) = value else {
@@ -1576,6 +1596,8 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("mesh".into(), builtin_mesh());
     ctx.env.insert("show".into(), builtin_show());
+    ctx.env.insert("sin".into(), builtin_sin());
+    ctx.env.insert("cos".into(), builtin_cos());
     ctx.env.insert("len".into(), builtin_len());
     ctx.env.insert("head".into(), builtin_head());
     ctx.env.insert("first".into(), builtin_head());

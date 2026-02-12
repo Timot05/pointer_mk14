@@ -112,108 +112,12 @@ impl Parser {
                 // Handle function definition: let name = fun params -> body end
                 if let Some(&Token::Fun) = self.peek() {
                     self.next(); // consume 'fun'
-                    let param_idents: Vec<_> = std::iter::from_fn(|| {
-                        if matches!(self.peek(), Some(&Token::Arrow)) {
-                            return None;
-                        }
-                        let name_str = self.parse_identifier_string()?;
-                        let span = self.get_current_span();
-                        Some(Ident { name: name_str, span })
-                    })
-                    .collect();
-                    self.expect(Token::Arrow).ok()?;
-                    self.skip_newlines();
-                    
-                    // Parse function body - can be a brace block or a soft block until 'end'
-                    let body_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
-                    let body_expr = if matches!(self.peek(), Some(&Token::LeftBrace)) {
-                        // Block: { ... }
-                        self.next(); // consume '{'
-                        let mut block_items = Vec::new();
-
-                        // IMPORTANT: skip separators inside blocks
-                        self.skip_separators();
-                        while !matches!(self.peek(), Some(&Token::RightBrace)) {
-                            if self.peek().is_none() {
-                                break; // avoid infinite loop at EOF
-                            }
-                            if let Some(item) = self.parse_item() {
-                                block_items.push(item);
-                            } else {
-                                break;
-                            }
-                            self.skip_separators();
-                        }
-
-                        // Require closing brace
-                        self.expect(Token::RightBrace).ok()?;
-
-                        // Convert block items to expression
-                        if block_items.is_empty() {
-                            Expr::Literal(Literal::Unit)
-                        } else if block_items.len() == 1 {
-                            match &block_items[0] {
-                                Item::Expr(e) => e.node.clone(),
-                                _ => Expr::Block(Block { items: block_items }),
-                            }
-                        } else {
-                            Expr::Block(Block { items: block_items })
-                        }
-                    } else {
-                        // Soft block: parse items until `end`
-                        let mut block_items = Vec::new();
-
-                        self.skip_separators();
-                        while !matches!(self.peek(), Some(&Token::End)) {
-                            if let Some(item) = self.parse_item() {
-                                block_items.push(item);
-                            } else {
-                                break;
-                            }
-                            self.skip_separators();
-                        }
-
-                        // Convert block items to expression
-                        if block_items.is_empty() {
-                            Expr::Literal(Literal::Unit)
-                        } else if block_items.len() == 1 {
-                            match &block_items[0] {
-                                Item::Expr(e) => e.node.clone(),
-                                _ => Expr::Block(Block { items: block_items }),
-                            }
-                        } else {
-                            Expr::Block(Block { items: block_items })
-                        }
-                    };
-                    
-                    // Expect 'end' keyword
-                    self.expect(Token::End).ok()?;
-                    
-                    // Build nested lambdas for multiple parameters (curried)
-                    // For `fun x y z -> body`, we want: Lambda(x, Lambda(y, Lambda(z, body)))
-                    if !param_idents.is_empty() {
-                        let body_span = Span { start: body_start, end: self.get_current_span().end };
-                        // Build from innermost to outermost
-                        let mut lambda_expr = body_expr;
-                        for param in param_idents.iter().rev() {
-                            lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: body_span }));
-                        }
-                        let value_span = Span { start, end: self.get_current_span().end };
-                        let value = S { node: lambda_expr, span: value_span };
-                        let binding = LetBinding { name, value };
-                        let binding_span = Span { start, end: self.get_current_span().end };
-                        return Some(Item::Let(S { node: binding, span: binding_span }));
-                    } else {
-                        // No parameters - just return the body as a function that takes unit
-                        let body_span = Span { start: body_start, end: self.get_current_span().end };
-                        let unit_param = Ident { name: "_".to_string(), span: body_span };
-                        let lambda_expr = Expr::Lambda(unit_param, Box::new(S { node: body_expr, span: body_span }));
-                        let value_span = Span { start, end: self.get_current_span().end };
-                        let value = S { node: lambda_expr, span: value_span };
-                        let binding = LetBinding { name, value };
-                        let binding_span = Span { start, end: self.get_current_span().end };
-                        return Some(Item::Let(S { node: binding, span: binding_span }));
-                    }
+                    let lambda_expr = self.parse_fun_expr()?;
+                    let value_span = Span { start, end: self.get_current_span().end };
+                    let value = S { node: lambda_expr, span: value_span };
+                    let binding = LetBinding { name, value };
+                    let binding_span = Span { start, end: self.get_current_span().end };
+                    return Some(Item::Let(S { node: binding, span: binding_span }));
                 }
                 
                 // Parse the value expression
@@ -461,6 +365,10 @@ impl Parser {
                     op: InfixOp::Sub,
                 })
             }
+            Token::Fun => {
+                self.next(); // consume 'fun'
+                self.parse_fun_expr()
+            }
             Token::Question => {
                 // ? is syntactic sugar for unknown ()
                 self.next(); // consume '?'
@@ -575,6 +483,83 @@ impl Parser {
                 Some(Expr::Literal(Literal::String(s)))
             }
             _ => None,
+        }
+    }
+
+    /// Parse `fun params -> body end` and return a (possibly curried) Lambda expression.
+    /// Assumes `fun` token has already been consumed.
+    fn parse_fun_expr(&mut self) -> Option<Expr> {
+        let param_idents: Vec<_> = std::iter::from_fn(|| {
+            if matches!(self.peek(), Some(&Token::Arrow)) {
+                return None;
+            }
+            let name_str = self.parse_identifier_string()?;
+            let span = self.get_current_span();
+            Some(Ident { name: name_str, span })
+        })
+        .collect();
+        self.expect(Token::Arrow).ok()?;
+        self.skip_newlines();
+
+        let body_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
+        let body_expr = if matches!(self.peek(), Some(&Token::LeftBrace)) {
+            self.next();
+            let mut block_items = Vec::new();
+            self.skip_separators();
+            while !matches!(self.peek(), Some(&Token::RightBrace)) {
+                if self.peek().is_none() { break; }
+                if let Some(item) = self.parse_item() {
+                    block_items.push(item);
+                } else {
+                    break;
+                }
+                self.skip_separators();
+            }
+            self.expect(Token::RightBrace).ok()?;
+            if block_items.is_empty() {
+                Expr::Literal(Literal::Unit)
+            } else if block_items.len() == 1 {
+                match &block_items[0] {
+                    Item::Expr(e) => e.node.clone(),
+                    _ => Expr::Block(Block { items: block_items }),
+                }
+            } else {
+                Expr::Block(Block { items: block_items })
+            }
+        } else {
+            let mut block_items = Vec::new();
+            self.skip_separators();
+            while !matches!(self.peek(), Some(&Token::End)) {
+                if let Some(item) = self.parse_item() {
+                    block_items.push(item);
+                } else {
+                    break;
+                }
+                self.skip_separators();
+            }
+            if block_items.is_empty() {
+                Expr::Literal(Literal::Unit)
+            } else if block_items.len() == 1 {
+                match &block_items[0] {
+                    Item::Expr(e) => e.node.clone(),
+                    _ => Expr::Block(Block { items: block_items }),
+                }
+            } else {
+                Expr::Block(Block { items: block_items })
+            }
+        };
+        self.expect(Token::End).ok()?;
+
+        let body_span = Span { start: body_start, end: self.get_current_span().end };
+        if !param_idents.is_empty() {
+            let mut lambda_expr = body_expr;
+            for param in param_idents.iter().rev() {
+                lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: body_span }));
+            }
+            Some(lambda_expr)
+        } else {
+            let unit_param = Ident { name: "_".to_string(), span: body_span };
+            Some(Expr::Lambda(unit_param, Box::new(S { node: body_expr, span: body_span })))
         }
     }
 
