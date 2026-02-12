@@ -447,6 +447,20 @@ impl Parser {
 
         let tok = self.peek()?.clone();
         match tok {
+            Token::Minus => {
+                let start_span = self.get_current_span();
+                self.next(); // consume '-'
+                let operand = self.parse_unary_expr()?;
+                let end_span = self.get_current_span();
+                let span = Span { start: start_span.start, end: end_span.end };
+                let zero = S { node: Expr::Literal(Literal::Number(0.0)), span };
+                let rhs = S { node: operand, span };
+                Some(Expr::Infix {
+                    lhs: Box::new(zero),
+                    rhs: Box::new(rhs),
+                    op: InfixOp::Sub,
+                })
+            }
             Token::Question => {
                 // ? is syntactic sugar for unknown ()
                 self.next(); // consume '?'
@@ -746,6 +760,44 @@ mod tests {
                 panic!("Expected Infix expression");
             }
         }
+    }
+
+    #[test]
+    fn test_unary_negation_vs_subtraction() {
+        // Unary negation: -x becomes Infix(Sub, 0, x)
+        let program = parse("let a = -x").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix for unary negation, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Sub));
+        assert!(matches!(lhs.node, Expr::Literal(Literal::Number(n)) if n == 0.0));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "x"));
+
+        // Binary subtraction: a - b
+        let program = parse("let r = a - b").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix for subtraction, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Sub));
+        assert!(matches!(&lhs.node, Expr::Variable(v) if v.name == "a"));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "b"));
+
+        // Mixed: a + -b  →  Add(a, Sub(0, b))
+        let program = parse("let r = a + -b").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected outer Infix, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&lhs.node, Expr::Variable(v) if v.name == "a"));
+        let Expr::Infix { lhs: inner_lhs, rhs: inner_rhs, op: inner_op } = &rhs.node else {
+            panic!("Expected inner negation Infix, got {:?}", rhs.node);
+        };
+        assert!(matches!(inner_op, InfixOp::Sub));
+        assert!(matches!(inner_lhs.node, Expr::Literal(Literal::Number(n)) if n == 0.0));
+        assert!(matches!(&inner_rhs.node, Expr::Variable(v) if v.name == "b"));
     }
 
     #[test]
