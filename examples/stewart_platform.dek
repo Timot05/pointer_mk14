@@ -47,7 +47,7 @@ animate (fun t ->
     let height = 0.2 + (sin (phase * 2)) * 0.02
     let roll = (sin (phase + PI / 3)) * 0.3
     let pitch = (cos (phase + PI / 6)) * 0.3
-    let yaw = (sin (phase * 0.5)) * 0.2
+    let yaw = (sin (phase * 0.5)) * 0.4
     solve ()
     show origin []
 end) 60

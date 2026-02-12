@@ -298,49 +298,51 @@ impl Parser {
     }
 
     fn parse_binary_expr(&mut self) -> Option<Expr> {
-        let left = self.parse_unary_expr()?;
-        
-        // Collect all binary operations and fold them left-associatively
+        let left = self.parse_mul_expr()?;
+
         let ops_and_rights: Vec<_> = std::iter::from_fn(|| {
-            let op = self.parse_binary_op()?;
-            let right = self.parse_unary_expr()?;
+            let op = match self.peek()? {
+                Token::Plus => { self.next(); InfixOp::Add }
+                Token::Minus => { self.next(); InfixOp::Sub }
+                _ => return None,
+            };
+            let right = self.parse_mul_expr()?;
             Some((op, right))
         })
         .collect();
-        
+
         Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
-            let left_span = self.get_current_span();
-            let right_span = self.get_current_span();
+            let span = self.get_current_span();
             Expr::Infix {
                 op,
-                lhs: Box::new(S { node: left, span: left_span }),
-                rhs: Box::new(S { node: right, span: right_span }),
+                lhs: Box::new(S { node: left, span }),
+                rhs: Box::new(S { node: right, span }),
             }
         }))
     }
 
-    fn parse_binary_op(&mut self) -> Option<InfixOp> {
-        match self.peek()? {
-            Token::Plus => {
-                self.next();
-                Some(InfixOp::Add)
+    fn parse_mul_expr(&mut self) -> Option<Expr> {
+        let left = self.parse_unary_expr()?;
+
+        let ops_and_rights: Vec<_> = std::iter::from_fn(|| {
+            let op = match self.peek()? {
+                Token::Star => { self.next(); InfixOp::Mul }
+                Token::Slash => { self.next(); InfixOp::Div }
+                _ => return None,
+            };
+            let right = self.parse_unary_expr()?;
+            Some((op, right))
+        })
+        .collect();
+
+        Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
+            let span = self.get_current_span();
+            Expr::Infix {
+                op,
+                lhs: Box::new(S { node: left, span }),
+                rhs: Box::new(S { node: right, span }),
             }
-            Token::Minus => {
-                self.next();
-                Some(InfixOp::Sub)
-            }
-            Token::Star => {
-                self.next();
-                Some(InfixOp::Mul)
-            }
-            Token::Slash => {
-                self.next();
-                Some(InfixOp::Div)
-            }
-            _ => {
-                None
-            }
-        }
+        }))
     }
 
     fn parse_unary_expr(&mut self) -> Option<Expr> {
@@ -783,6 +785,76 @@ mod tests {
         assert!(matches!(inner_op, InfixOp::Sub));
         assert!(matches!(inner_lhs.node, Expr::Literal(Literal::Number(n)) if n == 0.0));
         assert!(matches!(&inner_rhs.node, Expr::Variable(v) if v.name == "b"));
+    }
+
+    #[test]
+    fn test_mul_binds_tighter_than_add() {
+        // a + b * c  should parse as  Add(a, Mul(b, c))
+        let program = parse("let r = a + b * c").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&lhs.node, Expr::Variable(v) if v.name == "a"));
+        // rhs should be Mul(b, c)
+        let Expr::Infix { lhs: mul_lhs, rhs: mul_rhs, op: mul_op } = &rhs.node else {
+            panic!("Expected Mul infix on rhs, got {:?}", rhs.node);
+        };
+        assert!(matches!(mul_op, InfixOp::Mul));
+        assert!(matches!(&mul_lhs.node, Expr::Variable(v) if v.name == "b"));
+        assert!(matches!(&mul_rhs.node, Expr::Variable(v) if v.name == "c"));
+
+        // a * b + c  should parse as  Add(Mul(a, b), c)
+        let program = parse("let r = a * b + c").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "c"));
+        let Expr::Infix { lhs: mul_lhs, rhs: mul_rhs, op: mul_op } = &lhs.node else {
+            panic!("Expected Mul infix on lhs, got {:?}", lhs.node);
+        };
+        assert!(matches!(mul_op, InfixOp::Mul));
+        assert!(matches!(&mul_lhs.node, Expr::Variable(v) if v.name == "a"));
+        assert!(matches!(&mul_rhs.node, Expr::Variable(v) if v.name == "b"));
+
+        // a + b * c + d  should parse as  Add(Add(a, Mul(b, c)), d)
+        let program = parse("let r = a + b * c + d").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected outer Add, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "d"));
+        let Expr::Infix { lhs: inner_lhs, rhs: inner_rhs, op: inner_op } = &lhs.node else {
+            panic!("Expected inner Add, got {:?}", lhs.node);
+        };
+        assert!(matches!(inner_op, InfixOp::Add));
+        assert!(matches!(&inner_lhs.node, Expr::Variable(v) if v.name == "a"));
+        let Expr::Infix { op: mul_op, .. } = &inner_rhs.node else {
+            panic!("Expected Mul, got {:?}", inner_rhs.node);
+        };
+        assert!(matches!(mul_op, InfixOp::Mul));
+    }
+
+    #[test]
+    fn test_arithmetic_precedence_eval() {
+        // End-to-end: 1 + 2 * 3 should equal 7, not 9
+        let source = "let r = 1 + 2 * 3";
+        let program = parse(source).unwrap();
+        let (_sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        // Check with printfn: 10 - 2 * 3 = 4
+        let source = "let r = 10 - 2 * 3\nprintfn r";
+        let program = parse(source).unwrap();
+        let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        if let crate::output::OutputSection::Text { content, .. } = &sections[0] {
+            let val: f64 = content.parse().unwrap();
+            assert!((val - 4.0).abs() < 1e-9, "10 - 2 * 3 should be 4, got {val}");
+        } else {
+            panic!("Expected Text section");
+        }
     }
 
     #[test]
