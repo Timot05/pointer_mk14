@@ -867,8 +867,6 @@ fn show_impl(ctx: &mut Ctx, control_var_ids: Vec<(VarId, String)>, root_filter: 
         meshes: mesh_attachments,
     });
 
-    // Clear mesh attachments after storing
-    ctx.mesh_attachments.clear();
 
     Ok(RtValue::Unit)
 }
