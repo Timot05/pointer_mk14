@@ -325,6 +325,7 @@
                 <span>verbose</span>
             </label>
         <main bind:this={mainEl}>
+          <div class="main-inner">
             {#if sections.length === 0}
                 <pre class="empty">waiting for compiler output...</pre>
             {/if}
@@ -403,6 +404,7 @@
                 {/if}
                 {/if}
             {/each}
+          </div>
         </main>
             {#if evaluating}
                 <div class="eval-toast">{spinnerChars[spinnerFrame]} Evaluating</div>
@@ -504,6 +506,11 @@
         height: 100%;
         overflow-y: auto;
         padding: 16px;
+    }
+
+    .main-inner {
+        max-width: 960px;
+        margin: 0 auto;
     }
 
     pre {
