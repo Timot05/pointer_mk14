@@ -88,7 +88,7 @@ let y = 1.5
 tx x five_bar_origin |> active [0.0] |> ty y |> active [1.0]
 collapse pop pop
 
-let fiveBarCam = ty (-0.5) origin |> tz 2
+let fiveBarCam = ty (-1) origin |> tz 0.75
 show five_bar_origin fiveBarCam [x; y]
 
 let somefun = fun a1 a2 ->

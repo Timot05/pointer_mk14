@@ -11,15 +11,10 @@
     export let onNodeClick: (node: any) => void = () => {}
     export let selectedNodeIds: Set<number> = new Set()
 
-    // Per-viewer camera state
+    // Per-viewer camera state — apply camera only on initial mount
     const defaultPos = [0.1, 0.1, 0.1];
     const cameraPosition = writable(camera ? cadToThreePos(camera.pos) : defaultPos);
     const cameraTarget = writable([0, 0, 0]);
-
-    // Apply camera prop when it changes
-    $: if (camera) {
-        cameraPosition.set(cadToThreePos(camera.pos));
-    }
 
     // Extract position nodes and operation nodes from compiled model
     $: positionNodes = (compiledModel?.nodes || []).filter((n: any) => n.node_type === 'position')

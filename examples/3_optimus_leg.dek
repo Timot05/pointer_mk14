@@ -10,7 +10,7 @@ tz 0.08 legOrigin; dup
 
 // Calf piston arrival
 ry 0.349 pop
-tx -0.1 pop; dup
+tx -0.05 pop; dup
 
 let calfPistonArrivalLeft = ty 0.02 pop
 let calfPistonArrivalRight = ty -0.02 pop
@@ -30,13 +30,13 @@ tz -0.1 pop; dup
 let pistonRefRight = ty -0.02 pop
 let pistonRefLeft = ty 0.02 pop
 
-rxyz pistonRefRight
-let pistonRightOp = tzfree pop
+let rightPistonStart = rxyz pistonRefRight
+let pistonRightOp = tzfree rightPistonStart
 rxy pistonRightOp
 collapse calfPistonArrivalRight pop
 
-rxyz pistonRefLeft
-let pistonleftOp = tzfree pop
+let leftPistonStart = rxyz pistonRefLeft
+let pistonleftOp = tzfree leftPistonStart
 rxy pistonleftOp
 collapse calfPistonArrivalLeft pop
 
@@ -62,10 +62,10 @@ ry -0.3490658504 pop
 let thighOrigin = tz 0.5 pop
 
 // Thigh piston
-ry -0.3 thighOrigin
-tz -0.08 pop
-ryfree pop
-let thighPistonRod = tzfree pop
+ry -0.7 thighOrigin
+tz -0.13 pop
+let thighPistonStart = ryfree pop
+let thighPistonRod = tzfree thighPistonStart
 ryfree thighPistonRod
 let thighPiston = collapse patellaOrigin pop
 
@@ -82,5 +82,9 @@ mesh "/assets/transfer.gltf" transferOrigin
 mesh "/assets/thigh.gltf" thighOrigin
 mesh "/assets/thigh_r.gltf" thighOrigin
 mesh "/assets/piston_skirt.gltf" pistonRightOp
-mesh "/assets/piston_crown.gltf" pistonRightOp
+mesh "/assets/piston_crown.gltf" rightPistonStart
+mesh "/assets/piston_skirt.gltf" pistonleftOp
+mesh "/assets/piston_crown.gltf" leftPistonStart
+mesh "/assets/piston_crown.gltf" thighPistonStart
+mesh "/assets/piston_skirt.gltf" thighPistonRod
 show legOrigin cam [kneePitch; footPitch; footRoll]

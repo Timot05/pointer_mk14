@@ -62,6 +62,16 @@
     const MAX_PICK_EPS = 5e-3;
 
     let center = [0, 0, 0];
+    let orbitControls;
+    let orbitUserInteracting = false;
+
+    // Sync OrbitControls when camera stores change externally (not from user orbit)
+    $: if (orbitControls && $cameraPosition && !orbitUserInteracting) {
+        orbitControls.object.position.set(...$cameraPosition);
+        orbitControls.target.set(...$cameraTarget);
+        orbitControls.update();
+        invalidate();
+    }
 
     // Global raw three.js picking: nearest-only across all registered pick targets
     /** @type {Set<{ object: any, onEnter: () => void, onLeave: () => void, onClick: () => void }>} */
@@ -560,13 +570,16 @@
     far={1000}
 >
     <OrbitControls
+        bind:ref={orbitControls}
         maxDistance={100}
         minDistance={0.01}
         target={$cameraTarget}
         onchange={(event) => {
             center = event.target.target.toArray();
+            orbitUserInteracting = true;
             cameraPosition.set(event.target.object.position.toArray());
             cameraTarget.set(event.target.target.toArray());
+            orbitUserInteracting = false;
             // Update tooltip pos when orbiting while hovering a point
             updateHoveredTooltipPosition();
         }}
