@@ -64,7 +64,7 @@ end) 60
 
 
 printfn "Above is a stewart platform written in dek.
-Dek let's you define it's structure in just a few lines of code.
+Dek let's you **define the structure with code**.
 Not only is it terse, but code also can be reused after the design stage,
 to create the above animation for example."
 
