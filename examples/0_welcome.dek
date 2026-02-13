@@ -1,7 +1,5 @@
 printfn "# User, Welcome to Dekal."
 
-// TODO: insert hand demo
-
 printfn "Dekal is a **differentiable geometric constraint solver**.
 Dekal differs from conventional geometric constraint solvers in multiple ways,
 which we'll explore with a few examples. But before, here are some snapshots of what it can do:"

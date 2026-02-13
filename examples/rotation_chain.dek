@@ -1,8 +1,0 @@
-let myOrigin = tx 0.0 origin
-let angle = 0.5
-rx angle myOrigin
-tz 0.2 pop
-ry angle pop
-tz 0.2 pop
-let cam = tx 0.3 origin |> tz 0.3 |> ty 0.1
-show myOrigin cam []

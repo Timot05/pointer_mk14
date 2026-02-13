@@ -1,0 +1,38 @@
+printfn "# What is Dekal?"
+
+printfn "Let's start by understanding how Dekal differs from conventional constraint solvers."
+
+printfn "In a conventional solver, one starts by defining a feature which is free to move in all degrees of freedom and one later adds a set of constraints to define it's fixed position. One might call this an 'explicit' constraint solver."
+
+printfn "![conventionnal](/assets/conventional.png)"
+
+printfn "In dekal, one defines multiple mathematical functions that define a subspace of the entire rotations and translations in 3D space (also called Special Euclidean Group (SE(3)). One later 'collapses' those functions together so that the union of those subspaces define a specific point (or a smaller subspace from which an arbitrary point is selected). One might call this an 'implicit' constraint solver."
+
+printfn "![conventionnal](/assets/dek-solver.png)"
+
+printfn "Here is a the example from above, written in `dek`:
+```
+// let's define a known translation in the x direction followed by an unknown translation in the Y direction
+let foo = tx 1.0 origin |> tyfree
+
+// Now the opposite: unknown in x and known in Y
+let bar = txfree origin |> ty 2.0
+
+// We can now define a point in 3D space by \"collapsing\" those two functions together
+collapse foo bar
+
+// Hooray! We have defined the point x = 1 y = 2 (and z, rx, ry rz = 0)
+
+// Note: the name 'collapse' is borrowed from quantum mechanics, where a wave function can have
+// multiple states and the interaction with another function reduces it to a given state.
+```"
+
+let xyOrigin = tx 0.0 origin
+let foo = tx 0.1 xyOrigin |> tyfree
+let bar =  ty 0.2 xyOrigin |> txfree
+collapse foo bar
+solve ()
+let xyCam = tx 0.3 origin |> tz 0.3 |> ty 0.1
+show xyOrigin xyCam []
+
+printfn "**Why is this better** than conventional solvers you might ask? Load the next example, **2 slider crank**, to see three concrete benefits of this approach."

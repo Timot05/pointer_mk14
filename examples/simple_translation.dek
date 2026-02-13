@@ -1,4 +1,0 @@
-let myOrigin = tx 0.0 origin
-tx 0.1 myOrigin
-let cam = tx 0.3 origin |> tz 0.1 |> ty 0.1
-show myOrigin cam []
