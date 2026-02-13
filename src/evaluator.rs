@@ -912,6 +912,8 @@ fn builtin_animate() -> RtValue {
             let saved_sections_len = ctx.sections.len();
             let saved_next_model_id = ctx.next_model_id;
             let saved_snapshot_keys: Vec<usize> = ctx.model_snapshots.keys().copied().collect();
+            let saved_env = ctx.env.clone();
+            let saved_stack = ctx.stack.clone();
 
             let mut frames = Vec::with_capacity(steps);
 
@@ -924,6 +926,8 @@ fn builtin_animate() -> RtValue {
                 ctx.last_solved = saved_last_solved.clone();
                 ctx.sections.truncate(saved_sections_len);
                 ctx.next_model_id = saved_next_model_id;
+                ctx.env = saved_env.clone();
+                ctx.stack = saved_stack.clone();
                 // Remove any snapshots added by previous frames
                 ctx.model_snapshots.retain(|k, _| saved_snapshot_keys.contains(k));
 
@@ -960,6 +964,8 @@ fn builtin_animate() -> RtValue {
             ctx.last_solved = saved_last_solved;
             ctx.sections.truncate(saved_sections_len);
             ctx.next_model_id = saved_next_model_id;
+            ctx.env = saved_env;
+            ctx.stack = saved_stack;
             ctx.model_snapshots.retain(|k, _| saved_snapshot_keys.contains(k));
 
             ctx.sections.push(OutputSection::Animation { frames });
@@ -1712,19 +1718,25 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
             let val = eval_expr(ctx, &lb.node.value)?;
             let name = lb.node.name.name.clone();
 
-            match &val {
-                RtValue::Scalar(var_id, _, _) => {
-                    ctx.builder.name_var(*var_id, name.clone());
+            // If rebinding an existing scalar name, update the original VarId's
+            // constant so that nodes already referencing it see the new value.
+            let val = match (&val, ctx.env.get(&name)) {
+                (RtValue::Scalar(_, Some(new_value), _), Some(RtValue::Scalar(old_vid, _, _))) => {
+                    let old_vid = *old_vid;
+                    ctx.builder.upsert_constant(old_vid, *new_value);
+                    RtValue::Scalar(old_vid, Some(*new_value), Some(name.clone()))
                 }
-                RtValue::Pose(node_id) => {
-                    ctx.builder.name_node(*node_id, name.clone());
+                _ => {
+                    match &val {
+                        RtValue::Scalar(var_id, _, _) => { ctx.builder.name_var(*var_id, name.clone()); }
+                        RtValue::Pose(node_id) => { ctx.builder.name_node(*node_id, name.clone()); }
+                        _ => {}
+                    }
+                    match val {
+                        RtValue::Scalar(var_id, value, _) => RtValue::Scalar(var_id, value, Some(name.clone())),
+                        other => other,
+                    }
                 }
-                _ => {}
-            }
-
-            let val = match val {
-                RtValue::Scalar(var_id, value, _) => RtValue::Scalar(var_id, value, Some(name.clone())),
-                other => other,
             };
             ctx.env.insert(name, val);
             Ok(())
