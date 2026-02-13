@@ -65,7 +65,10 @@ animate (fun t ->
 end) 60
 
 
-printfn "Above is a stewart platform written in dek. Dek let's you define it's structure in just a few lines of code. Not only is it terse, but code also can be reused after the design stage, to create the above animation for example."
+printfn "Above is a stewart platform written in dek.
+Dek let's you define it's structure in just a few lines of code.
+Not only is it terse, but code also can be reused after the design stage,
+to create the above animation for example."
 
 printfn "Below is a typical 5 bar linkage.
 Click and drag the end effector x and y values
@@ -107,7 +110,7 @@ let angles = range -0.3 0.3 8
 let row = fun a1 -> map (somefun a1) angles end
 
 
-printfn "`dek` also features a multibody physics solver
+printfn "`dek` also features a **multibody physics solver**
 to compute the loads going through a given structure."
 
 map row angles |> plot
@@ -117,7 +120,7 @@ has to produce to counteract
 a 1 Newton force applied in the X direction at the effector force"
 
 
-printfn "Lastly, dekal is differentiable, 
+printfn "Lastly, dekal is **differentiable**, 
 which means that it can be embedded in complex optimization pipelines.
 This is something we'll have to explore together in the future."
 
