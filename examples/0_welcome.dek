@@ -1,8 +1,10 @@
-printfn "User, Welcome to Dekal."
+printfn "# User, Welcome to Dekal."
 
 // TODO: insert hand demo
 
-printfn "Dekal is a differentiable geometric constraint solver. Dekal differs from conventional geometric constraint solvers in multiple ways, which we'll explore with a few examples. But before, here are some snapshots of what it can do:"
+printfn "Dekal is a **differentiable geometric constraint solver**.
+Dekal differs from conventional geometric constraint solvers in multiple ways,
+which we'll explore with a few examples. But before, here are some snapshots of what it can do:"
 
 let stewartOrigin = tx 0.0 origin
 
@@ -110,10 +112,13 @@ to compute the loads going through a given structure."
 
 map row angles |> plot
 
-printfn "Below is the motor2 reaction torque to counteract 
-a 1 Newton x oriented end effector force"
+printfn "Above is the reaction torque that one of the motor
+has to produce to counteract 
+a 1 Newton force applied in the X direction at the effector force"
 
 
-printfn "Lastly, dekal is differentiable, which means that it can be embedded in complex optimization pipelines. This is something we'll have to explore together in the future."
+printfn "Lastly, dekal is differentiable, 
+which means that it can be embedded in complex optimization pipelines.
+This is something we'll have to explore together in the future."
 
 printfn "If you are interested to learn how dekal works, please open the first demo by clicking on 'load' above and selecting '1_first_demo'."

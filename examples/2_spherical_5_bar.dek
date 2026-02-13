@@ -1,9 +1,10 @@
-printfn "Disney Research recently released their Olaf robot 
+printfn "# Spherical Five Bar Linkage"
+printfn "Disney Research recently released their Olaf robot
 which features a **spherical 5 bar linkage** to drive the arm. See below:"
 
 printfn "![Olaf robot](/assets/olaf.png)"
 
-printfn "Let's try to model it in `dek`!"
+printfn "## Let's try to model it in `dek`"
 
 printfn "Before we start, here is what a \"normal\" 5 bar linkage looks like.
 Play around with the X and Y values to see how it moves."
@@ -55,23 +56,35 @@ tx x origin |> ty y
 collapse pop pop
 ```"
 
-printfn "Disney's five bar linkage is actually not much more complicated.
-Let's start by defining the lingage section:
-```
-let spherical_linkage_section = fun diam atPos ->
-    ty diam atPos |> rx (-PI / 2) |> ty (-diam) |> ryfree
-end
-```"
+printfn "Disney's five bar linkage is actually not much more complicated."
+
 let newOrigin = tx 0.0 origin // a new origin so we only show that part of the program
 
-// // TODO: 5 bar linkage
+printfn "Here is the code for the spherical five bar linkage.
+Not exactly as clean as the normal five bar linkage,
+so that is something we will have to improve in the future. But it works!
+```
+let angle1 = 0
+let angle2 = 0
 
-// printfn "Are you thrown off by the dek language syntax? The reason dek's syntax was selected is because it let's you define the constraint acyclic graph beautifully. Other languages, like the JAX machine learning framework for example, which also defines one of those graphs, have made the choice to embed themselves in a widely used syntax called python. I'll let you be the judge of what it resulted into."
+let m1 = ty -0.2 newOrigin |> ry angle1
+let m2 = tz -0.2 newOrigin |> rz angle2
 
-// printfn "If you are curious to learn more about the syntax, navigate to the 'help' section if you'd like to learn more about the syntax."
+// m1 chain
+m1 |> ty 0.2 |> tz 0.1 |> rzfree |> tz -0.1 |> tx 0.1
 
-// printfn "Back to our spherical 5 bar linkage:"
+let endchain1 = pop |> rxfree |> tx -0.1
 
+// m2 chain
+m2 |> tz 0.2 |> ty 0.1
+let endchain2 = pop |> ty -0.1 |> ryfree
+
+collapse endchain1 endchain2
+
+// arm
+pop |> tx 0.3 |> tz 0.03
+```
+"
 
 let angle1 = 0
 let angle2 = 0
@@ -96,28 +109,4 @@ pop |> tx 0.3 |> tz 0.03
 let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
 show newOrigin cam2 [angle1; angle2]
 
-printfn "The actual code for it isn't as clean as the normal five bar linkage,
-so that is something we will have to improve in the future. But it works!
-```
-let angle1 = 0
-let angle2 = 0
-
-let m1 = ty -0.2 newOrigin |> ry angle1
-let m2 = tz -0.2 newOrigin |> rz angle2
-
-// m1 chain
-m1 |> ty 0.2 |> tz 0.1 |> rzfree |> tz -0.1 |> tx 0.1
-
-let endchain1 = pop |> rxfree |> tx -0.1
-
-// m2 chain
-m2 |> tz 0.2 |> ty 0.1
-let endchain2 = pop |> ty -0.1 |> ryfree
-
-collapse endchain1 endchain2
-
-// arm
-pop |> tx 0.3 |> tz 0.03
-```
-"
 

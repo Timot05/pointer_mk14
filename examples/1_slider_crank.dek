@@ -1,3 +1,5 @@
+printfn "# What is Dekal?"
+
 printfn "Let's start by understanding how Dekal differs from conventional constraint solvers."
 
 printfn "In a conventional solver, one starts by defining a feature which is free to move in all degrees of freedom and one later adds a set of constraints to define it's fixed position. One might call this an 'explicit' constraint solver."
@@ -39,6 +41,8 @@ printfn "First, your design is more than just a sketch that defines a structure.
 It's a program that can be reused at many stages of the development process.
 For example, below we are defining a slider crank mechanism and later using that same program to generate the mechanical assembly."
 
+printfn "# Slider-crank mechanism"
+
 printfn "Here is the code for it:
 ```
 let crank_angle = 0.9
@@ -77,7 +81,7 @@ collapse pop pop
 
 let crank_angle = 0.2
 
-let cam = tx 3 origin |> tz 1.5 |> ty 1
+let cam = tx 4.5 origin |> tz 2.5 |> ty 1.5
 show crank_origin cam [crank_angle]
 
 printfn "And here, the same design driving a mechanical assembly"
