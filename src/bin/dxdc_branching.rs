@@ -1,8 +1,10 @@
+// Will be useful for strings at some point!!
+
 use std::collections::HashMap;
 
 use pointer_mk14::dual::Dual;
 use pointer_mk14::gradient_solver::{solve_system, SolveOutput};
-use pointer_mk14::model::{ConstraintStatus, Node, NodeId, OperationType, System, VarId, VarRef};
+use pointer_mk14::model::{ConstraintStatus, Node, NodeId, OperationType, System, VarId};
 use pointer_mk14::quaternion::Quaternion;
 use pointer_mk14::rigid_transform::RigidTransform;
 
@@ -22,7 +24,7 @@ fn rotate_to_world(q: Quaternion, v: [f64; 3]) -> [f64; 3] {
 }
 
 fn get_dof_directions(
-    system: &System,
+    system: &System<VarId>,
     transforms: &[RigidTransform],
 ) -> HashMap<NodeId, ([f64; 3], bool)> {
     let mut out = HashMap::new();
@@ -68,14 +70,14 @@ fn virtual_work(
     total
 }
 
-fn eval_work(system: &System, constants: &[(VarId, f64)], forces: &[(NodeId, f64)]) -> (f64, SolveOutput) {
+fn eval_work(system: &System<VarId>, constants: &[(VarId, f64)], forces: &[(NodeId, f64)]) -> (f64, SolveOutput) {
     let output = solve_system(system, constants);
     let dof_dirs = get_dof_directions(system, &output.node_transforms);
     let work = virtual_work(&dof_dirs, forces, &output.node_transforms);
     (work, output)
 }
 
-fn grad_work(system: &System, constants: &[(VarId, f64)], forces: &[(NodeId, f64)]) -> Vec<f64> {
+fn grad_work(system: &System<VarId>, constants: &[(VarId, f64)], forces: &[(NodeId, f64)]) -> Vec<f64> {
     let eps = 1e-4;
     let mut grad = Vec::with_capacity(constants.len());
     for (i, (vid, val)) in constants.iter().enumerate() {
@@ -97,7 +99,7 @@ fn main() {
         Node::Operation {
             op_type: OperationType::OneDofTrans {
                 axis: [1.0, 0.0, 0.0],
-                dist: VarRef::Id(VarId(0)),
+                dist: VarId(0),
                 constraint_status: ConstraintStatus::Passive,
             },
             previous: NodeId(0),
@@ -106,7 +108,7 @@ fn main() {
         Node::Operation {
             op_type: OperationType::OneDofTrans {
                 axis: [0.0, 1.0, 0.0],
-                dist: VarRef::Id(VarId(5)),
+                dist: VarId(5),
                 constraint_status: ConstraintStatus::Passive,
             },
             previous: NodeId(1),
@@ -115,7 +117,7 @@ fn main() {
         Node::Operation {
             op_type: OperationType::OneDofTrans {
                 axis: [0.0, 1.0, 0.0],
-                dist: VarRef::Id(VarId(1)),
+                dist: VarId(1),
                 constraint_status: ConstraintStatus::Passive,
             },
             previous: NodeId(0),
@@ -123,7 +125,7 @@ fn main() {
         Node::Operation {
             op_type: OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
-                angle: VarRef::Id(VarId(2)),
+                angle: VarId(2),
                 constraint_status: ConstraintStatus::Passive,
             },
             previous: NodeId(3),
@@ -131,7 +133,7 @@ fn main() {
         Node::Operation {
             op_type: OperationType::OneDofTrans {
                 axis: [1.0, 0.0, 0.0],
-                dist: VarRef::Id(VarId(3)),
+                dist: VarId(3),
                 constraint_status: ConstraintStatus::Passive,
             },
             previous: NodeId(4),
@@ -139,7 +141,7 @@ fn main() {
         Node::Operation {
             op_type: OperationType::OneDofRot {
                 axis: [0.0, 0.0, 1.0],
-                angle: VarRef::Id(VarId(4)),
+                angle: VarId(4),
                 constraint_status: ConstraintStatus::Passive,
             },
             previous: NodeId(5),

@@ -24,8 +24,7 @@ pub enum Token {
     Dup,
     #[token("pop")]
     Pop,
-    #[token("drop")]
-    Drop,
+    // "drop" is now a builtin function (list drop), not a stack keyword
     #[token("swap")]
     Swap,
     #[token("rotate")]
@@ -50,6 +49,14 @@ pub enum Token {
     Comma,
     #[token("?")]
     Question,
+    #[token("*")]
+    Star,
+    #[token("/")]
+    Slash,
+    #[token("|>")]
+    Pipe,
+    #[token(">>")]
+    Compose,
 
     // Identifiers (must come after keywords to avoid conflicts)
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]

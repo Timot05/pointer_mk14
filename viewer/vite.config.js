@@ -19,6 +19,8 @@ export default defineConfig({
       '/eval': 'http://localhost:2014',
       '/output': 'http://localhost:2014',
       '/model': 'http://localhost:2014',
+      '/examples': 'http://localhost:2014',
+      '/assets': 'http://localhost:2014',
     }
   },
   build: {}

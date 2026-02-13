@@ -112,108 +112,12 @@ impl Parser {
                 // Handle function definition: let name = fun params -> body end
                 if let Some(&Token::Fun) = self.peek() {
                     self.next(); // consume 'fun'
-                    let param_idents: Vec<_> = std::iter::from_fn(|| {
-                        if matches!(self.peek(), Some(&Token::Arrow)) {
-                            return None;
-                        }
-                        let name_str = self.parse_identifier_string()?;
-                        let span = self.get_current_span();
-                        Some(Ident { name: name_str, span })
-                    })
-                    .collect();
-                    self.expect(Token::Arrow).ok()?;
-                    self.skip_newlines();
-                    
-                    // Parse function body - can be a brace block or a soft block until 'end'
-                    let body_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
-                    let body_expr = if matches!(self.peek(), Some(&Token::LeftBrace)) {
-                        // Block: { ... }
-                        self.next(); // consume '{'
-                        let mut block_items = Vec::new();
-
-                        // IMPORTANT: skip separators inside blocks
-                        self.skip_separators();
-                        while !matches!(self.peek(), Some(&Token::RightBrace)) {
-                            if self.peek().is_none() {
-                                break; // avoid infinite loop at EOF
-                            }
-                            if let Some(item) = self.parse_item() {
-                                block_items.push(item);
-                            } else {
-                                break;
-                            }
-                            self.skip_separators();
-                        }
-
-                        // Require closing brace
-                        self.expect(Token::RightBrace).ok()?;
-
-                        // Convert block items to expression
-                        if block_items.is_empty() {
-                            Expr::Literal(Literal::Unit)
-                        } else if block_items.len() == 1 {
-                            match &block_items[0] {
-                                Item::Expr(e) => e.node.clone(),
-                                _ => Expr::Block(Block { items: block_items }),
-                            }
-                        } else {
-                            Expr::Block(Block { items: block_items })
-                        }
-                    } else {
-                        // Soft block: parse items until `end`
-                        let mut block_items = Vec::new();
-
-                        self.skip_separators();
-                        while !matches!(self.peek(), Some(&Token::End)) {
-                            if let Some(item) = self.parse_item() {
-                                block_items.push(item);
-                            } else {
-                                break;
-                            }
-                            self.skip_separators();
-                        }
-
-                        // Convert block items to expression
-                        if block_items.is_empty() {
-                            Expr::Literal(Literal::Unit)
-                        } else if block_items.len() == 1 {
-                            match &block_items[0] {
-                                Item::Expr(e) => e.node.clone(),
-                                _ => Expr::Block(Block { items: block_items }),
-                            }
-                        } else {
-                            Expr::Block(Block { items: block_items })
-                        }
-                    };
-                    
-                    // Expect 'end' keyword
-                    self.expect(Token::End).ok()?;
-                    
-                    // Build nested lambdas for multiple parameters (curried)
-                    // For `fun x y z -> body`, we want: Lambda(x, Lambda(y, Lambda(z, body)))
-                    if !param_idents.is_empty() {
-                        let body_span = Span { start: body_start, end: self.get_current_span().end };
-                        // Build from innermost to outermost
-                        let mut lambda_expr = body_expr;
-                        for param in param_idents.iter().rev() {
-                            lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: body_span }));
-                        }
-                        let value_span = Span { start, end: self.get_current_span().end };
-                        let value = S { node: lambda_expr, span: value_span };
-                        let binding = LetBinding { name, value };
-                        let binding_span = Span { start, end: self.get_current_span().end };
-                        return Some(Item::Let(S { node: binding, span: binding_span }));
-                    } else {
-                        // No parameters - just return the body as a function that takes unit
-                        let body_span = Span { start: body_start, end: self.get_current_span().end };
-                        let unit_param = Ident { name: "_".to_string(), span: body_span };
-                        let lambda_expr = Expr::Lambda(unit_param, Box::new(S { node: body_expr, span: body_span }));
-                        let value_span = Span { start, end: self.get_current_span().end };
-                        let value = S { node: lambda_expr, span: value_span };
-                        let binding = LetBinding { name, value };
-                        let binding_span = Span { start, end: self.get_current_span().end };
-                        return Some(Item::Let(S { node: binding, span: binding_span }));
-                    }
+                    let lambda_expr = self.parse_fun_expr()?;
+                    let value_span = Span { start, end: self.get_current_span().end };
+                    let value = S { node: lambda_expr, span: value_span };
+                    let binding = LetBinding { name, value };
+                    let binding_span = Span { start, end: self.get_current_span().end };
+                    return Some(Item::Let(S { node: binding, span: binding_span }));
                 }
                 
                 // Parse the value expression
@@ -230,11 +134,7 @@ impl Parser {
                 self.next(); // consume 'dup'
                 Some(Item::Dup(span))
             }
-            Token::Drop => {
-                let span = self.get_token_span();
-                self.next(); // consume 'drop'
-                Some(Item::Drop(span))
-            }
+            // "drop" is now a builtin function, parsed as an expression
             Token::Swap => {
                 let span = self.get_token_span();
                 self.next(); // consume 'swap'
@@ -289,7 +189,37 @@ impl Parser {
 
 
     fn parse_expr(&mut self) -> Option<Expr> {
-        self.parse_application()
+        self.parse_pipe_expr()
+    }
+
+    // Parse pipe (|>) and compose (>>) operators — lowest precedence above semicolons
+    fn parse_pipe_expr(&mut self) -> Option<Expr> {
+        let start = self.get_token_span().start;
+        let mut left = self.parse_application()?;
+        let mut left_end = self.get_current_span().end;
+
+        loop {
+            let op = match self.peek() {
+                Some(Token::Pipe) => InfixOp::Pipe,
+                Some(Token::Compose) => InfixOp::Compose,
+                _ => break,
+            };
+            self.next(); // consume |> or >>
+            self.skip_newlines();
+            let right_start = self.get_token_span().start;
+            let right = self.parse_application()?;
+            let right_end = self.get_current_span().end;
+            let left_span = Span { start, end: left_end };
+            let right_span = Span { start: right_start, end: right_end };
+            left = Expr::Infix {
+                op,
+                lhs: Box::new(S { node: left, span: left_span }),
+                rhs: Box::new(S { node: right, span: right_span }),
+            };
+            left_end = right_end;
+        }
+
+        Some(left)
     }
     
     // Helper: check if a token can start an expression atom
@@ -319,13 +249,16 @@ impl Parser {
         loop {
             match self.peek() {
                 Some(&Token::Semicolon) |
+                Some(&Token::Comma) |
                 Some(&Token::End) |
                 Some(&Token::RightParen) |
                 Some(&Token::RightBrace) |
                 Some(&Token::RightBracket) |
                 Some(&Token::Equals) |
                 Some(&Token::Arrow) |
-                Some(&Token::Newline) => break,  // Stop at newlines
+                Some(&Token::Newline) |
+                Some(&Token::Pipe) |
+                Some(&Token::Compose) => break,  // Stop at separators, newlines and pipe/compose
 
                 // Stop at item-starters at top-level
                 Some(&Token::Let) |
@@ -334,7 +267,6 @@ impl Parser {
                 Some(&Token::Open) |
                 Some(&Token::Publish) |
                 Some(&Token::Dup) |
-                Some(&Token::Drop) |
                 Some(&Token::Swap) |
                 Some(&Token::Rotate) => break,
 
@@ -366,43 +298,51 @@ impl Parser {
     }
 
     fn parse_binary_expr(&mut self) -> Option<Expr> {
-        let left = self.parse_unary_expr()?;
-        
-        // Collect all binary operations and fold them left-associatively
+        let left = self.parse_mul_expr()?;
+
         let ops_and_rights: Vec<_> = std::iter::from_fn(|| {
-            let op = self.parse_binary_op()?;
-            let right = self.parse_unary_expr()?;
+            let op = match self.peek()? {
+                Token::Plus => { self.next(); InfixOp::Add }
+                Token::Minus => { self.next(); InfixOp::Sub }
+                _ => return None,
+            };
+            let right = self.parse_mul_expr()?;
             Some((op, right))
         })
         .collect();
-        
+
         Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
-            let left_span = self.get_current_span();
-            let right_span = self.get_current_span();
+            let span = self.get_current_span();
             Expr::Infix {
                 op,
-                lhs: Box::new(S { node: left, span: left_span }),
-                rhs: Box::new(S { node: right, span: right_span }),
+                lhs: Box::new(S { node: left, span }),
+                rhs: Box::new(S { node: right, span }),
             }
         }))
     }
 
-    fn parse_binary_op(&mut self) -> Option<InfixOp> {
-        match self.peek()? {
-            Token::Plus => {
-                self.next();
-                Some(InfixOp::Add)
+    fn parse_mul_expr(&mut self) -> Option<Expr> {
+        let left = self.parse_unary_expr()?;
+
+        let ops_and_rights: Vec<_> = std::iter::from_fn(|| {
+            let op = match self.peek()? {
+                Token::Star => { self.next(); InfixOp::Mul }
+                Token::Slash => { self.next(); InfixOp::Div }
+                _ => return None,
+            };
+            let right = self.parse_unary_expr()?;
+            Some((op, right))
+        })
+        .collect();
+
+        Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
+            let span = self.get_current_span();
+            Expr::Infix {
+                op,
+                lhs: Box::new(S { node: left, span }),
+                rhs: Box::new(S { node: right, span }),
             }
-            Token::Minus => {
-                self.next();
-                Some(InfixOp::Sub)
-            }
-            _ => {
-                // Check for * and / - these might be parsed as identifiers or we need to add tokens
-                // For now, just support + and -
-                None
-            }
-        }
+        }))
     }
 
     fn parse_unary_expr(&mut self) -> Option<Expr> {
@@ -413,6 +353,24 @@ impl Parser {
 
         let tok = self.peek()?.clone();
         match tok {
+            Token::Minus => {
+                let start_span = self.get_current_span();
+                self.next(); // consume '-'
+                let operand = self.parse_unary_expr()?;
+                let end_span = self.get_current_span();
+                let span = Span { start: start_span.start, end: end_span.end };
+                let zero = S { node: Expr::Literal(Literal::Number(0.0)), span };
+                let rhs = S { node: operand, span };
+                Some(Expr::Infix {
+                    lhs: Box::new(zero),
+                    rhs: Box::new(rhs),
+                    op: InfixOp::Sub,
+                })
+            }
+            Token::Fun => {
+                self.next(); // consume 'fun'
+                self.parse_fun_expr()
+            }
             Token::Question => {
                 // ? is syntactic sugar for unknown ()
                 self.next(); // consume '?'
@@ -464,7 +422,7 @@ impl Parser {
                             self.next();
                             break;
                         }
-                        Some(Token::Newline) | Some(Token::Semicolon) | Some(Token::Comma) => {
+                        Some(Token::Newline) | Some(Token::Semicolon) => {
                             self.next();
                             continue;
                         }
@@ -473,14 +431,11 @@ impl Parser {
                     }
 
                     let start_span = self.get_current_span();
-                    let expr = self.parse_binary_expr()?;
+                    let expr = self.parse_pipe_expr()?;
                     let end_span = self.get_current_span();
                     items.push(S { node: expr, span: Span { start: start_span.start, end: end_span.end } });
 
                     match self.peek() {
-                        Some(Token::Comma) => {
-                            self.next();
-                        }
                         Some(Token::RightBracket) => {
                             self.next();
                             break;
@@ -488,7 +443,8 @@ impl Parser {
                         Some(Token::Newline) | Some(Token::Semicolon) => {
                             self.next();
                         }
-                        _ => {}
+                        None => break,
+                        _ => break, // no implicit space-separation; require ; or newline
                     }
                 }
                 Some(Expr::List(items))
@@ -529,6 +485,83 @@ impl Parser {
                 Some(Expr::Literal(Literal::String(s)))
             }
             _ => None,
+        }
+    }
+
+    /// Parse `fun params -> body end` and return a (possibly curried) Lambda expression.
+    /// Assumes `fun` token has already been consumed.
+    fn parse_fun_expr(&mut self) -> Option<Expr> {
+        let param_idents: Vec<_> = std::iter::from_fn(|| {
+            if matches!(self.peek(), Some(&Token::Arrow)) {
+                return None;
+            }
+            let name_str = self.parse_identifier_string()?;
+            let span = self.get_current_span();
+            Some(Ident { name: name_str, span })
+        })
+        .collect();
+        self.expect(Token::Arrow).ok()?;
+        self.skip_newlines();
+
+        let body_start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
+        let body_expr = if matches!(self.peek(), Some(&Token::LeftBrace)) {
+            self.next();
+            let mut block_items = Vec::new();
+            self.skip_separators();
+            while !matches!(self.peek(), Some(&Token::RightBrace)) {
+                if self.peek().is_none() { break; }
+                if let Some(item) = self.parse_item() {
+                    block_items.push(item);
+                } else {
+                    break;
+                }
+                self.skip_separators();
+            }
+            self.expect(Token::RightBrace).ok()?;
+            if block_items.is_empty() {
+                Expr::Literal(Literal::Unit)
+            } else if block_items.len() == 1 {
+                match &block_items[0] {
+                    Item::Expr(e) => e.node.clone(),
+                    _ => Expr::Block(Block { items: block_items }),
+                }
+            } else {
+                Expr::Block(Block { items: block_items })
+            }
+        } else {
+            let mut block_items = Vec::new();
+            self.skip_separators();
+            while !matches!(self.peek(), Some(&Token::End)) {
+                if let Some(item) = self.parse_item() {
+                    block_items.push(item);
+                } else {
+                    break;
+                }
+                self.skip_separators();
+            }
+            if block_items.is_empty() {
+                Expr::Literal(Literal::Unit)
+            } else if block_items.len() == 1 {
+                match &block_items[0] {
+                    Item::Expr(e) => e.node.clone(),
+                    _ => Expr::Block(Block { items: block_items }),
+                }
+            } else {
+                Expr::Block(Block { items: block_items })
+            }
+        };
+        self.expect(Token::End).ok()?;
+
+        let body_span = Span { start: body_start, end: self.get_current_span().end };
+        if !param_idents.is_empty() {
+            let mut lambda_expr = body_expr;
+            for param in param_idents.iter().rev() {
+                lambda_expr = Expr::Lambda(param.clone(), Box::new(S { node: lambda_expr, span: body_span }));
+            }
+            Some(lambda_expr)
+        } else {
+            let unit_param = Ident { name: "_".to_string(), span: body_span };
+            Some(Expr::Lambda(unit_param, Box::new(S { node: body_expr, span: body_span })))
         }
     }
 
@@ -717,6 +750,114 @@ mod tests {
     }
 
     #[test]
+    fn test_unary_negation_vs_subtraction() {
+        // Unary negation: -x becomes Infix(Sub, 0, x)
+        let program = parse("let a = -x").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix for unary negation, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Sub));
+        assert!(matches!(lhs.node, Expr::Literal(Literal::Number(n)) if n == 0.0));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "x"));
+
+        // Binary subtraction: a - b
+        let program = parse("let r = a - b").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix for subtraction, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Sub));
+        assert!(matches!(&lhs.node, Expr::Variable(v) if v.name == "a"));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "b"));
+
+        // Mixed: a + -b  →  Add(a, Sub(0, b))
+        let program = parse("let r = a + -b").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected outer Infix, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&lhs.node, Expr::Variable(v) if v.name == "a"));
+        let Expr::Infix { lhs: inner_lhs, rhs: inner_rhs, op: inner_op } = &rhs.node else {
+            panic!("Expected inner negation Infix, got {:?}", rhs.node);
+        };
+        assert!(matches!(inner_op, InfixOp::Sub));
+        assert!(matches!(inner_lhs.node, Expr::Literal(Literal::Number(n)) if n == 0.0));
+        assert!(matches!(&inner_rhs.node, Expr::Variable(v) if v.name == "b"));
+    }
+
+    #[test]
+    fn test_mul_binds_tighter_than_add() {
+        // a + b * c  should parse as  Add(a, Mul(b, c))
+        let program = parse("let r = a + b * c").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&lhs.node, Expr::Variable(v) if v.name == "a"));
+        // rhs should be Mul(b, c)
+        let Expr::Infix { lhs: mul_lhs, rhs: mul_rhs, op: mul_op } = &rhs.node else {
+            panic!("Expected Mul infix on rhs, got {:?}", rhs.node);
+        };
+        assert!(matches!(mul_op, InfixOp::Mul));
+        assert!(matches!(&mul_lhs.node, Expr::Variable(v) if v.name == "b"));
+        assert!(matches!(&mul_rhs.node, Expr::Variable(v) if v.name == "c"));
+
+        // a * b + c  should parse as  Add(Mul(a, b), c)
+        let program = parse("let r = a * b + c").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected Infix, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "c"));
+        let Expr::Infix { lhs: mul_lhs, rhs: mul_rhs, op: mul_op } = &lhs.node else {
+            panic!("Expected Mul infix on lhs, got {:?}", lhs.node);
+        };
+        assert!(matches!(mul_op, InfixOp::Mul));
+        assert!(matches!(&mul_lhs.node, Expr::Variable(v) if v.name == "a"));
+        assert!(matches!(&mul_rhs.node, Expr::Variable(v) if v.name == "b"));
+
+        // a + b * c + d  should parse as  Add(Add(a, Mul(b, c)), d)
+        let program = parse("let r = a + b * c + d").unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!() };
+        let Expr::Infix { lhs, rhs, op } = &binding.node.value.node else {
+            panic!("Expected outer Add, got {:?}", binding.node.value.node);
+        };
+        assert!(matches!(op, InfixOp::Add));
+        assert!(matches!(&rhs.node, Expr::Variable(v) if v.name == "d"));
+        let Expr::Infix { lhs: inner_lhs, rhs: inner_rhs, op: inner_op } = &lhs.node else {
+            panic!("Expected inner Add, got {:?}", lhs.node);
+        };
+        assert!(matches!(inner_op, InfixOp::Add));
+        assert!(matches!(&inner_lhs.node, Expr::Variable(v) if v.name == "a"));
+        let Expr::Infix { op: mul_op, .. } = &inner_rhs.node else {
+            panic!("Expected Mul, got {:?}", inner_rhs.node);
+        };
+        assert!(matches!(mul_op, InfixOp::Mul));
+    }
+
+    #[test]
+    fn test_arithmetic_precedence_eval() {
+        // End-to-end: 1 + 2 * 3 should equal 7, not 9
+        let source = "let r = 1 + 2 * 3";
+        let program = parse(source).unwrap();
+        let (_sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        // Check with printfn: 10 - 2 * 3 = 4
+        let source = "let r = 10 - 2 * 3\nprintfn r";
+        let program = parse(source).unwrap();
+        let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        if let crate::output::OutputSection::Text { content, .. } = &sections[0] {
+            let val: f64 = content.parse().unwrap();
+            assert!((val - 4.0).abs() < 1e-9, "10 - 2 * 3 should be 4, got {val}");
+        } else {
+            panic!("Expected Text section");
+        }
+    }
+
+    #[test]
     fn test_parse_question_mark_sugar() {
         // Test that ? is syntactic sugar for unknown ()
         let input = "let x = ?";
@@ -785,7 +926,7 @@ mod tests {
 
     #[test]
     fn test_parse_list_literal() {
-        let input = "let xs = [1 2 3]";
+        let input = "let xs = [1; 2; 3]";
         let result = parse(input);
         assert!(result.is_ok());
         let program = result.unwrap();

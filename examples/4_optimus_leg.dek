@@ -1,0 +1,90 @@
+let legOrigin = tx 0.0 origin
+
+// Define free variables
+let footRoll = 0.0
+let footPitch = 0
+let kneePitch = 0
+
+// Pitch roll origin
+tz 0.08 legOrigin; dup
+
+// Calf piston arrival
+ry 0.349 pop
+tx -0.05 pop; dup
+
+let calfPistonArrivalLeft = ty 0.02 pop
+let calfPistonArrivalRight = ty -0.02 pop
+
+// calf origin
+let roll_op = rx footRoll pop
+tz 0.02 roll_op
+let pitch_op = ry footPitch pop
+
+// Knee origin
+ry 0.1745329252 pitch_op
+let knee = tz 0.5 pop
+
+// Calf piston start
+ry 0.1745329252 knee
+tz -0.1 pop; dup
+let pistonRefRight = ty -0.02 pop
+let pistonRefLeft = ty 0.02 pop
+
+let rightPistonStart = rxyz pistonRefRight
+let pistonRightOp = tzfree rightPistonStart
+rxy pistonRightOp
+collapse calfPistonArrivalRight pop
+
+let leftPistonStart = rxyz pistonRefLeft
+let pistonleftOp = tzfree leftPistonStart
+rxy pistonleftOp
+collapse calfPistonArrivalLeft pop
+
+// patella tibia attach point
+ry 0.6981317008 knee
+let patellaAttachPoint = tx 0.08 pop
+
+// patella transfer origin
+ry kneePitch knee
+ry -0.1745329252 pop
+tz 0.05 pop
+let transferOrigin = ryfree pop
+
+// patella origin
+tx 0.1 transferOrigin
+let patellaOrigin = ryfree pop
+ryfree (tz -0.12 patellaOrigin)
+let patellaEnd = collapse patellaAttachPoint pop
+
+// thigh origin
+ry kneePitch knee
+ry -0.3490658504 pop
+let thighOrigin = tz 0.5 pop
+
+// Thigh piston
+ry -0.7 thighOrigin
+tz -0.13 pop
+let thighPistonStart = ryfree pop
+let thighPistonRod = tzfree thighPistonStart
+ryfree thighPistonRod
+let thighPiston = collapse patellaOrigin pop
+
+solve ()
+let cam = tx 0.5 origin |> tz 0.5 |> ty 0.2
+show legOrigin cam [kneePitch; footPitch; footRoll]
+
+// Mesh attachments
+mesh "/assets/foot.gltf" legOrigin
+mesh "/assets/pitch_roll.gltf" roll_op
+mesh "/assets/calf.gltf" pitch_op
+mesh "/assets/patella.gltf" patellaOrigin
+mesh "/assets/transfer.gltf" transferOrigin
+mesh "/assets/thigh.gltf" thighOrigin
+mesh "/assets/thigh_r.gltf" thighOrigin
+mesh "/assets/piston_skirt.gltf" pistonRightOp
+mesh "/assets/piston_crown.gltf" rightPistonStart
+mesh "/assets/piston_skirt.gltf" pistonleftOp
+mesh "/assets/piston_crown.gltf" leftPistonStart
+mesh "/assets/piston_crown.gltf" thighPistonStart
+mesh "/assets/piston_skirt.gltf" thighPistonRod
+show legOrigin cam [kneePitch; footPitch; footRoll]

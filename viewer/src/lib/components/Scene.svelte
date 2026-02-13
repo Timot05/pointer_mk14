@@ -3,10 +3,11 @@
     import { OrbitControls, Gizmo, Text, Suspense, useGltf, InstancedMeshes, TransformControls, interactivity, useCursor } from '@threlte/extras'
     import { GLTF } from '@threlte/extras'
     import { cameraPosition as sharedCameraPosition, cameraTarget as sharedCameraTarget } from '../stores/cameraStore.js'
-    import { Vector3, Quaternion, Raycaster, Vector2, Matrix4 } from 'three'
+    import { Vector3, Quaternion, Raycaster, Vector2, Matrix4, CylinderGeometry, TorusGeometry, BoxGeometry, MeshBasicMaterial, MeshStandardMaterial } from 'three'
     import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
     import Selectable from './Selectable.svelte'
     import AssemblyInstances from './AssemblyInstances.svelte'
+    import DslMeshInstances from './DslMeshInstances.svelte'
     import { selectedElement } from '../stores/selectedElementStore';
     import { selectedPointId } from '../stores/selectedPointStore';
     import { threeToCadPos, threeToCadQuat, cadToThreePos, toScalarLast, cadToThreeQuat, getLocationFromCadOrigin } from '../utils/coordinateUtils.js'
@@ -28,6 +29,7 @@
     export let onNodeHoverEnd = () => {}
     export let onNodeClick = (node) => {}
     export let selectedNodeIds = new Set()
+    export let dslMeshes = []
     export let cameraPosition = sharedCameraPosition
     export let cameraTarget = sharedCameraTarget
     export let showNames = false
@@ -54,12 +56,36 @@
     const { onPointerEnter, onPointerLeave } = useCursor();
     
 
+    // Shared geometries (created once, reused across all nodes/frames)
+    const sharedLinkCylGeo = new CylinderGeometry(0.003, 0.003, 1, 6);
+    const sharedHitCylGeo = new CylinderGeometry(0.01, 0.01, 1, 4);
+    const sharedTorusGeo = new TorusGeometry(0.020, 0.003, 8, 32);
+    const sharedAxisBoxX = new BoxGeometry(...cadToThreePos([0.02, 0.001, 0.001]));
+    const sharedAxisBoxY = new BoxGeometry(...cadToThreePos([0.0015, 0.02, 0.001]));
+    const sharedAxisBoxZ = new BoxGeometry(...cadToThreePos([0.001, 0.001, 0.02]));
+
+    // Shared materials
+    const sharedHitMat = new MeshBasicMaterial({ visible: false });
+    const sharedAxisMatR = new MeshStandardMaterial({ color: '#ff0000', emissive: '#ff0000', emissiveIntensity: 0.3 });
+    const sharedAxisMatG = new MeshStandardMaterial({ color: '#00ff00', emissive: '#00ff00', emissiveIntensity: 0.3 });
+    const sharedAxisMatB = new MeshStandardMaterial({ color: '#0088ff', emissive: '#0088ff', emissiveIntensity: 0.3 });
+
     // Occlusion epsilon tuning
     const BASE_PICK_OCCLUSION_EPS = 1e-3;
     const MIN_PICK_EPS = 5e-4;
     const MAX_PICK_EPS = 5e-3;
 
     let center = [0, 0, 0];
+    let orbitControls;
+    let orbitUserInteracting = false;
+
+    // Sync OrbitControls when camera stores change externally (not from user orbit)
+    $: if (orbitControls && $cameraPosition && !orbitUserInteracting) {
+        orbitControls.object.position.set(...$cameraPosition);
+        orbitControls.target.set(...$cameraTarget);
+        orbitControls.update();
+        invalidate();
+    }
 
     // Global raw three.js picking: nearest-only across all registered pick targets
     /** @type {Set<{ object: any, onEnter: () => void, onLeave: () => void, onClick: () => void }>} */
@@ -557,14 +583,17 @@
     near={0.0001}
     far={1000}
 >
-    <OrbitControls 
-        maxDistance={10}
+    <OrbitControls
+        bind:ref={orbitControls}
+        maxDistance={100}
         minDistance={0.01}
         target={$cameraTarget}
         onchange={(event) => {
             center = event.target.target.toArray();
+            orbitUserInteracting = true;
             cameraPosition.set(event.target.object.position.toArray());
             cameraTarget.set(event.target.target.toArray());
+            orbitUserInteracting = false;
             // Update tooltip pos when orbiting while hovering a point
             updateHoveredTooltipPosition();
         }}
@@ -627,6 +656,17 @@
     </Suspense>
 {/each}
 
+<!-- DSL Mesh Attachments (grouped by URL, instanced) -->
+{#each Array.from(new Set(dslMeshes.map(m => m.url))) as url}
+    {@const meshesForUrl = dslMeshes.filter(m => m.url === url)}
+    {@const tfms = meshesForUrl
+        .map(m => nodeMap.get(m.node_id))
+        .filter(Boolean)
+        .map(node => node.transform)}
+    {#if tfms.length > 0}
+        <DslMeshInstances {url} transforms={tfms} />
+    {/if}
+{/each}
 
 <!-- Assemblies using InstancedMeshes -->
 {#if assemblies && Array.isArray(assemblies) && assemblies.length > 0}
@@ -894,25 +934,9 @@
         onpointerenter={() => onNodeHover(node)}
         onpointerleave={() => onNodeHoverEnd()}
     >
-        <!-- X axis - Red -->
-        <T.Mesh position={cadToThreePos([0.01, 0, 0])}>
-            <T.BoxGeometry args={cadToThreePos([0.02, 0.001, 0.001])} />
-            <T.MeshStandardMaterial color="#ff0000" emissive="#ff0000" emissiveIntensity={0.3} />
-        </T.Mesh>
-
-        <!-- Y axis - Green -->
-        <T.Mesh position={cadToThreePos([0, 0.01, 0])}>
-            <T.BoxGeometry args={cadToThreePos([0.0015, 0.02, 0.001])} />
-            <T.MeshStandardMaterial color="#00ff00" emissive="#00ff00" emissiveIntensity={0.3} />
-        </T.Mesh>
-
-        <!-- Z axis - Blue -->
-        <T.Mesh position={cadToThreePos([0, 0, 0.01])}>
-            <T.BoxGeometry args={cadToThreePos([0.001, 0.001, 0.02])} />
-            <T.MeshStandardMaterial color="#0088ff" emissive="#0088ff" emissiveIntensity={0.3} />
-        </T.Mesh>
-
-        <!-- Label if node has a name -->
+        <T.Mesh position={cadToThreePos([0.01, 0, 0])} geometry={sharedAxisBoxX} material={sharedAxisMatR} />
+        <T.Mesh position={cadToThreePos([0, 0.01, 0])} geometry={sharedAxisBoxY} material={sharedAxisMatG} />
+        <T.Mesh position={cadToThreePos([0, 0, 0.01])} geometry={sharedAxisBoxZ} material={sharedAxisMatB} />
         {#if show3DNames && showNames && node.name}
             <Text
                 position={cadToThreePos([0.013, 0.011, 0])}
@@ -945,27 +969,26 @@
         {@const prevPos = cadToThreePos(prevNode.transform.pos)}
         {@const cyl = cylinderBetween(prevPos, currentPos)}
         {#if cyl}
-            <!-- Thin cylinder as visible "line" (radius scales with distance for constant screen size) -->
+            <!-- Thin cylinder as visible "line" (unit geo scaled by height) -->
             <T.Mesh
                 position={cyl.position}
                 quaternion={cyl.quaternion}
-                scale={[dist, 1, dist]}
+                scale={[dist, cyl.height, dist]}
+                geometry={sharedLinkCylGeo}
             >
-                <T.CylinderGeometry args={[0.003, 0.003, cyl.height, 6]} />
                 <T.MeshBasicMaterial color={baseColor} />
             </T.Mesh>
             <!-- Invisible wider cylinder for hit detection -->
             <T.Mesh
                 position={cyl.position}
                 quaternion={cyl.quaternion}
-                scale={[dist, 1, dist]}
+                scale={[dist, cyl.height, dist]}
+                geometry={sharedHitCylGeo}
+                material={sharedHitMat}
                 onpointerenter={() => { hoveredNodeId = node.id; onNodeHover(node); }}
                 onpointerleave={() => { hoveredNodeId = null; onNodeHoverEnd(); }}
                 onclick={(e) => { e.stopPropagation(); onNodeClick(node); }}
-            >
-                <T.CylinderGeometry args={[0.01, 0.01, cyl.height, 4]} />
-                <T.MeshBasicMaterial visible={false} />
-            </T.Mesh>
+            />
         {/if}
     {/if}
 
@@ -974,12 +997,12 @@
         <T.Mesh
             position={currentPos}
             scale={[dist, dist, dist]}
+            geometry={sharedTorusGeo}
             bind:ref={rotationRingRefs[node.id]}
             onpointerenter={() => { hoveredNodeId = node.id; onNodeHover(node); }}
             onpointerleave={() => { hoveredNodeId = null; onNodeHoverEnd(); }}
             onclick={(e) => { e.stopPropagation(); onNodeClick(node); }}
         >
-            <T.TorusGeometry args={[0.020, 0.003, 8, 32]} />
             <T.MeshBasicMaterial color={baseColor} />
         </T.Mesh>
     {/if}

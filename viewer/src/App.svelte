@@ -2,6 +2,10 @@
     import ThrelteViewer from './lib/components/ThrelteViewer.svelte';
     import Editor from './lib/components/Editor.svelte';
     import HelpPage from './lib/components/HelpPage.svelte';
+    import PlotChart from './lib/components/PlotChart.svelte';
+    import PlotChart3D from './lib/components/PlotChart3D.svelte';
+    import SurfacePlot3D from './lib/components/SurfacePlot3D.svelte';
+    import { marked } from 'marked';
     import { onMount, onDestroy } from 'svelte';
 
     type NodeTransform = {
@@ -35,8 +39,12 @@
     };
 
     type OutputSection =
-        | { type: 'text'; content: string }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[] };
+        | { type: 'text'; content: string; verbose?: boolean }
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[]; camera?: NodeTransform }
+        | { type: 'plot'; points: [number, number][] }
+        | { type: 'plot3d'; points: [number, number, number][] }
+        | { type: 'surface3d'; rows: [number, number, number][][] }
+        | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[]; camera?: NodeTransform }[] };
 
     type ModelConfig = {
         free_vars: number[];
@@ -51,12 +59,50 @@
     let page: 'main' | 'help' = 'main';
     let loadDropdownOpen = false;
     let editorRef: Editor;
+    let showVerbose = false;
+    let evaluating = false;
+    let spinnerFrame = 0;
+    let spinnerInterval: ReturnType<typeof setInterval> | null = null;
+    const spinnerChars = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
 
     // Per-model configs for runtime re-solving
     let modelConfigs: Record<number, ModelConfig> = {};
     let configVersion = 0;
     let updateInFlight: Record<number, boolean> = {};
     let updateDirty: Record<number, boolean> = {};
+
+    // Animation playback state (keyed by section index)
+    let animationPlaying: Record<number, boolean> = {};
+    let animationFrame: Record<number, number> = {};
+    let animationRafId: Record<number, number | null> = {};
+    let animationLastTime: Record<number, number> = {};
+    const ANIMATION_FPS = 30;
+
+    function toggleAnimation(idx: number, frameCount: number) {
+        if (animationPlaying[idx]) {
+            // Pause
+            animationPlaying[idx] = false;
+            if (animationRafId[idx] != null) {
+                cancelAnimationFrame(animationRafId[idx]!);
+                animationRafId[idx] = null;
+            }
+        } else {
+            // Play
+            animationPlaying[idx] = true;
+            animationLastTime[idx] = performance.now();
+            const step = (now: number) => {
+                if (!animationPlaying[idx]) return;
+                const elapsed = now - animationLastTime[idx];
+                if (elapsed >= 1000 / ANIMATION_FPS) {
+                    animationLastTime[idx] = now;
+                    const cur = animationFrame[idx] || 0;
+                    animationFrame[idx] = (cur + 1) % frameCount;
+                }
+                animationRafId[idx] = requestAnimationFrame(step);
+            };
+            animationRafId[idx] = requestAnimationFrame(step);
+        }
+    }
 
     function getConfig(modelId: number): ModelConfig {
         if (!modelConfigs[modelId]) {
@@ -86,6 +132,7 @@
                     section.nodes = data.nodes;
                     section.variables = data.variables;
                     if (data.controls) section.controls = data.controls;
+                    if (data.meshes) section.meshes = data.meshes;
                 }
             }
             sections = sections; // trigger reactivity
@@ -153,117 +200,42 @@
         window.addEventListener('mouseup', onUp);
     }
 
-    const examples: { name: string; code: string }[] = [
-        {
-            name: 'Simple translation',
-            code: `tx 0.1 origin
-show []`,
-        },
-        {
-            name: 'Rotation chain',
-            code: `let angle = 0.5
-rx angle origin
-tz 0.2 pop
-ry angle pop
-tz 0.2 pop
-show []`,
-        },
-        {
-            name: 'Robot leg',
-            code: `// Define free variables
-let footRoll = 0.0
-let footPitch = 0
-let kneePitch = 0
+    let examples: { name: string; file: string }[] = [];
 
-// Pitch roll origin
-tz 0.08 origin; dup
-
-// Calf piston arrival
-ry 0.349 pop
-tx -0.1 pop; dup
-
-let calfPistonArrivalLeft = ty 0.02 pop
-let calfPistonArrivalRight = ty -0.02 pop
-
-// calf origin
-let roll_op = rx footRoll pop
-tz 0.02 roll_op
-let pitch_op = ry footPitch pop
-
-// Knee origin
-ry 0.1745329252 pitch_op
-let knee = tz 0.5 pop
-
-// Calf piston start
-ry 0.1745329252 knee
-tz -0.1 pop; dup
-let pistonRefRight = ty -0.02 pop
-let pistonRefLeft = ty 0.02 pop
-
-three_dof_rotation pistonRefRight
-let pistonRightOp = tzfree pop
-two_dof_rotation pistonRightOp
-collapse calfPistonArrivalRight pop
-
-three_dof_rotation pistonRefLeft
-let pistonleftOp = tzfree pop
-two_dof_rotation pistonleftOp
-collapse calfPistonArrivalLeft pop
-
-// patella tibia attach point
-ry 0.6981317008 knee
-let patellaAttachPoint = tx 0.08 pop
-
-// patella transfer origin
-ry kneePitch knee
-ry -0.1745329252 pop
-tz 0.05 pop
-let transferOrigin = ryfree pop
-
-// patella origin
-tx 0.1 transferOrigin
-let patellaOrigin = ryfree pop
-ryfree (tz -0.12 patellaOrigin)
-let patellaEnd = collapse patellaAttachPoint pop
-
-// thigh origin
-ry kneePitch knee
-ry -0.3490658504 pop
-let thighOrigin = tz 0.5 pop
-
-// Thigh piston
-ry -0.3 thighOrigin
-tz -0.08 pop
-ryfree pop
-let thighPistonRod = tzfree pop
-ryfree thighPistonRod
-let thighPiston = collapse patellaOrigin pop
-
-let kneePitch = 0.000000
-solve ()
-show [kneePitch]
-
-let kneePitch = -0.4
-solve ()
-show [kneePitch]`,
-        },
-    ];
-
-    function loadExample(code: string) {
+    async function loadExample(file: string) {
         loadDropdownOpen = false;
         modelConfigs = {};
         configVersion = 0;
-        if (page !== 'main') {
-            initialCode = code;
-            page = 'main';
-        } else if (editorRef) {
-            editorRef.setCode(code);
+        try {
+            const response = await fetch(`/examples/${file}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const code = await response.text();
+            if (page !== 'main') {
+                initialCode = code;
+                page = 'main';
+            } else if (editorRef) {
+                editorRef.setCode(code);
+            }
+        } catch (error) {
+            console.error('Error loading example:', error);
         }
     }
 
     async function evalCode(code: string) {
         modelConfigs = {};
         configVersion = 0;
+        // Stop any running animations
+        for (const id of Object.keys(animationRafId)) {
+            const rafId = animationRafId[Number(id)];
+            if (rafId != null) cancelAnimationFrame(rafId);
+        }
+        animationPlaying = {};
+        animationFrame = {};
+        animationRafId = {};
+        animationLastTime = {};
+        evaluating = true;
+        spinnerFrame = 0;
+        spinnerInterval = setInterval(() => { spinnerFrame = (spinnerFrame + 1) % spinnerChars.length; }, 80);
         try {
             const response = await fetch('/eval', {
                 method: 'POST',
@@ -273,12 +245,21 @@ show [kneePitch]`,
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
             sections = data;
+            // Auto-play animations
             requestAnimationFrame(() => {
-                if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
+                if (mainEl) mainEl.scrollTop = 0;
+                for (let idx = 0; idx < sections.length; idx++) {
+                    const s = sections[idx];
+                    if (s.type === 'animation' && s.frames.length > 1) {
+                        toggleAnimation(idx, s.frames.length);
+                    }
+                }
             });
         } catch (error) {
             console.error('Error evaluating code:', error);
         }
+        if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = null; }
+        evaluating = false;
     }
 
     function handleWindowClick(e: MouseEvent) {
@@ -290,8 +271,19 @@ show [kneePitch]`,
         }
     }
 
-    onMount(() => {
+    onMount(async () => {
         window.addEventListener('click', handleWindowClick);
+        try {
+            const response = await fetch('/examples');
+            if (response.ok) {
+                examples = await response.json();
+                if (examples.length > 0) {
+                    loadExample(examples[0].file);
+                }
+            }
+        } catch (error) {
+            console.error('Error fetching examples:', error);
+        }
     });
 
     onDestroy(() => {
@@ -310,7 +302,7 @@ show [kneePitch]`,
                 {#if loadDropdownOpen}
                     <div class="dropdown">
                         {#each examples as ex}
-                            <div class="dropdown-item" on:click={() => loadExample(ex.code)}>{ex.name}</div>
+                            <div class="dropdown-item" on:click={() => loadExample(ex.file)}>{ex.name}</div>
                         {/each}
                     </div>
                 {/if}
@@ -327,16 +319,51 @@ show [kneePitch]`,
                 <Editor bind:this={editorRef} {initialCode} onEval={evalCode} {highlightSpans} />
             {/if}
         </aside>
+        <div class="output-pane">
+            <label class="verbose-toggle">
+                <input type="checkbox" bind:checked={showVerbose} />
+                <span>verbose</span>
+            </label>
         <main bind:this={mainEl}>
             {#if sections.length === 0}
                 <pre class="empty">waiting for compiler output...</pre>
             {/if}
             {#each sections as section, i}
+                {#if section.type === 'text' && section.verbose === true && !showVerbose}
+                    <!-- hidden -->
+                {:else}
                 {#if i > 0}
                     <hr class="section-divider" />
                 {/if}
                 {#if section.type === 'text'}
-                    <pre>{section.content}</pre>
+                    <div class="markdown-body">{@html marked(section.content)}</div>
+                {:else if section.type === 'plot'}
+                    <PlotChart points={section.points} />
+                {:else if section.type === 'plot3d'}
+                    <PlotChart3D points={section.points} />
+                {:else if section.type === 'surface3d'}
+                    <SurfacePlot3D rows={section.rows} />
+                {:else if section.type === 'animation'}
+                    <div class="animation-controls">
+                        <button on:click={() => toggleAnimation(i, section.frames.length)}>
+                            {animationPlaying[i] ? '⏸' : '▶'}
+                        </button>
+                        <input type="range" min={0} max={section.frames.length - 1}
+                            bind:value={animationFrame[i]}
+                            on:input={() => { animationPlaying[i] = false; if (animationRafId[i] != null) { cancelAnimationFrame(animationRafId[i]); animationRafId[i] = null; } }}
+                        />
+                        <span>{(animationFrame[i] || 0) + 1} / {section.frames.length}</span>
+                    </div>
+                    <div class="viewer-block">
+                        <ThrelteViewer
+                            compiledModel={{
+                                nodes: section.frames[animationFrame[i] || 0]?.nodes || [],
+                                variables: [],
+                                meshes: section.frames[animationFrame[i] || 0]?.meshes || []
+                            }}
+                            camera={section.frames[0]?.camera}
+                        />
+                    </div>
                 {:else if section.type === '3d'}
                     {#if section.controls.length > 0}
                         <div class="controls-strip">
@@ -363,7 +390,8 @@ show [kneePitch]`,
                     {/if}
                     <div class="viewer-block">
                         <ThrelteViewer
-                            compiledModel={{ nodes: section.nodes, variables: section.variables }}
+                            compiledModel={{ nodes: section.nodes, variables: section.variables, meshes: section.meshes || [] }}
+                            camera={section.camera}
                             onNodeHover={(node) => {
                                 highlightSpans = node.spans?.length ? node.spans : null;
                             }}
@@ -373,8 +401,13 @@ show [kneePitch]`,
                         />
                     </div>
                 {/if}
+                {/if}
             {/each}
         </main>
+            {#if evaluating}
+                <div class="eval-toast">{spinnerChars[spinnerFrame]} Evaluating</div>
+            {/if}
+        </div>
     </div>
     {/if}
 </div>
@@ -468,7 +501,7 @@ show [kneePitch]`,
     }
 
     main {
-        flex: 1;
+        height: 100%;
         overflow-y: auto;
         padding: 16px;
     }
@@ -484,6 +517,66 @@ show [kneePitch]`,
 
     pre.empty {
         color: #999;
+    }
+
+    .markdown-body {
+        font-size: 14px;
+        line-height: 1.6;
+        color: #333;
+        word-wrap: break-word;
+    }
+
+    .markdown-body :global(h1) {
+        font-size: 1.6em;
+        font-weight: 700;
+        margin: 0 0 8px 0;
+        line-height: 1.3;
+    }
+
+    .markdown-body :global(h2) {
+        font-size: 1.3em;
+        font-weight: 600;
+        margin: 0 0 8px 0;
+        line-height: 1.3;
+    }
+
+    .markdown-body :global(h3) {
+        font-size: 1.1em;
+        font-weight: 600;
+        margin: 0 0 6px 0;
+        line-height: 1.4;
+    }
+
+    .markdown-body :global(p) {
+        margin: 0 0 8px 0;
+    }
+
+    .markdown-body :global(p:last-child) {
+        margin-bottom: 0;
+    }
+
+    .markdown-body :global(img) {
+        max-width: 100%;
+        border-radius: 4px;
+    }
+
+    .markdown-body :global(code) {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 13px;
+        background: #F5F0E4;
+        padding: 1px 4px;
+        border-radius: 2px;
+    }
+
+    .markdown-body :global(pre) {
+        background: #F5F0E4;
+        padding: 8px 12px;
+        border-radius: 4px;
+        overflow-x: auto;
+    }
+
+    .markdown-body :global(a) {
+        color: #2563eb;
     }
 
     .section-divider {
@@ -512,6 +605,75 @@ show [kneePitch]`,
         border-radius: 2px 2px 0 0;
         margin-top: 12px;
         font-size: 13px;
+    }
+
+    .animation-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        background: #F5F0E4;
+        border: 1px solid #D5D0C4;
+        border-bottom: none;
+        border-radius: 2px 2px 0 0;
+        margin-top: 12px;
+        font-size: 13px;
+        font-family: 'IBM Plex Mono', monospace;
+    }
+
+    .animation-controls button {
+        background: none;
+        border: 1px solid #D5D0C4;
+        border-radius: 3px;
+        cursor: pointer;
+        padding: 2px 8px;
+        font-size: 14px;
+        line-height: 1;
+    }
+
+    .animation-controls button:hover {
+        background: #E8E3D6;
+    }
+
+    .animation-controls input[type="range"] {
+        flex: 1;
+        accent-color: #80BE8C;
+        height: 4px;
+        -webkit-appearance: none;
+        appearance: none;
+        background: #D5D0C4;
+        border-radius: 2px;
+        outline: none;
+    }
+
+    .animation-controls input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance: none;
+        appearance: none;
+        width: 6px;
+        height: 14px;
+        border-radius: 2px;
+        background: #80BE8C;
+        cursor: pointer;
+    }
+
+    .animation-controls input[type="range"]::-moz-range-thumb {
+        width: 6px;
+        height: 14px;
+        border-radius: 2px;
+        background: #80BE8C;
+        border: none;
+        cursor: pointer;
+    }
+
+    .animation-controls input[type="range"]::-moz-range-track {
+        height: 4px;
+        background: #D5D0C4;
+        border-radius: 2px;
+    }
+
+    .animation-controls span {
+        color: #666;
+        white-space: nowrap;
     }
 
     .control-row {
@@ -560,5 +722,54 @@ show [kneePitch]`,
 
     .control-value.disabled:hover {
         background: transparent;
+    }
+
+    .output-pane {
+        position: relative;
+        flex: 1;
+        overflow: hidden;
+    }
+
+    .verbose-toggle {
+        position: absolute;
+        top: 8px;
+        right: 8px;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+        color: #999;
+        cursor: pointer;
+        user-select: none;
+        background: #F5F0E4;
+        border: 1px solid #D5D0C4;
+        border-radius: 3px;
+        padding: 3px 8px;
+    }
+
+    .verbose-toggle:hover {
+        color: #666;
+    }
+
+    .verbose-toggle input {
+        margin: 0;
+        cursor: pointer;
+        accent-color: #80BE8C;
+    }
+
+    .eval-toast {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #333;
+        color: #fff;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 12px;
+        padding: 6px 16px;
+        border-radius: 4px;
+        opacity: 0.85;
+        pointer-events: none;
     }
 </style>

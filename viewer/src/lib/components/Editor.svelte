@@ -2,8 +2,8 @@
     import { onMount, onDestroy } from 'svelte';
     import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, Decoration } from '@codemirror/view';
     import { EditorState, StateEffect, StateField } from '@codemirror/state';
-    import { defaultKeymap, history, historyKeymap, toggleComment } from '@codemirror/commands';
-    import { syntaxHighlighting, defaultHighlightStyle, bracketMatching } from '@codemirror/language';
+    import { defaultKeymap, history, historyKeymap, toggleComment, indentWithTab } from '@codemirror/commands';
+    import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentUnit } from '@codemirror/language';
     import { Prec } from '@codemirror/state';
 
     export let initialCode: string = '';
@@ -93,7 +93,9 @@
                 bracketMatching(),
                 syntaxHighlighting(defaultHighlightStyle),
                 EditorState.languageData.of(() => [{ commentTokens: { line: "//" } }]),
-                keymap.of([...defaultKeymap, ...historyKeymap]),
+                indentUnit.of("    "),
+                EditorState.tabSize.of(4),
+                keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
                 Prec.high(keymap.of([{ key: "Mod-/", run: toggleComment }])),
                 highlightField,
                 theme,

@@ -2,15 +2,18 @@
     import { Canvas } from '@threlte/core'
     import Scene from './Scene.svelte'
     import { writable } from 'svelte/store'
+    import { cadToThreePos } from '../utils/coordinateUtils.js'
 
-    export let compiledModel: { nodes: any[]; variables: any[] } = { nodes: [], variables: [] }
+    export let compiledModel: { nodes: any[]; variables: any[]; meshes?: any[] } = { nodes: [], variables: [], meshes: [] }
+    export let camera: { pos: number[]; quat: number[] } | undefined = undefined
     export let onNodeHover: (node: any) => void = () => {}
     export let onNodeHoverEnd: () => void = () => {}
     export let onNodeClick: (node: any) => void = () => {}
     export let selectedNodeIds: Set<number> = new Set()
 
-    // Per-viewer camera state
-    const cameraPosition = writable([0.1, 0.1, 0.1]);
+    // Per-viewer camera state — apply camera only on initial mount
+    const defaultPos = [0.1, 0.1, 0.1];
+    const cameraPosition = writable(camera ? cadToThreePos(camera.pos) : defaultPos);
     const cameraTarget = writable([0, 0, 0]);
 
     // Extract position nodes and operation nodes from compiled model
@@ -41,6 +44,7 @@
             {onNodeHoverEnd}
             {onNodeClick}
             {selectedNodeIds}
+            dslMeshes={compiledModel.meshes || []}
         />
     </Canvas>
 </div>

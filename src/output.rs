@@ -2,33 +2,57 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::dual::Dual;
-use crate::gradient_solver::{build_position_node_map, collect_all_var_ids, eval_op};
-use crate::model::{Node, NodeId, OperationType, System, VarId, VarRef};
-use crate::quaternion::Quaternion;
+use crate::gradient_solver::eval_op;
+use crate::model::{Node, NodeId, OperationType, System, VarId};
 use crate::rigid_transform::RigidTransform;
-use crate::translation::Translation;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type")]
 pub enum OutputSection {
     #[serde(rename = "text")]
-    Text { content: String },
+    Text {
+        content: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        verbose: bool,
+    },
     #[serde(rename = "3d")]
     Model {
         id: usize,
         nodes: Vec<ModelNode>,
         variables: Vec<ModelVariable>,
         controls: Vec<ModelVariable>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        meshes: Vec<MeshAttachmentOutput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<NodeTransform>,
     },
+    #[serde(rename = "plot")]
+    Plot { points: Vec<[f64; 2]> },
+    #[serde(rename = "plot3d")]
+    Plot3D { points: Vec<[f64; 3]> },
+    #[serde(rename = "surface3d")]
+    SurfacePlot3D { rows: Vec<Vec<[f64; 3]>> },
+    #[serde(rename = "animation")]
+    Animation { frames: Vec<AnimationFrame> },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AnimationFrame {
+    pub nodes: Vec<ModelNode>,
+    pub meshes: Vec<MeshAttachmentOutput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<NodeTransform>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ModelSnapshot {
-    pub system: System,
+    pub system: System<VarId>,
     pub all_values: HashMap<VarId, f64>,
     pub free_vars: HashSet<VarId>,
     pub node_spans: HashMap<NodeId, Vec<(usize, usize)>>,
     pub control_var_ids: Vec<(VarId, String)>,
+    pub mesh_attachments: Vec<MeshAttachmentOutput>,
+    pub root_filter: Option<NodeId>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -75,37 +99,10 @@ pub struct NodeVariable {
     pub value: f64,
 }
 
-fn build_chain(nodes: &[Node], node_id: usize) -> (usize, Vec<usize>) {
-    let mut current = node_id;
-    let mut ops = Vec::new();
-    loop {
-        match &nodes[current] {
-            Node::Position { .. } => {
-                ops.reverse();
-                return (current, ops);
-            }
-            Node::Operation { previous, .. } => {
-                ops.push(current);
-                current = previous.0;
-            }
-        }
-    }
-}
-
-fn apply_chain(
-    nodes: &[Node],
-    get_value: &impl Fn(VarId) -> Dual,
-    get_position: &impl Fn(usize) -> RigidTransform,
-    start_node: usize,
-    op_nodes: &[usize],
-) -> RigidTransform {
-    let mut result = get_position(start_node);
-    for &op_node_id in op_nodes {
-        if let Node::Operation { op_type, .. } = &nodes[op_node_id] {
-            result = result.compose(&eval_op(get_value, op_type));
-        }
-    }
-    result
+#[derive(Clone, Debug, Serialize)]
+pub struct MeshAttachmentOutput {
+    pub url: String,
+    pub node_id: usize,
 }
 
 fn transform_from_rigid(tfm: &RigidTransform) -> NodeTransform {
@@ -124,7 +121,7 @@ fn transform_from_rigid(tfm: &RigidTransform) -> NodeTransform {
     }
 }
 
-fn op_type_name(op: &OperationType) -> &'static str {
+fn op_type_name(op: &OperationType<VarId>) -> &'static str {
     match op {
         OperationType::OneDofRot { .. } => "one_dof_rot",
         OperationType::TwoDofRot { .. } => "two_dof_rot",
@@ -135,7 +132,7 @@ fn op_type_name(op: &OperationType) -> &'static str {
     }
 }
 
-fn op_var_refs_with_labels(op: &OperationType) -> Vec<(&'static str, &VarRef)> {
+fn op_var_ids_with_labels(op: &OperationType<VarId>) -> Vec<(&'static str, &VarId)> {
     match op {
         OperationType::OneDofRot { angle, .. } => vec![("angle", angle)],
         OperationType::OneDofTrans { dist, .. } => vec![("dist", dist)],
@@ -148,88 +145,73 @@ fn op_var_refs_with_labels(op: &OperationType) -> Vec<(&'static str, &VarRef)> {
     }
 }
 
-fn var_id_from_ref(var: &VarRef) -> VarId {
-    match var {
-        VarRef::Id(id) => *id,
-        VarRef::Name(name) => panic!("Unresolved VarRef::Name('{}') in output", name),
+pub fn collect_downstream(nodes: &[Node<VarId>], root: NodeId) -> HashSet<usize> {
+    let mut included = HashSet::new();
+    included.insert(root.0);
+    for i in (root.0 + 1)..nodes.len() {
+        let dominated = match &nodes[i] {
+            Node::Position { previous } => previous.iter().any(|p| included.contains(&p.0)),
+            Node::Operation { previous, .. } => included.contains(&previous.0),
+        };
+        if dominated {
+            included.insert(i);
+        }
     }
+    included
 }
 
 pub fn build_3d_section(
-    system: &System,
+    system: &System<VarId>,
     values: &HashMap<VarId, f64>,
     free_vars: &HashSet<VarId>,
     node_spans: &HashMap<NodeId, Vec<(usize, usize)>>,
+    root_filter: Option<NodeId>,
 ) -> (Vec<ModelNode>, Vec<ModelVariable>) {
     let nodes = &system.nodes;
-    let chains: Vec<_> = (0..nodes.len()).map(|i| build_chain(nodes, i)).collect();
-
-    let var_ids: Vec<VarId> = collect_all_var_ids(system);
-    let var_map: HashMap<VarId, usize> = var_ids
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(i, vid)| (vid, i))
-        .collect();
-    let pos_map = build_position_node_map(system);
-
-    let zero_values = vec![0.0; var_ids.len() + pos_map.len() * 6];
 
     let get_value = |var_id: VarId| -> Dual {
         values
             .get(&var_id)
             .copied()
             .map(Dual::constant)
-            .or_else(|| var_map.get(&var_id).map(|&idx| Dual::constant(zero_values[idx])))
             .unwrap_or_else(|| Dual::constant(0.0))
     };
 
-    let get_position = |node_id: usize| -> RigidTransform {
-        if let Some(&pos_idx) = pos_map.get(&node_id) {
-            let o = var_ids.len() + pos_idx * 6;
-            RigidTransform::new(
-                Quaternion::exp(&[
-                    Dual::constant(zero_values[o + 3]),
-                    Dual::constant(zero_values[o + 4]),
-                    Dual::constant(zero_values[o + 5]),
-                ]),
-                Translation::new(
-                    Dual::constant(zero_values[o]),
-                    Dual::constant(zero_values[o + 1]),
-                    Dual::constant(zero_values[o + 2]),
-                ),
-            )
-        } else {
-            RigidTransform::identity()
-        }
-    };
-
-    let mut transforms: Vec<RigidTransform> = (0..nodes.len())
-        .map(|i| {
-            let (start, ref ops) = chains[i];
-            apply_chain(nodes, &get_value, &get_position, start, ops)
-        })
-        .collect();
-
-    // Fix up position nodes that have previous ops (collapse nodes):
-    // their transform equals the transform of any incoming operation chain.
+    // Compute transforms in node-index order (which is topological: every
+    // node's parent always has a smaller index).
+    let mut transforms: Vec<RigidTransform> = Vec::with_capacity(nodes.len());
     for (i, node) in nodes.iter().enumerate() {
-        if let Node::Position { previous } = node {
-            if let Some(prev_id) = previous.first() {
-                transforms[i] = transforms[prev_id.0].clone();
+        let tfm = match node {
+            Node::Position { previous } => {
+                if let Some(prev_id) = previous.first() {
+                    transforms[prev_id.0].clone()
+                } else {
+                    RigidTransform::identity()
+                }
             }
-        }
+            Node::Operation { op_type, previous } => {
+                transforms[previous.0].clone().compose(&eval_op(&get_value, op_type))
+            }
+        };
+        transforms.push(tfm);
+        debug_assert_eq!(transforms.len(), i + 1);
     }
+
+    let included = root_filter.map(|root| collect_downstream(nodes, root));
 
     let mut model_nodes = Vec::with_capacity(nodes.len());
     for (idx, node) in nodes.iter().enumerate() {
+        if let Some(ref set) = included {
+            if !set.contains(&idx) {
+                continue;
+            }
+        }
         let (node_type, previous, node_variables) = match node {
             Node::Position { .. } => ("position".to_string(), None, Vec::new()),
             Node::Operation { op_type, previous } => {
-                let vars: Vec<NodeVariable> = op_var_refs_with_labels(op_type)
+                let vars: Vec<NodeVariable> = op_var_ids_with_labels(op_type)
                     .into_iter()
-                    .map(|(label, var_ref)| {
-                        let vid = var_id_from_ref(var_ref);
+                    .map(|(label, &vid)| {
                         let name = system
                             .get_var_name(vid)
                             .map(|s| s.to_string())
@@ -269,9 +251,14 @@ pub fn build_3d_section(
     let mut model_variables = Vec::new();
     let mut seen_vars: HashSet<usize> = HashSet::new();
 
-    for node in nodes {
+    for (idx, node) in nodes.iter().enumerate() {
+        if let Some(ref set) = included {
+            if !set.contains(&idx) {
+                continue;
+            }
+        }
         if let Node::Operation { op_type, .. } = node {
-            let refs: Vec<&VarRef> = match op_type {
+            let ids: Vec<&VarId> = match op_type {
                 OperationType::OneDofRot { angle, .. } => vec![angle],
                 OperationType::OneDofTrans { dist, .. } => vec![dist],
                 OperationType::TwoDofRot { a, b, .. } | OperationType::TwoDofTrans { a, b, .. } => {
@@ -283,8 +270,7 @@ pub fn build_3d_section(
                 }
             };
 
-            for var_ref in refs {
-                let vid = var_id_from_ref(var_ref);
+            for &vid in ids {
                 if !seen_vars.insert(vid.0) {
                     continue;
                 }
@@ -321,10 +307,46 @@ pub fn build_3d_section(
     (model_nodes, model_variables)
 }
 
+pub fn compute_node_transform(
+    system: &System<VarId>,
+    values: &HashMap<VarId, f64>,
+    node_id: NodeId,
+) -> NodeTransform {
+    let nodes = &system.nodes;
+
+    let get_value = |var_id: VarId| -> Dual {
+        values
+            .get(&var_id)
+            .copied()
+            .map(Dual::constant)
+            .unwrap_or_else(|| Dual::constant(0.0))
+    };
+
+    // Compute transforms up to and including node_id
+    let mut transforms: Vec<RigidTransform> = Vec::with_capacity(node_id.0 + 1);
+    for (_i, node) in nodes.iter().enumerate().take(node_id.0 + 1) {
+        let tfm = match node {
+            Node::Position { previous } => {
+                if let Some(prev_id) = previous.first() {
+                    transforms[prev_id.0].clone()
+                } else {
+                    RigidTransform::identity()
+                }
+            }
+            Node::Operation { op_type, previous } => {
+                transforms[previous.0].clone().compose(&eval_op(&get_value, op_type))
+            }
+        };
+        transforms.push(tfm);
+    }
+
+    transform_from_rigid(&transforms[node_id.0])
+}
+
 pub fn resolve_with_config(
     snapshot: &ModelSnapshot,
     config: &RuntimeConfig,
-) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>), String> {
+) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>, Vec<MeshAttachmentOutput>), String> {
     let mut values = snapshot.all_values.clone();
     let mut free_vars = snapshot.free_vars.clone();
 
@@ -355,11 +377,18 @@ pub fn resolve_with_config(
         values.insert(vid, val);
     }
 
-    let (nodes, variables) = build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans);
+    let (nodes, variables) = build_3d_section(&snapshot.system, &values, &free_vars, &snapshot.node_spans, snapshot.root_filter);
 
     let controls = build_controls(&snapshot.control_var_ids, &values, &free_vars);
 
-    Ok((nodes, variables, controls))
+    let meshes = if let Some(root) = snapshot.root_filter {
+        let included = collect_downstream(&snapshot.system.nodes, root);
+        snapshot.mesh_attachments.iter().filter(|m| included.contains(&m.node_id)).cloned().collect()
+    } else {
+        snapshot.mesh_attachments.clone()
+    };
+
+    Ok((nodes, variables, controls, meshes))
 }
 
 pub fn build_controls(
@@ -392,7 +421,7 @@ mod tests {
 
     #[test]
     fn resolve_with_empty_config_returns_valid_nodes() {
-        let source = "tx 0.1 origin\nshow ()";
+        let source = "tx 0.1 origin\nshow origin []";
         let program = crate::dsl_parser::parse(source).unwrap();
         let (sections, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
@@ -410,7 +439,7 @@ mod tests {
 
         // Resolve with empty config should produce same nodes
         let config = RuntimeConfig::default();
-        let (resolved_nodes, _, _) = resolve_with_config(snapshot, &config).unwrap();
+        let (resolved_nodes, _, _, _) = resolve_with_config(snapshot, &config).unwrap();
         assert_eq!(resolved_nodes.len(), initial_nodes.len());
 
         // Check first operation node has non-zero position (tx 0.1)
@@ -421,14 +450,14 @@ mod tests {
 
     #[test]
     fn resolve_with_changed_value_produces_different_transforms() {
-        let source = "tx 0.1 origin\nshow ()";
+        let source = "tx 0.1 origin\nshow origin []";
         let program = crate::dsl_parser::parse(source).unwrap();
         let (_, snapshots) = crate::evaluator::eval_to_sections(&program).unwrap();
 
         let snapshot = snapshots.get(&0).expect("snapshot 0");
 
         // Resolve with empty config
-        let (nodes_default, _, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
+        let (nodes_default, _, _, _) = resolve_with_config(snapshot, &RuntimeConfig::default()).unwrap();
 
         // Find the tx var_id from the operation node
         let op_node = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
@@ -439,7 +468,7 @@ mod tests {
         let mut var_values = HashMap::new();
         var_values.insert(var_id, 0.5); // change from 0.1 to 0.5
         let config = RuntimeConfig { free_vars: vec![], var_values };
-        let (nodes_changed, _, _) = resolve_with_config(snapshot, &config).unwrap();
+        let (nodes_changed, _, _, _) = resolve_with_config(snapshot, &config).unwrap();
 
         let op_default = nodes_default.iter().find(|n| n.node_type != "position").unwrap();
         let op_changed = nodes_changed.iter().find(|n| n.node_type != "position").unwrap();
@@ -471,7 +500,7 @@ let pistonOp = tzfree pop
 two_dof_rotation pistonOp
 collapse arrival pop
 solve ()
-show ()
+show origin []
 "#;
         let program = crate::dsl_parser::parse(source).unwrap();
         let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();

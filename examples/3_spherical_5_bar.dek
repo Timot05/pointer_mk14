@@ -1,0 +1,112 @@
+printfn "# Spherical Five Bar Linkage"
+printfn "Disney Research recently released their Olaf robot
+which features a **spherical 5 bar linkage** to drive the arm. See below:"
+
+printfn "![Olaf robot](/assets/olaf.png)"
+
+printfn "## Let's try to model it in `dek`"
+
+printfn "Before we start, here is what a \"normal\" 5 bar linkage looks like.
+Play around with the X and Y values to see how it moves."
+
+let fiveBarOrigin = tx 0.0 origin
+
+let linkage_section = fun atPos ->
+    ty 1.0 atPos |> rzfree
+end
+
+let motor1 = tx -0.5 fiveBarOrigin |> rzfree |> rz 0.5
+let motor2 = tx 0.5 fiveBarOrigin |> rzfree |> rz -0.5
+
+motor1 |> linkage_section |> linkage_section
+motor2 |> linkage_section |> linkage_section
+collapse pop pop
+let x = 0
+let y = 1.5
+tx x fiveBarOrigin |> ty y
+collapse pop pop
+
+let cam = tx 0.5 origin |> tz 3 |> ty 0.5
+show fiveBarOrigin cam [x; y]
+
+printfn "And the code that produced it:
+```
+// A function for the linkage section
+let linkage_section = fun atPos ->
+    ty 1.0 atPos |> rzfree
+end
+
+// two rotating origins for each branch (additional rz 0.5 are for convergence stability)
+let motor1 = tx -0.5 origin |> rzfree |> rz 0.5
+let motor2 = tx 0.5 origin |> rzfree |> rz -0.5
+
+// create the branches
+motor1 |> linkage_section |> linkage_section
+motor2 |> linkage_section |> linkage_section
+
+// merging them
+collapse pop pop
+
+// drive the end effector using cartesian coordinates
+let x = 0
+let y = 1.5
+tx x origin |> ty y
+
+// merging that branch too
+collapse pop pop
+```"
+
+printfn "Disney's five bar linkage is actually not much more complicated."
+
+let newOrigin = tx 0.0 origin // a new origin so we only show that part of the program
+
+printfn "Here is the code for the spherical five bar linkage.
+Not exactly as clean as the normal five bar linkage,
+so that is something we will have to improve in the future. But it works!
+```
+let angle1 = 0
+let angle2 = 0
+
+let m1 = ty -0.2 newOrigin |> ry angle1
+let m2 = tz -0.2 newOrigin |> rz angle2
+
+// m1 chain
+m1 |> ty 0.2 |> tz 0.1 |> rzfree |> tz -0.1 |> tx 0.1
+
+let endchain1 = pop |> rxfree |> tx -0.1
+
+// m2 chain
+m2 |> tz 0.2 |> ty 0.1
+let endchain2 = pop |> ty -0.1 |> ryfree
+
+collapse endchain1 endchain2
+
+// arm
+pop |> tx 0.3 |> tz 0.03
+```
+"
+
+let angle1 = 0
+let angle2 = 0
+
+let m1 = ty -0.2 newOrigin |> ry angle1
+let m2 = tz -0.2 newOrigin |> rz angle2
+
+// m1 chain
+m1 |> ty 0.2 |> tz 0.1 |> rzfree |> tz -0.1 |> tx 0.1
+
+let endchain1 = pop |> rxfree |> tx -0.1
+
+// m2 chain
+m2 |> tz 0.2 |> ty 0.1
+let endchain2 = pop |> ty -0.1 |> ryfree
+
+collapse endchain1 endchain2
+
+// arm
+pop |> tx 0.3 |> tz 0.03
+
+let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
+show newOrigin cam2 [angle1; angle2]
+
+

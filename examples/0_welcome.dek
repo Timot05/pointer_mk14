@@ -1,0 +1,125 @@
+printfn "# User, Welcome to Dekal."
+
+printfn "Dekal is a **differentiable geometric constraint solver**.
+Dekal differs from conventional geometric constraint solvers in multiple ways,
+which we'll explore with a few examples. But before, here are some snapshots of what it can do:"
+
+let stewartOrigin = tx 0.0 origin
+
+// Platform pose (controllable)
+let platX = 0
+let platY = 0
+let height = 0.2
+let roll = 0
+let pitch = 0
+let yaw = 0
+
+// Build platform center
+let platform = tx platX stewartOrigin |> ty platY |> tz height |> rx roll |> ry pitch |> rz yaw
+
+// Geometry parameters
+let topRadius = 0.1
+let baseRadius = 0.2
+let pairSpread = 0.5
+
+// A leg connects a base point to a top point
+let leg = fun base top ->
+    rxyz base |> tzfree |> rxy
+    collapse top pop
+end
+
+// A pair of legs from two base angles sharing one top point
+let legPair = fun baseCenter top ->
+    leg (rz (baseCenter - pairSpread) stewartOrigin |> tx baseRadius) top
+    leg (rz (baseCenter + pairSpread) stewartOrigin |> tx baseRadius) top
+end
+
+// Top attachment points (triangle, radius topRadius)
+let t1 = tx topRadius platform
+let t2 = rz (PI * 2 / 3) platform |> tx topRadius
+let t3 = rz (PI * -2 / 3) platform |> tx topRadius
+
+// Three pairs of legs, each collapsing to a top point
+legPair  0              t1
+legPair (PI * 2 / 3)    t2
+legPair (PI * -2 / 3)   t3
+
+// solve ()
+// show stewartOrigin [platX; platY; height; roll; pitch; yaw]
+
+let stewartCam = tx 0.5 origin |> tz 0.3 |> ty 0.1
+
+// Animation cycling through all degrees of freedom
+animate (fun t ->
+    let phase = t * PI * 2
+    let platX = (sin phase) * 0.03
+    let platY = (cos phase) * 0.03
+    let height = 0.2 + (sin (phase * 2)) * 0.02
+    let roll = (sin (phase + PI / 3)) * 0.3
+    let pitch = (cos (phase + PI / 6)) * 0.3
+    let yaw = (sin (phase * 0.5)) * 0.4
+    solve ()
+    show stewartOrigin stewartCam []
+end) 60
+
+
+printfn "Above is a stewart platform written in dek.
+Dek let's you **define the structure with code**.
+Not only is it terse, but code also can be reused after the design stage,
+to create the above animation for example."
+
+printfn "Below is a typical 5 bar linkage.
+Click and drag the end effector x and y values
+to see the structure react."
+
+let five_bar_origin = tx 0.0 origin
+let linkage_section = fun atPos ->
+    ty 1.0 atPos |> rzfree
+end
+
+let reaction1 = ?
+let reaction2 = ?
+
+let motor1 = tx -0.5 five_bar_origin |> rzfree |> active [reaction1] |> rz 0.5
+let motor2 = tx 0.5 five_bar_origin |> rzfree |> active [reaction2] |> rz -0.5
+
+motor1 |> linkage_section |> linkage_section
+motor2 |> linkage_section |> linkage_section
+collapse pop pop
+let x = 0
+let y = 1.5
+tx x five_bar_origin |> active [0.0] |> ty y |> active [1.0]
+collapse pop pop
+
+let fiveBarCam = ty (-1) origin |> tz 0.75
+show five_bar_origin fiveBarCam [x; y]
+
+let somefun = fun a1 a2 ->
+      let reaction1 = ?
+      let reaction2 = ?
+      let x = a1
+      let y = (1.3 + a2)
+      solve ()
+      solve_load [x; y]
+      (a1, a2, reaction2)
+end
+
+let angles = range -0.3 0.3 8
+let row = fun a1 -> map (somefun a1) angles end
+
+
+printfn "`dek` also features a **multibody physics solver**
+to compute the loads going through a given structure."
+
+map row angles |> plot
+
+printfn "Above is the reaction torque that one of the motor
+has to produce to counteract 
+a 1 Newton force applied in the X direction at the effector force"
+
+
+printfn "Lastly, dekal is **differentiable**, 
+which means that it can be embedded in complex optimization pipelines.
+This is something we'll have to explore together in the future."
+
+printfn "If you are interested to learn how dekal works, please open the first demo by clicking on 'load' above and selecting '1_first_demo'."

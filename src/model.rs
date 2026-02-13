@@ -18,14 +18,14 @@ pub enum VarRef {
 // -------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum OperationType {
-    OneDofRot { axis: [f64; 3], angle: VarRef, constraint_status: ConstraintStatus },
-    TwoDofRot { a: VarRef, b: VarRef, constraint_status: ConstraintStatus },
-    ThreeDofRot { a: VarRef, b: VarRef, c: VarRef, constraint_status: ConstraintStatus },
+pub enum OperationType<V> {
+    OneDofRot { axis: [f64; 3], angle: V, constraint_status: ConstraintStatus<V> },
+    TwoDofRot { a: V, b: V, constraint_status: ConstraintStatus<V> },
+    ThreeDofRot { a: V, b: V, c: V, constraint_status: ConstraintStatus<V> },
 
-    OneDofTrans { axis: [f64; 3], dist: VarRef, constraint_status: ConstraintStatus },
-    TwoDofTrans { a: VarRef, b: VarRef, constraint_status: ConstraintStatus },
-    ThreeDofTrans { a: VarRef, b: VarRef, c: VarRef, constraint_status: ConstraintStatus },
+    OneDofTrans { axis: [f64; 3], dist: V, constraint_status: ConstraintStatus<V> },
+    TwoDofTrans { a: V, b: V, constraint_status: ConstraintStatus<V> },
+    ThreeDofTrans { a: V, b: V, c: V, constraint_status: ConstraintStatus<V> },
 }
 
 // -------------------------------------------------------------------------
@@ -33,17 +33,16 @@ pub enum OperationType {
 // -------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum InputType {
-    OneDofInput(VarRef),
-    TwoDofInput(VarRef, VarRef),
-    ThreeDofInput(VarRef, VarRef, VarRef),
+pub enum InputType<V> {
+    OneDofInput(V),
+    TwoDofInput(V, V),
+    ThreeDofInput(V, V, V),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum ConstraintStatus {
+pub enum ConstraintStatus<V> {
     Passive,
-    Fixed(InputType),
-    Active(InputType),
+    Active(InputType<V>),
 }
 
 // -------------------------------------------------------------------------
@@ -51,21 +50,21 @@ pub enum ConstraintStatus {
 // -------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Node {
+pub enum Node<V> {
     Position { previous: Vec<NodeId> },
-    Operation { op_type: OperationType, previous: NodeId },
+    Operation { op_type: OperationType<V>, previous: NodeId },
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct System {
-    pub nodes: Vec<Node>,
+pub struct System<V> {
+    pub nodes: Vec<Node<V>>,
     pub node_names: HashMap<NodeId, String>,
     pub var_names: HashMap<VarId, String>,
 }
 
-impl System {
+impl<V> System<V> {
     pub fn new(
-        nodes: Vec<Node>,
+        nodes: Vec<Node<V>>,
         node_names: HashMap<NodeId, String>,
         var_names: HashMap<VarId, String>,
     ) -> Self {
