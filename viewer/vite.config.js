@@ -23,5 +23,7 @@ export default defineConfig({
       '/assets': 'http://localhost:2014',
     }
   },
-  build: {}
+  build: {
+    assetsDir: '_app'
+  }
 })
