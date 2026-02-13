@@ -48,6 +48,8 @@ let makeHand = fun atPos ->
     base atPos
 end
 
-makeHand origin
+let handOrigin = tx 0.0 origin
+makeHand handOrigin
 
-show origin [phalange_angle]
+let cam = tx 0.15 origin |> tz 0.1 |> ty 0.05
+show handOrigin cam [phalange_angle]

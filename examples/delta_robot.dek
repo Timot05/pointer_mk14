@@ -1,3 +1,5 @@
+let deltaOrigin = tx 0.0 origin
+
 // Motor angles (controllable)
 let motor1 = -0.8
 let motor2 = -0.8
@@ -7,18 +9,18 @@ let motor3 = -0.8
 // Base radius: 0.1, Upper arm: 0.15, Lower arm: 0.25
 
 // Arm 1 (at 0°)
-tx 0.1 origin
+tx 0.1 deltaOrigin
 ry motor1 pop
 let elbow1 = tz -0.15 pop
 
 // Arm 2 (at 120°)
-rz 2.0944 origin
+rz 2.0944 deltaOrigin
 tx 0.1 pop
 ry motor2 pop
 let elbow2 = tz -0.15 pop
 
 // Arm 3 (at 240°)
-rz -2.0944 origin
+rz -2.0944 deltaOrigin
 tx 0.1 pop
 ry motor3 pop
 let elbow3 = tz -0.15 pop
@@ -42,4 +44,5 @@ rxy pop
 collapse effector pop
 
 solve ()
-show origin [motor1; motor2; motor3]
+let cam = tx 0.4 origin |> tz 0.1 |> ty 0.1
+show deltaOrigin cam [motor1; motor2; motor3]

@@ -23,6 +23,8 @@ pub enum OutputSection {
         controls: Vec<ModelVariable>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         meshes: Vec<MeshAttachmentOutput>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<NodeTransform>,
     },
     #[serde(rename = "plot")]
     Plot { points: Vec<[f64; 2]> },
@@ -38,6 +40,8 @@ pub enum OutputSection {
 pub struct AnimationFrame {
     pub nodes: Vec<ModelNode>,
     pub meshes: Vec<MeshAttachmentOutput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<NodeTransform>,
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +305,42 @@ pub fn build_3d_section(
     }
 
     (model_nodes, model_variables)
+}
+
+pub fn compute_node_transform(
+    system: &System<VarId>,
+    values: &HashMap<VarId, f64>,
+    node_id: NodeId,
+) -> NodeTransform {
+    let nodes = &system.nodes;
+
+    let get_value = |var_id: VarId| -> Dual {
+        values
+            .get(&var_id)
+            .copied()
+            .map(Dual::constant)
+            .unwrap_or_else(|| Dual::constant(0.0))
+    };
+
+    // Compute transforms up to and including node_id
+    let mut transforms: Vec<RigidTransform> = Vec::with_capacity(node_id.0 + 1);
+    for (_i, node) in nodes.iter().enumerate().take(node_id.0 + 1) {
+        let tfm = match node {
+            Node::Position { previous } => {
+                if let Some(prev_id) = previous.first() {
+                    transforms[prev_id.0].clone()
+                } else {
+                    RigidTransform::identity()
+                }
+            }
+            Node::Operation { op_type, previous } => {
+                transforms[previous.0].clone().compose(&eval_op(&get_value, op_type))
+            }
+        };
+        transforms.push(tfm);
+    }
+
+    transform_from_rigid(&transforms[node_id.0])
 }
 
 pub fn resolve_with_config(

@@ -1,3 +1,5 @@
+let stewartOrigin = tx 0.0 origin
+
 // Platform pose (controllable)
 let platX = 0
 let platY = 0
@@ -7,7 +9,7 @@ let pitch = 0
 let yaw = 0
 
 // Build platform center
-let platform = tx platX origin |> ty platY |> tz height |> rx roll |> ry pitch |> rz yaw
+let platform = tx platX stewartOrigin |> ty platY |> tz height |> rx roll |> ry pitch |> rz yaw
 
 // Geometry parameters
 let topRadius = 0.1
@@ -22,8 +24,8 @@ end
 
 // A pair of legs from two base angles sharing one top point
 let legPair = fun baseCenter top ->
-    leg (rz (baseCenter - pairSpread) origin |> tx baseRadius) top
-    leg (rz (baseCenter + pairSpread) origin |> tx baseRadius) top
+    leg (rz (baseCenter - pairSpread) stewartOrigin |> tx baseRadius) top
+    leg (rz (baseCenter + pairSpread) stewartOrigin |> tx baseRadius) top
 end
 
 // Top attachment points (triangle, radius topRadius)
@@ -37,7 +39,8 @@ legPair (PI * 2 / 3)    t2
 legPair (PI * -2 / 3)   t3
 
 solve ()
-show origin [platX; platY; height; roll; pitch; yaw]
+let cam = tx 0.5 origin |> tz 0.3 |> ty 0.1
+show stewartOrigin cam [platX; platY; height; roll; pitch; yaw]
 
 // Animation cycling through all degrees of freedom
 animate (fun t ->
@@ -49,5 +52,5 @@ animate (fun t ->
     let pitch = (cos (phase + PI / 6)) * 0.3
     let yaw = (sin (phase * 0.5)) * 0.4
     solve ()
-    show origin []
+    show stewartOrigin cam []
 end) 60

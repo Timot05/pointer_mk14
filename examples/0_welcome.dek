@@ -4,6 +4,8 @@ printfn "User, Welcome to Dekal."
 
 printfn "Dekal is a differentiable geometric constraint solver. Dekal differs from conventional geometric constraint solvers in multiple ways, which we'll explore with a few examples. But before, here are some snapshots of what it can do:"
 
+let stewartOrigin = tx 0.0 origin
+
 // Platform pose (controllable)
 let platX = 0
 let platY = 0
@@ -13,7 +15,7 @@ let pitch = 0
 let yaw = 0
 
 // Build platform center
-let platform = tx platX origin |> ty platY |> tz height |> rx roll |> ry pitch |> rz yaw
+let platform = tx platX stewartOrigin |> ty platY |> tz height |> rx roll |> ry pitch |> rz yaw
 
 // Geometry parameters
 let topRadius = 0.1
@@ -28,8 +30,8 @@ end
 
 // A pair of legs from two base angles sharing one top point
 let legPair = fun baseCenter top ->
-    leg (rz (baseCenter - pairSpread) origin |> tx baseRadius) top
-    leg (rz (baseCenter + pairSpread) origin |> tx baseRadius) top
+    leg (rz (baseCenter - pairSpread) stewartOrigin |> tx baseRadius) top
+    leg (rz (baseCenter + pairSpread) stewartOrigin |> tx baseRadius) top
 end
 
 // Top attachment points (triangle, radius topRadius)
@@ -43,7 +45,9 @@ legPair (PI * 2 / 3)    t2
 legPair (PI * -2 / 3)   t3
 
 // solve ()
-// show origin [platX; platY; height; roll; pitch; yaw]
+// show stewartOrigin [platX; platY; height; roll; pitch; yaw]
+
+let stewartCam = tx 0.5 origin |> tz 0.3 |> ty 0.1
 
 // Animation cycling through all degrees of freedom
 animate (fun t ->
@@ -55,7 +59,7 @@ animate (fun t ->
     let pitch = (cos (phase + PI / 6)) * 0.3
     let yaw = (sin (phase * 0.5)) * 0.4
     solve ()
-    show origin []
+    show stewartOrigin stewartCam []
 end) 60
 
 
@@ -84,7 +88,8 @@ let y = 1.5
 tx x five_bar_origin |> active [0.0] |> ty y |> active [1.0]
 collapse pop pop
 
-show five_bar_origin [x; y]
+let fiveBarCam = ty (-0.5) origin |> tz 2
+show five_bar_origin fiveBarCam [x; y]
 
 let somefun = fun a1 a2 ->
       let reaction1 = ?
@@ -96,7 +101,7 @@ let somefun = fun a1 a2 ->
       (a1, a2, reaction2)
 end
 
-let angles = range -0.3 0.3 10
+let angles = range -0.3 0.3 8
 let row = fun a1 -> map (somefun a1) angles end
 
 

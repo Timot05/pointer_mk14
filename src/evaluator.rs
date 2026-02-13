@@ -777,7 +777,7 @@ fn extract_control_var_ids(items: Vec<RtValue>) -> Result<Vec<(VarId, String)>, 
     Ok(ids)
 }
 
-fn show_impl(ctx: &mut Ctx, control_var_ids: Vec<(VarId, String)>, root_filter: Option<NodeId>) -> Result<RtValue, String> {
+fn show_impl(ctx: &mut Ctx, control_var_ids: Vec<(VarId, String)>, root_filter: Option<NodeId>, camera_node: Option<NodeId>) -> Result<RtValue, String> {
     // 1. Snapshot the current system state
     let (system, constants, node_spans) = ctx.builder.snapshot();
     let name_map = build_name_map(ctx);
@@ -845,7 +845,12 @@ fn show_impl(ctx: &mut Ctx, control_var_ids: Vec<(VarId, String)>, root_filter: 
         all_mesh_attachments
     };
 
-    // 6. Store snapshot for runtime re-solving
+    // 6. Compute camera transform if requested
+    let camera = camera_node.map(|cam_id| {
+        crate::output::compute_node_transform(&resolved, &all_values, cam_id)
+    });
+
+    // 7. Store snapshot for runtime re-solving
     let model_id = ctx.next_model_id;
     ctx.next_model_id += 1;
     ctx.model_snapshots.insert(model_id, ModelSnapshot {
@@ -858,13 +863,14 @@ fn show_impl(ctx: &mut Ctx, control_var_ids: Vec<(VarId, String)>, root_filter: 
         root_filter,
     });
 
-    // 7. Push Model section
+    // 8. Push Model section
     ctx.sections.push(OutputSection::Model {
         id: model_id,
         nodes,
         variables,
         controls,
         meshes: mesh_attachments,
+        camera,
     });
 
 
@@ -878,12 +884,25 @@ fn builtin_show() -> RtValue {
             _ => return Err("show expects a node, e.g. `show myNode []`".into()),
         };
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, value: RtValue| {
-            let items = match value {
-                RtValue::List(items) => items,
-                _ => return Err("show <node> expects a list, e.g. `show myNode []`".into()),
-            };
-            let control_var_ids = extract_control_var_ids(items)?;
-            show_impl(ctx, control_var_ids, Some(root))
+            match value {
+                RtValue::Pose(camera) => {
+                    // Second arg is a camera node — return function waiting for list
+                    Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, value: RtValue| {
+                        let items = match value {
+                            RtValue::List(items) => items,
+                            _ => return Err("show <node> <camera> expects a list, e.g. `show root cam []`".into()),
+                        };
+                        let control_var_ids = extract_control_var_ids(items)?;
+                        show_impl(ctx, control_var_ids, Some(root), Some(camera))
+                    })))
+                }
+                RtValue::List(items) => {
+                    // Second arg is list — no camera
+                    let control_var_ids = extract_control_var_ids(items)?;
+                    show_impl(ctx, control_var_ids, Some(root), None)
+                }
+                _ => Err("show <node> expects a node (camera) or list, e.g. `show myNode []` or `show myNode cam []`".into()),
+            }
         })))
     }))
 }
@@ -940,17 +959,22 @@ fn builtin_animate() -> RtValue {
                 let new_sections: Vec<OutputSection> = ctx.sections.drain(saved_sections_len..).collect();
                 let mut frame_nodes = Vec::new();
                 let mut frame_meshes = Vec::new();
+                let mut frame_camera = None;
 
                 for section in new_sections {
-                    if let OutputSection::Model { nodes, meshes, .. } = section {
+                    if let OutputSection::Model { nodes, meshes, camera, .. } = section {
                         frame_nodes.extend(nodes);
                         frame_meshes.extend(meshes);
+                        if frame_camera.is_none() {
+                            frame_camera = camera;
+                        }
                     }
                 }
 
                 frames.push(AnimationFrame {
                     nodes: frame_nodes,
                     meshes: frame_meshes,
+                    camera: frame_camera,
                 });
             }
 

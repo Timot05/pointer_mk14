@@ -8,22 +8,25 @@ printfn "Let's try to model it in `dek`!"
 printfn "Before we start, here is what a \"normal\" 5 bar linkage looks like.
 Play around with the X and Y values to see how it moves."
 
+let fiveBarOrigin = tx 0.0 origin
+
 let linkage_section = fun atPos ->
     ty 1.0 atPos |> rzfree
 end
 
-let motor1 = tx -0.5 origin |> rzfree |> rz 0.5
-let motor2 = tx 0.5 origin |> rzfree |> rz -0.5
+let motor1 = tx -0.5 fiveBarOrigin |> rzfree |> rz 0.5
+let motor2 = tx 0.5 fiveBarOrigin |> rzfree |> rz -0.5
 
 motor1 |> linkage_section |> linkage_section
 motor2 |> linkage_section |> linkage_section
 collapse pop pop
 let x = 0
 let y = 1.5
-tx x origin |> ty y
+tx x fiveBarOrigin |> ty y
 collapse pop pop
 
-show origin [x; y]
+let cam = tx 0.5 origin |> tz 3 |> ty 0.5
+show fiveBarOrigin cam [x; y]
 
 printfn "And the code that produced it:
 ```
@@ -90,7 +93,8 @@ collapse endchain1 endchain2
 // arm
 pop |> tx 0.3 |> tz 0.03
 
-show newOrigin [angle1; angle2]
+let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
+show newOrigin cam2 [angle1; angle2]
 
 printfn "The actual code for it isn't as clean as the normal five bar linkage,
 so that is something we will have to improve in the future. But it works!

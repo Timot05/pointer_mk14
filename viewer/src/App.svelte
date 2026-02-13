@@ -40,11 +40,11 @@
 
     type OutputSection =
         | { type: 'text'; content: string; verbose?: boolean }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[] }
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[]; camera?: NodeTransform }
         | { type: 'plot'; points: [number, number][] }
         | { type: 'plot3d'; points: [number, number, number][] }
         | { type: 'surface3d'; rows: [number, number, number][][] }
-        | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[] }[] };
+        | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[]; camera?: NodeTransform }[] };
 
     type ModelConfig = {
         free_vars: number[];
@@ -245,8 +245,15 @@
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data: OutputSection[] = await response.json();
             sections = data;
+            // Auto-play animations
             requestAnimationFrame(() => {
-                if (mainEl) mainEl.scrollTop = mainEl.scrollHeight;
+                if (mainEl) mainEl.scrollTop = 0;
+                for (let idx = 0; idx < sections.length; idx++) {
+                    const s = sections[idx];
+                    if (s.type === 'animation' && s.frames.length > 1) {
+                        toggleAnimation(idx, s.frames.length);
+                    }
+                }
             });
         } catch (error) {
             console.error('Error evaluating code:', error);
@@ -270,6 +277,9 @@
             const response = await fetch('/examples');
             if (response.ok) {
                 examples = await response.json();
+                if (examples.length > 0) {
+                    loadExample(examples[0].file);
+                }
             }
         } catch (error) {
             console.error('Error fetching examples:', error);
@@ -351,6 +361,7 @@
                                 variables: [],
                                 meshes: section.frames[animationFrame[i] || 0]?.meshes || []
                             }}
+                            camera={section.frames[0]?.camera}
                         />
                     </div>
                 {:else if section.type === '3d'}
@@ -380,6 +391,7 @@
                     <div class="viewer-block">
                         <ThrelteViewer
                             compiledModel={{ nodes: section.nodes, variables: section.variables, meshes: section.meshes || [] }}
+                            camera={section.camera}
                             onNodeHover={(node) => {
                                 highlightSpans = node.spans?.length ? node.spans : null;
                             }}
@@ -512,6 +524,27 @@
         line-height: 1.6;
         color: #333;
         word-wrap: break-word;
+    }
+
+    .markdown-body :global(h1) {
+        font-size: 1.6em;
+        font-weight: 700;
+        margin: 0 0 8px 0;
+        line-height: 1.3;
+    }
+
+    .markdown-body :global(h2) {
+        font-size: 1.3em;
+        font-weight: 600;
+        margin: 0 0 8px 0;
+        line-height: 1.3;
+    }
+
+    .markdown-body :global(h3) {
+        font-size: 1.1em;
+        font-weight: 600;
+        margin: 0 0 6px 0;
+        line-height: 1.4;
     }
 
     .markdown-body :global(p) {

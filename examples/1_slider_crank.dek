@@ -2,11 +2,11 @@ printfn "Let's start by understanding how Dekal differs from conventional constr
 
 printfn "In a conventional solver, one starts by defining a feature which is free to move in all degrees of freedom and one later adds a set of constraints to define it's fixed position. One might call this an 'explicit' constraint solver."
 
-printfn "*add image of conventional*"
+printfn "![conventionnal](/assets/conventional.png)"
 
 printfn "In dekal, one defines multiple mathematical functions that define a subspace of the entire rotations and translations in 3D space (also called Special Euclidean Group (SE(3)). One later 'collapses' those functions together so that the union of those subspaces define a specific point (or a smaller subspace from which an arbitrary point is selected). One might call this an 'implicit' constraint solver."
 
-printfn "*add image of dekal*"
+printfn "![conventionnal](/assets/dek-solver.png)"
 
 printfn "Here is a the example from above, written in `dek`:
 ```
@@ -30,7 +30,8 @@ let foo = tx 0.1 xyOrigin |> tyfree
 let bar =  ty 0.2 xyOrigin |> txfree
 collapse foo bar
 solve ()
-show xyOrigin []
+let xyCam = tx 0.3 origin |> tz 0.3 |> ty 0.1
+show xyOrigin xyCam []
 
 printfn "**Why is this better** than conventional solvers you might ask? Below are three concrete examples of the benefits of this approach:"
 
@@ -76,7 +77,8 @@ collapse pop pop
 
 let crank_angle = 0.2
 
-show crank_origin [crank_angle]
+let cam = tx 3 origin |> tz 1.5 |> ty 1
+show crank_origin cam [crank_angle]
 
 printfn "And here, the same design driving a mechanical assembly"
 
@@ -84,13 +86,13 @@ mesh "/assets/piston.gltf" crank_origin
 mesh "/assets/crank.gltf" co
 mesh "/assets/slider.gltf" slider_origin
 mesh "/assets/rod.gltf" rod_origin
-show crank_origin [crank_angle]
+show crank_origin cam [crank_angle]
 
 printfn "The second benefit is that it acts as a 'program' so you can pass variables into it and solve it on the fly, for example to create animations:"
 animate (fun t ->
     let crank_angle = t * PI * 2
     solve ()
-    show crank_origin []
+    show crank_origin cam []
 end) 60
 
 printfn "Lastly, the program defines a directed acyclic graph 
