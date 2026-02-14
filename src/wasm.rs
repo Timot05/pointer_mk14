@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 use crate::dsl_parser;
 use crate::evaluator::eval_to_sections;
-use crate::output::{ModelSnapshot, RuntimeConfig};
+use crate::output::{MeshAttachmentOutput, ModelNode, ModelSnapshot, ModelVariable, RuntimeConfig};
 
 thread_local! {
     static SNAPSHOTS: RefCell<HashMap<usize, ModelSnapshot>> = RefCell::new(HashMap::new());
@@ -33,6 +34,14 @@ pub fn eval_code(source: &str) -> Result<JsValue, JsValue> {
     serde_wasm_bindgen::to_value(&sections).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+#[derive(Serialize)]
+struct ResolveResult {
+    nodes: Vec<ModelNode>,
+    variables: Vec<ModelVariable>,
+    controls: Vec<ModelVariable>,
+    meshes: Vec<MeshAttachmentOutput>,
+}
+
 #[wasm_bindgen]
 pub fn resolve_model(model_id: usize, config_json: &str) -> Result<JsValue, JsValue> {
     let config: RuntimeConfig =
@@ -48,13 +57,7 @@ pub fn resolve_model(model_id: usize, config_json: &str) -> Result<JsValue, JsVa
             crate::output::resolve_with_config(snapshot, &config)
                 .map_err(|e| JsValue::from_str(&e))?;
 
-        let result = serde_json::json!({
-            "nodes": nodes,
-            "variables": variables,
-            "controls": controls,
-            "meshes": meshes,
-        });
-
+        let result = ResolveResult { nodes, variables, controls, meshes };
         serde_wasm_bindgen::to_value(&result).map_err(|e| JsValue::from_str(&e.to_string()))
     })
 }

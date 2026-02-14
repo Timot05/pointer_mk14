@@ -20,7 +20,7 @@
     $: positionNodes = (compiledModel?.nodes || []).filter((n: any) => n.node_type === 'position')
     $: operationNodes = (compiledModel?.nodes || []).filter((n: any) => n.node_type !== 'position')
     $: nodeMap = new Map((compiledModel?.nodes || []).map((n: any) => [n.id, n]))
-    $: console.log('[ThrelteViewer] nodes updated:', operationNodes.length, 'ops, first transform:', operationNodes[0]?.transform?.pos)
+    $: { const _ = operationNodes; } // trigger reactivity
 </script>
 
 <div class="h-full w-full">

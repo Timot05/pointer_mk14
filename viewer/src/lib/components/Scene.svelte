@@ -38,16 +38,12 @@
     const dispatch = createEventDispatcher();
 	const { scene, invalidate, renderer, camera } = useThrelte();
     
-    // Debug assemblies
-    $: console.debug('Scene: assemblies len', assemblies?.length || 0);
-    $: console.debug('Scene: meshAssemblies len', (assemblies || []).filter(a => a && a.meshId).length, 'brepAssemblies len', (assemblies || []).filter(a => a && a.brepId).length);
     const IDENTITY = { pos: [0, 0, 0], quat: [1, 0, 0, 0] };
 
     // Re-render when compiled model nodes change
     $: {
         const _pn = positionNodes;
         const _on = operationNodes;
-        console.log('[Scene] nodes changed, invalidating. ops:', _on?.length, 'positions:', _pn?.length, 'first pos node:', _pn?.[0]?.transform?.pos);
         invalidate();
     }
     
