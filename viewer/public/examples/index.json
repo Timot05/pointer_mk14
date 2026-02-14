@@ -1,0 +1,9 @@
+[
+  {"name": "0 welcome", "file": "0_welcome.dek"},
+  {"name": "1 what is dekal", "file": "1_what_is_dekal.dek"},
+  {"name": "2 slider crank", "file": "2_slider_crank.dek"},
+  {"name": "3 spherical 5 bar", "file": "3_spherical_5_bar.dek"},
+  {"name": "4 optimus leg", "file": "4_optimus_leg.dek"},
+  {"name": "5 your turn", "file": "5_your_turn.dek"},
+  {"name": "hand", "file": "hand.dek"}
+]

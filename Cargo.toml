@@ -3,29 +3,60 @@ name = "pointer_mk14"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["server"]
+server = [
+    "dep:axum",
+    "dep:axum-extra",
+    "dep:tokio",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "dep:rhai",
+    "dep:notify",
+    "dep:reqwest",
+    "dep:crossbeam-channel",
+    "dep:ratatui",
+    "dep:crossterm",
+    "dep:petgraph",
+    "dep:rand",
+    "dep:tap",
+]
+wasm = ["dep:wasm-bindgen", "dep:serde-wasm-bindgen"]
+
 [dependencies]
 glam = "0.25"
 nalgebra = "0.32"
-ratatui = "0.25"
-crossterm = "0.27"
-axum = "0.7"
-axum-extra = { version = "0.9", features = ["cookie"] }
-tokio = { version = "1.0", features = ["full"] }
-tower = "0.4"
-tower-http = { version = "0.5", features = ["cors", "fs"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tracing = "0.1"
-tracing-subscriber = "0.3"
-rhai = "1.19"
-notify = "6"
 anyhow = "1"
-reqwest = { version = "0.12", features = ["json", "blocking"]}
-crossbeam-channel = { version = "0.5"}
-tap = "1.0"
-rand = "0.9.2"
 logos = "0.14"
-petgraph = "0.6"
+
+# Server-only deps
+axum = { version = "0.7", optional = true }
+axum-extra = { version = "0.9", features = ["cookie"], optional = true }
+tokio = { version = "1.0", features = ["full"], optional = true }
+tower = { version = "0.4", optional = true }
+tower-http = { version = "0.5", features = ["cors", "fs"], optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", optional = true }
+rhai = { version = "1.19", optional = true }
+notify = { version = "6", optional = true }
+reqwest = { version = "0.12", features = ["json", "blocking"], optional = true }
+crossbeam-channel = { version = "0.5", optional = true }
+ratatui = { version = "0.25", optional = true }
+crossterm = { version = "0.27", optional = true }
+petgraph = { version = "0.6", optional = true }
+rand = { version = "0.9.2", optional = true }
+tap = { version = "1.0", optional = true }
+
+# WASM-only deps
+wasm-bindgen = { version = "0.2", optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [profile.release]
 opt-level = 3
@@ -35,3 +66,4 @@ codegen-units = 1
 [[bin]]
 name = "pointer_mk14"
 path = "src/main.rs"
+required-features = ["server"]

@@ -7,6 +7,9 @@
     import SurfacePlot3D from './lib/components/SurfacePlot3D.svelte';
     import { marked } from 'marked';
     import { onMount, onDestroy } from 'svelte';
+    import { initWasm, wasmEvalCode, wasmResolveModel } from './lib/wasm';
+
+    let useWasm = false;
 
     type NodeTransform = {
         pos: [number, number, number];
@@ -119,13 +122,18 @@
         updateInFlight[modelId] = true;
         try {
             const config = getConfig(modelId);
-            const response = await fetch(`/model/${modelId}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(config),
-            });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const data = await response.json();
+            let data: any;
+            if (useWasm) {
+                data = await wasmResolveModel(modelId, config);
+            } else {
+                const response = await fetch(`/model/${modelId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(config),
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                data = await response.json();
+            }
             // Patch the section in-place
             for (const section of sections) {
                 if (section.type === '3d' && section.id === modelId) {
@@ -237,13 +245,18 @@
         spinnerFrame = 0;
         spinnerInterval = setInterval(() => { spinnerFrame = (spinnerFrame + 1) % spinnerChars.length; }, 80);
         try {
-            const response = await fetch('/eval', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ code }),
-            });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            const data: OutputSection[] = await response.json();
+            let data: OutputSection[];
+            if (useWasm) {
+                data = await wasmEvalCode(code);
+            } else {
+                const response = await fetch('/eval', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code }),
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                data = await response.json();
+            }
             sections = data;
             // Auto-play animations
             requestAnimationFrame(() => {
@@ -274,7 +287,14 @@
     onMount(async () => {
         window.addEventListener('click', handleWindowClick);
         try {
-            const response = await fetch('/examples');
+            await initWasm();
+            useWasm = true;
+            console.log('WASM solver loaded');
+        } catch (e) {
+            console.warn('WASM solver not available, using server fallback:', e);
+        }
+        try {
+            const response = await fetch('/examples/index.json');
             if (response.ok) {
                 examples = await response.json();
                 if (examples.length > 0) {
