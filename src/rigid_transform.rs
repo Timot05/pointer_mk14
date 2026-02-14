@@ -56,6 +56,7 @@ impl RigidTransform {
     }
 
     /// Creates a random RigidTransform with a uniformly random rotation and translation in [-1, 1] for each axis.
+    #[cfg(feature = "server")]
     pub fn random() -> Self {
         use rand::Rng;
         let mut rng = rand::rng();

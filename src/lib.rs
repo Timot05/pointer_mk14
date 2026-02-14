@@ -9,3 +9,6 @@ pub mod rigid_transform;
 pub mod translation;
 pub mod dsl_token;
 pub mod dsl_parser;
+
+#[cfg(feature = "wasm")]
+pub mod wasm;
