@@ -89,11 +89,13 @@ pop |> tx 0.3 |> tz 0.03
 let angle1 = 0
 let angle2 = 0
 
-let m1 = ty -0.2 newOrigin |> ry angle1
+let m1 = ty -0.2 newOrigin |> fork (mesh "/assets/dc12.gltf") (ry angle1)
 let m2 = tz -0.2 newOrigin |> rz angle2
 
+mesh "/assets/ext.gltf" m1
+
 // m1 chain
-m1 |> ty 0.2 |> tz 0.1 |> rzfree |> tz -0.1 |> tx 0.1
+m1 |> ty 0.2 |> tz 0.1 |> rzfree |> fork (mesh "/assets/in.gltf") (tz -0.1 >> tx 0.1) 
 
 let endchain1 = pop |> rxfree |> tx -0.1
 
@@ -104,7 +106,7 @@ let endchain2 = pop |> ty -0.1 |> ryfree
 collapse endchain1 endchain2
 
 // arm
-pop |> tx 0.3 |> tz 0.03
+pop |> fork (tx 0.3 >> tz 0.03) (mesh "/assets/arm.gltf")
 
 let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
 show newOrigin cam2 [angle1; angle2]

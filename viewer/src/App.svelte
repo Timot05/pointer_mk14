@@ -268,8 +268,8 @@
                     }
                 }
             });
-        } catch (error) {
-            console.error('Error evaluating code:', error);
+        } catch (error: any) {
+            sections = [{ type: 'text', content: error.message || String(error) }];
         }
         if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = null; }
         evaluating = false;

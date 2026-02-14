@@ -1700,6 +1700,23 @@ pub fn initial_ctx() -> Ctx {
             Ok(RtValue::List(vec![elem; count]))
         })))
     })));
+    ctx.env.insert("fork".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, f| {
+        let RtValue::Func(f) = f else {
+            return Err("fork expects a function as first argument".into());
+        };
+        let f_outer = f.clone();
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, g| {
+            let RtValue::Func(g) = g else {
+                return Err("fork expects a function as second argument".into());
+            };
+            let f_inner = f_outer.clone();
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, x| {
+                let a = f_inner.call(ctx, x.clone())?;
+                ctx.stack.push(a);
+                g.call(ctx, x)
+            })))
+        })))
+    })));
     ctx.env.insert("map".into(), builtin_map());
     ctx.env.insert("flat_map".into(), builtin_flat_map());
     ctx.env.insert("fold".into(), builtin_fold());
