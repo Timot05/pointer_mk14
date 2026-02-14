@@ -32,8 +32,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=backend /app/target/release/pointer_mk14 .
 COPY --from=frontend /app/viewer/dist ./static
-COPY examples/ examples/
-COPY assets/ assets/
 EXPOSE 10000
 ENV PORT=10000
 CMD ["./pointer_mk14"]

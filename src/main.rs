@@ -155,41 +155,6 @@ async fn post_model(
     ))
 }
 
-async fn get_examples() -> Result<impl IntoResponse, StatusCode> {
-    let entries = std::fs::read_dir("examples").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mut examples = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("dek") {
-            continue;
-        }
-        let filename = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string();
-        let name = filename
-            .strip_suffix(".dek")
-            .unwrap_or(&filename)
-            .replace('_', " ");
-        examples.push(json!({ "name": name, "file": filename }));
-    }
-    examples.sort_by(|a, b| {
-        a["file"].as_str().unwrap_or("").cmp(b["file"].as_str().unwrap_or(""))
-    });
-    Ok(Json(examples))
-}
-
-async fn get_example_file(Path(filename): Path<String>) -> Result<impl IntoResponse, StatusCode> {
-    if filename.contains("..") || filename.contains('/') || filename.contains('\\') {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let path = std::path::Path::new("examples").join(&filename);
-    let content = std::fs::read_to_string(&path).map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok(content)
-}
-
 const SESSION_TTL_SECS: u64 = 3600; // 1 hour
 
 async fn cleanup_sessions(sessions: Sessions) {
@@ -221,9 +186,6 @@ async fn main() {
         .route("/output", get(get_output))
         .route("/eval", post(post_eval))
         .route("/model/:id", post(post_model))
-        .route("/examples", get(get_examples))
-        .route("/examples/:filename", get(get_example_file))
-        .nest_service("/assets", ServeDir::new("assets"))
         .layer(CorsLayer::permissive())
         .with_state(state)
         .fallback_service(ServeDir::new("static"));
