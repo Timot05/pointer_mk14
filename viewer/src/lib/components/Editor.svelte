@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount, onDestroy } from 'svelte';
-    import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, Decoration } from '@codemirror/view';
-    import { EditorState, StateEffect, StateField } from '@codemirror/state';
+    import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, Decoration, ViewPlugin, ViewUpdate } from '@codemirror/view';
+    import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state';
     import { defaultKeymap, history, historyKeymap, toggleComment, indentWithTab } from '@codemirror/commands';
     import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentUnit } from '@codemirror/language';
     import { Prec } from '@codemirror/state';
@@ -42,6 +42,46 @@
         },
         provide: (f) => EditorView.decorations.from(f),
     });
+
+    const commentMark = Decoration.mark({ class: 'cm-comment' });
+    const stringMark = Decoration.mark({ class: 'cm-string' });
+
+    function buildSyntaxDecorations(view: EditorView) {
+        const builder = new RangeSetBuilder<Decoration>();
+        const doc = view.state.doc;
+        const text = doc.toString();
+        let i = 0;
+        while (i < text.length) {
+            if (text[i] === '/' && text[i + 1] === '/') {
+                const start = i;
+                while (i < text.length && text[i] !== '\n') i++;
+                builder.add(start, i, commentMark);
+                continue;
+            }
+            if (text[i] === '"') {
+                const start = i;
+                i++;
+                while (i < text.length && text[i] !== '"') {
+                    if (text[i] === '\\') i++;
+                    i++;
+                }
+                if (i < text.length) i++; // closing quote
+                builder.add(start, i, stringMark);
+                continue;
+            }
+            i++;
+        }
+        return builder.finish();
+    }
+
+    const commentHighlighter = ViewPlugin.fromClass(class {
+        decorations;
+        constructor(view: EditorView) { this.decorations = buildSyntaxDecorations(view); }
+        update(update: ViewUpdate) {
+            if (update.docChanged || update.viewportChanged)
+                this.decorations = buildSyntaxDecorations(update.view);
+        }
+    }, { decorations: (v) => v.decorations });
 
     let container: HTMLDivElement;
     let view: EditorView;
@@ -98,6 +138,7 @@
                 keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
                 Prec.high(keymap.of([{ key: "Mod-/", run: toggleComment }])),
                 highlightField,
+                commentHighlighter,
                 theme,
                 EditorView.updateListener.of((update) => {
                     if (update.docChanged) {
@@ -154,5 +195,13 @@
 
     .editor-container :global(.cm-highlight) {
         background: #FFE08C;
+    }
+
+    .editor-container :global(.cm-comment) {
+        color: #999;
+    }
+
+    .editor-container :global(.cm-string) {
+        color: #7a6332;
     }
 </style>

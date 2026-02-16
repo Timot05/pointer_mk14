@@ -1,0 +1,93 @@
+printfn "# Rotary Linkage Leg"
+printfn "A variation of the Optimus leg where the two calf pistons
+are replaced with rotary motors and linkages.
+The two motors are stacked at the top of the thigh,
+each driving a linkage down to the foot via ball joints."
+
+let legOrigin = tx 0.0 origin
+
+// Motor angles (controllable)
+let motor1Angle = 0
+let motor2Angle = 0
+let kneePitch = 0
+
+// Pitch roll origin
+tz 0.08 legOrigin; dup
+
+// Linkage attachment points at foot (same as original calf piston arrivals)
+ry 0.349 pop
+tx -0.05 pop; dup
+let footAttachLeft = ty 0.02 pop
+let footAttachRight = ty -0.02 pop
+
+// Calf origin (roll and pitch now driven by linkages, not directly controlled)
+let roll_op = rxfree pop
+tz 0.02 roll_op
+let pitch_op = ryfree pop
+
+// Knee origin
+ry 0.1745329252 pitch_op
+let knee = tz 0.5 pop
+
+// Patella tibia attach point
+ry 0.6981317008 knee
+let patellaAttachPoint = tx 0.08 pop
+
+// Patella transfer origin
+ry kneePitch knee
+ry -0.1745329252 pop
+tz 0.05 pop
+let transferOrigin = ryfree pop
+
+// Patella origin
+tx 0.1 transferOrigin
+let patellaOrigin = ryfree pop
+ryfree (tz -0.12 patellaOrigin)
+let patellaEnd = collapse patellaAttachPoint pop
+
+// Thigh origin
+ry kneePitch knee
+ry -0.3490658504 pop
+let thighOrigin = tz 0.5 pop
+
+// Thigh piston (drives the knee via patella)
+ry -0.7 thighOrigin
+tz -0.13 pop
+let thighPistonStart = ryfree pop
+let thighPistonRod = tzfree thighPistonStart
+ryfree thighPistonRod
+let thighPiston = collapse patellaOrigin pop
+
+// Two stacked rotary motors at the thigh
+let motor1 = ry motor1Angle thighOrigin
+let motor2 = tz 0.04 thighOrigin |> ry motor2Angle
+
+// Motor 1: crank -> ball joint -> rod -> ball joint -> foot
+tx 0.08 motor1
+rxyz pop
+tz 0.85 pop
+rxyz pop
+collapse footAttachRight pop
+
+// Motor 2: crank -> ball joint -> rod -> ball joint -> foot
+tx 0.08 motor2
+rxyz pop
+tz 0.85 pop
+rxyz pop
+collapse footAttachLeft pop
+
+solve ()
+let cam = tx 0.5 origin |> tz 0.5 |> ty 0.2
+show legOrigin cam [kneePitch; motor1Angle; motor2Angle]
+
+// Mesh attachments (reusing existing meshes where applicable)
+mesh "/assets/foot.gltf" legOrigin
+mesh "/assets/pitch_roll.gltf" roll_op
+mesh "/assets/calf.gltf" pitch_op
+mesh "/assets/patella.gltf" patellaOrigin
+mesh "/assets/transfer.gltf" transferOrigin
+mesh "/assets/thigh.gltf" thighOrigin
+mesh "/assets/thigh_r.gltf" thighOrigin
+mesh "/assets/piston_crown.gltf" thighPistonStart
+mesh "/assets/piston_skirt.gltf" thighPistonRod
+show legOrigin cam [kneePitch; motor1Angle; motor2Angle]

@@ -92,14 +92,20 @@ let angle2 = 0
 let diam1 = 0.035
 let diam2 = 0.03
 
+let reaction1 = ?
+let reaction2 = ?
+
 let m1 = ty (-diam1) newOrigin |> fork (rz PI >> rx (PI/2) >> mesh "/assets/dc12.gltf") (ry angle1)
 let m2 = tz (-diam1) newOrigin |> fork (rz PI >> mesh "/assets/dc12.gltf") (rz angle2)
+
+m1 |> active[reaction1]
+m2 |> active[reaction2]
 
 m1 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
 m2 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
 
 // m1 chain
-m1 |> ty diam1 |> tz diam2 |> rzfree |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2) 
+m1 |> ty diam1 |> tz diam2 |> rzfree |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
 
 let endchain1 = pop |> rxfree |> tx (-diam2)
 
@@ -110,9 +116,48 @@ let endchain2 = pop |> ty (-diam1) |> ryfree
 collapse endchain1 endchain2
 
 // arm
-pop |> rx (-PI/2) |> mesh "/assets/arm.gltf"
+let arm_end = pop |> fork (rx (-PI/2) >> mesh "/assets/arm.gltf") (ry PI/4 >> tx 0.3)
+
+newOrigin |> txy |> tzfree |> fork (active [1.0]) (rxyz)
+
+collapse arm_end pop
 
 let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
+let angle1 = - PI /4
 show newOrigin cam2 [angle1; angle2]
 
+solve_load [angle1; angle2]
 
+printfn "## Reaction torques"
+printfn "The plots below show the reaction torque each motor must produce
+to counteract a 1 Nm load at the end of the arm, as a function of both motor angles."
+
+let torque_m1 = fun a1 a2 ->
+    let reaction1 = ?
+    let reaction2 = ?
+    let angle1 = a1
+    let angle2 = a2
+    solve ()
+    solve_load [angle1; angle2]
+    (a1, a2, reaction1)
+end
+
+let torque_m2 = fun a1 a2 ->
+    let reaction1 = ?
+    let reaction2 = ?
+    let angle1 = a1
+    let angle2 = a2
+    solve ()
+    solve_load [angle1; angle2]
+    (a1, a2, reaction2)
+end
+
+let angles = range -0.3 0.3 8
+
+printfn "**Motor 1 reaction torque:**"
+let row1 = fun a1 -> map (torque_m1 a1) angles end
+map row1 angles |> plot
+
+printfn "**Motor 2 reaction torque:**"
+let row2 = fun a1 -> map (torque_m2 a1) angles end
+map row2 angles |> plot
