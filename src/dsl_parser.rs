@@ -844,11 +844,11 @@ mod tests {
         // End-to-end: 1 + 2 * 3 should equal 7, not 9
         let source = "let r = 1 + 2 * 3";
         let program = parse(source).unwrap();
-        let (_sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        let _sections = crate::evaluator::eval_to_sections(&program).unwrap();
         // Check with printfn: 10 - 2 * 3 = 4
         let source = "let r = 10 - 2 * 3\nprintfn r";
         let program = parse(source).unwrap();
-        let (sections, _) = crate::evaluator::eval_to_sections(&program).unwrap();
+        let sections = crate::evaluator::eval_to_sections(&program).unwrap();
         if let crate::output::OutputSection::Text { content, .. } = &sections[0] {
             let val: f64 = content.parse().unwrap();
             assert!((val - 4.0).abs() < 1e-9, "10 - 2 * 3 should be 4, got {val}");

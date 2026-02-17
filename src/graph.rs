@@ -383,6 +383,26 @@ impl GraphBuilder {
         self.push(Op::Cos, vec![a], DType::Scalar)
     }
 
+    pub fn sqrt(&mut self, a: ExprId) -> ExprId {
+        self.push(Op::Sqrt, vec![a], DType::Scalar)
+    }
+
+    pub fn abs(&mut self, a: ExprId) -> ExprId {
+        self.push(Op::Abs, vec![a], DType::Scalar)
+    }
+
+    pub fn exp(&mut self, a: ExprId) -> ExprId {
+        self.push(Op::Exp, vec![a], DType::Scalar)
+    }
+
+    pub fn log(&mut self, a: ExprId) -> ExprId {
+        self.push(Op::Log, vec![a], DType::Scalar)
+    }
+
+    pub fn atan2(&mut self, y: ExprId, x: ExprId) -> ExprId {
+        self.push(Op::Atan2, vec![y, x], DType::Scalar)
+    }
+
     // === Vector3 ===
 
     pub fn vec3(&mut self, x: ExprId, y: ExprId, z: ExprId) -> ExprId {

@@ -3,8 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
+    extract::State,
     response::{IntoResponse, Json},
     routing::{get, post},
     Router,
@@ -12,18 +11,16 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar};
 use rand::Rng;
 use serde::Deserialize;
-use serde_json::json;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_sections;
-use pointer_mk14::output::{ModelSnapshot, OutputSection, RuntimeConfig};
+use pointer_mk14::output::OutputSection;
 
 struct Session {
     sections: Vec<OutputSection>,
-    model_snapshots: HashMap<usize, ModelSnapshot>,
     last_active: Instant,
 }
 
@@ -31,7 +28,6 @@ impl Session {
     fn new() -> Self {
         Self {
             sections: Vec::new(),
-            model_snapshots: HashMap::new(),
             last_active: Instant::now(),
         }
     }
@@ -60,7 +56,7 @@ fn session_cookie(jar: CookieJar, sid: &str, is_new: bool) -> CookieJar {
     }
 }
 
-fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnapshot>) {
+fn compile_source(source: &str) -> Vec<OutputSection> {
     let program = match dsl_parser::parse(source) {
         Ok(p) => p,
         Err(errors) => {
@@ -69,25 +65,19 @@ fn compile_source(source: &str) -> (Vec<OutputSection>, HashMap<usize, ModelSnap
                 .map(|e| format!("{}: {}", e.position, e.message))
                 .collect::<Vec<_>>()
                 .join("\n");
-            return (
-                vec![OutputSection::Text {
-                    content: format!("Parse errors:\n{}", msg),
-                    verbose: false,
-                }],
-                HashMap::new(),
-            );
+            return vec![OutputSection::Text {
+                content: format!("Parse errors:\n{}", msg),
+                verbose: false,
+            }];
         }
     };
 
     match eval_to_sections(&program) {
-        Ok((sections, snapshots)) => (sections, snapshots),
-        Err(e) => (
-            vec![OutputSection::Text {
-                content: format!("Evaluation error: {}", e),
-                verbose: false,
-            }],
-            HashMap::new(),
-        ),
+        Ok(sections) => sections,
+        Err(e) => vec![OutputSection::Text {
+            content: format!("Evaluation error: {}", e),
+            verbose: false,
+        }],
     }
 }
 
@@ -120,39 +110,12 @@ async fn post_eval(
     Json(body): Json<EvalRequest>,
 ) -> impl IntoResponse {
     let (sid, is_new) = get_or_create_session_id(&jar);
-    let (new_sections, new_snapshots) = compile_source(&body.code);
+    let new_sections = compile_source(&body.code);
     let mut sessions = state.sessions.write().await;
     let session = sessions.entry(sid.clone()).or_insert_with(Session::new);
     session.sections = new_sections.clone();
-    session.model_snapshots = new_snapshots;
     session.last_active = Instant::now();
     (session_cookie(jar, &sid, is_new), Json(new_sections))
-}
-
-async fn post_model(
-    State(state): State<AppState>,
-    jar: CookieJar,
-    Path(model_id): Path<usize>,
-    Json(config): Json<RuntimeConfig>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let (sid, is_new) = get_or_create_session_id(&jar);
-    tracing::info!("POST /model/{} session={} config: {:?}", model_id, sid, config);
-    let sessions = state.sessions.read().await;
-    let session = sessions.get(&sid).ok_or(StatusCode::NOT_FOUND)?;
-    let snapshot = session.model_snapshots.get(&model_id).ok_or_else(|| {
-        tracing::error!("model {} not found for session {}", model_id, sid);
-        StatusCode::NOT_FOUND
-    })?;
-    let (nodes, variables, controls, meshes) =
-        pointer_mk14::output::resolve_with_config(snapshot, &config).map_err(|e| {
-            tracing::error!("resolve_with_config failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    tracing::info!("POST /model/{} -> {} nodes", model_id, nodes.len());
-    Ok((
-        session_cookie(jar, &sid, is_new),
-        Json(json!({ "nodes": nodes, "variables": variables, "controls": controls, "meshes": meshes })),
-    ))
 }
 
 const SESSION_TTL_SECS: u64 = 3600; // 1 hour
@@ -185,7 +148,6 @@ async fn main() {
     let app = Router::new()
         .route("/output", get(get_output))
         .route("/eval", post(post_eval))
-        .route("/model/:id", post(post_model))
         .layer(CorsLayer::permissive())
         .with_state(state)
         .fallback_service(ServeDir::new("static"));
