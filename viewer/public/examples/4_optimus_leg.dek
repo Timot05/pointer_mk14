@@ -1,3 +1,10 @@
+printfn "# Tesla Optimus Leg"
+
+printfn "The Tesla Optimus robot uses linear actuators (pistons) to drive its leg joints.
+Below is a kinematic model of the leg mechanism."
+
+printfn "![Tesla Optimus](/assets/optimus_leg.jpg)"
+
 let legOrigin = tx 0.0 origin
 
 // Define free variables
@@ -70,7 +77,7 @@ ryfree thighPistonRod
 let thighPiston = collapse patellaOrigin pop
 
 solve ()
-let cam = tx 0.5 origin |> tz 0.5 |> ty 0.2
+let cam = ty 1.5 origin |> tz 1.6 |> tx 0.2
 show legOrigin cam [kneePitch; footPitch; footRoll]
 
 // Mesh attachments

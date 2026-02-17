@@ -1,6 +1,6 @@
-printfn "# What is Dekal?"
+printfn "# How Dek Works"
 
-printfn "Let's start by understanding how Dekal differs from conventional constraint solvers."
+printfn "Let's understand how Dekal differs from conventional constraint solvers."
 
 printfn "In a conventional solver, one starts by defining a feature which is free to move in all degrees of freedom and one later adds a set of constraints to define it's fixed position. One might call this an 'explicit' constraint solver."
 
@@ -35,4 +35,4 @@ solve ()
 let xyCam = tx 0.3 origin |> tz 0.3 |> ty 0.1
 show xyOrigin xyCam []
 
-printfn "**Why is this better** than conventional solvers you might ask? Load the next example, **2 slider crank**, to see three concrete benefits of this approach."
+printfn "**Why is this better** than conventional solvers you might ask? Load the **slider crank** example to see three concrete benefits of this approach."

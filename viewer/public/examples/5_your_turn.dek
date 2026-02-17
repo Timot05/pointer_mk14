@@ -1,0 +1,26 @@
+printfn "# Your Turn"
+
+printfn "Try writing your own mechanism in the editor on the left. Here are some ideas to get you started:"
+
+printfn "**Simple linkage:**
+```
+let base = tx 0.0 origin
+
+// A crank arm rotating freely
+let crank = rzfree base |> ty 0.5
+
+// A connecting rod
+let rod = rzfree crank |> ty 0.5
+
+// Pin the end to a slider
+let slider = txfree base |> ty 1.0
+collapse rod slider
+
+solve ()
+let cam = tz 2 origin |> ty 0.5
+show base cam []
+```"
+
+printfn "Press **Shift+Enter** to evaluate your code. Click and drag on variable values to interact with your mechanism.
+
+Check out the **Help** section in the top navigation bar for a full overview of the language features."
