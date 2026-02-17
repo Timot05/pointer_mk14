@@ -8,6 +8,7 @@
     import Selectable from './Selectable.svelte'
     import AssemblyInstances from './AssemblyInstances.svelte'
     import DslMeshInstances from './DslMeshInstances.svelte'
+    import InlineGeometry from './InlineGeometry.svelte'
     import { selectedElement } from '../stores/selectedElementStore';
     import { selectedPointId } from '../stores/selectedPointStore';
     import { threeToCadPos, threeToCadQuat, cadToThreePos, toScalarLast, cadToThreeQuat, getLocationFromCadOrigin } from '../utils/coordinateUtils.js'
@@ -30,6 +31,7 @@
     export let onNodeClick = (node) => {}
     export let selectedNodeIds = new Set()
     export let dslMeshes = []
+    export let dslGeometries = []
     export let cameraPosition = sharedCameraPosition
     export let cameraTarget = sharedCameraTarget
     export let showNames = false
@@ -665,6 +667,14 @@
         .map(node => node.transform)}
     {#if tfms.length > 0}
         <DslMeshInstances {url} transforms={tfms} />
+    {/if}
+{/each}
+
+<!-- DSL Inline Geometries (SDF shapes meshed server-side) -->
+{#each dslGeometries as geom}
+    {@const node = nodeMap.get(geom.node_id)}
+    {#if node}
+        <InlineGeometry vertices={geom.vertices} triangles={geom.triangles} transform={node.transform} />
     {/if}
 {/each}
 

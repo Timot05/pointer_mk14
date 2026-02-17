@@ -17,6 +17,8 @@ pub enum OutputSection {
         controls: Vec<ModelVariable>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         meshes: Vec<MeshAttachmentOutput>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        geometries: Vec<InlineGeometryOutput>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<NodeTransform>,
     },
@@ -89,5 +91,12 @@ pub struct NodeVariable {
 #[derive(Clone, Debug, Serialize)]
 pub struct MeshAttachmentOutput {
     pub url: String,
+    pub node_id: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InlineGeometryOutput {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
     pub node_id: usize,
 }

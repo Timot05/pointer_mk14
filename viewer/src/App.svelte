@@ -43,7 +43,7 @@
 
     type OutputSection =
         | { type: 'text'; content: string; verbose?: boolean }
-        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[]; camera?: NodeTransform }
+        | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[]; geometries?: { vertices: number[][]; triangles: number[][]; node_id: number }[]; camera?: NodeTransform }
         | { type: 'plot'; points: [number, number][]; labels?: string[] }
         | { type: 'plot3d'; points: [number, number, number][]; labels?: string[] }
         | { type: 'surface3d'; rows: [number, number, number][][]; labels?: string[] }
@@ -421,7 +421,7 @@
                     {/if}
                     <div class="viewer-block">
                         <ThrelteViewer
-                            compiledModel={{ nodes: section.nodes, variables: section.variables, meshes: section.meshes || [] }}
+                            compiledModel={{ nodes: section.nodes, variables: section.variables, meshes: section.meshes || [], geometries: section.geometries || [] }}
                             camera={section.camera}
                             onNodeHover={(node) => {
                                 highlightSpans = node.spans?.length ? node.spans : null;

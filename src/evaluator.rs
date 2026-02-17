@@ -56,7 +56,7 @@ pub type Block = Program;
 
 use crate::graph::{ExprId, GraphBuilder, Graph, Value};
 use crate::graph_solver;
-use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable, MeshAttachmentOutput};
+use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable, MeshAttachmentOutput, InlineGeometryOutput};
 use std::{collections::HashMap, rc::Rc, fmt};
 
 // Runtime value types
@@ -90,6 +90,18 @@ pub enum RtValue {
     Tuple(Vec<RtValue>),
     Str(String),
     Unit,
+    Shape(SdfTree),
+}
+
+/// Feature-independent SDF shape tree. Converted to fidget Tree only at mesh time.
+#[derive(Clone, Debug)]
+pub enum SdfTree {
+    Sphere(f64),
+    Cube(f64),
+    Cylinder(f64, f64),  // radius, height
+    Union(Box<SdfTree>, Box<SdfTree>),
+    Intersection(Box<SdfTree>, Box<SdfTree>),
+    Difference(Box<SdfTree>, Box<SdfTree>),
 }
 
 impl fmt::Debug for RtValue {
@@ -103,6 +115,7 @@ impl fmt::Debug for RtValue {
             RtValue::Tuple(items) => write!(f, "Tuple(len={})", items.len()),
             RtValue::Str(s) => write!(f, "Str({:?})", s),
             RtValue::Unit => write!(f, "Unit"),
+            RtValue::Shape(tree) => write!(f, "Shape({:?})", tree),
         }
     }
 }
@@ -149,6 +162,14 @@ pub struct MeshAttachment {
     pub pose_id: ExprId,
 }
 
+// Inline geometry data (SDF shapes meshed in the DSL)
+#[derive(Clone, Debug)]
+pub struct InlineGeometryData {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+    pub pose_id: ExprId,
+}
+
 // Context for the evaluator
 pub struct Ctx {
     pub env: HashMap<String, RtValue>,
@@ -162,6 +183,7 @@ pub struct Ctx {
     pub next_model_id: usize,
     pub model_snapshots: HashMap<usize, GraphModelSnapshot>,
     pub mesh_attachments: Vec<MeshAttachment>,
+    pub inline_geometries: Vec<InlineGeometryData>,
 }
 
 impl Ctx {
@@ -178,6 +200,7 @@ impl Ctx {
             next_model_id: 0,
             model_snapshots: HashMap::new(),
             mesh_attachments: Vec::new(),
+            inline_geometries: Vec::new(),
         }
     }
 
@@ -231,7 +254,7 @@ fn as_pose(v: RtValue, what: &str) -> Result<ExprId, String> {
 }
 
 /// Like as_pose but auto-promotes Rotation → Transform via RotToTransform.
-fn as_pose_auto(ctx: &mut Ctx, v: RtValue, what: &str) -> Result<ExprId, String> {
+pub fn as_pose_auto(ctx: &mut Ctx, v: RtValue, what: &str) -> Result<ExprId, String> {
     match v {
         RtValue::Pose(id) => Ok(id),
         RtValue::Rotation(rot_id) => Ok(ctx.graph.rot_to_transform(rot_id)),
@@ -1070,6 +1093,7 @@ fn format_value(value: &RtValue) -> String {
         }
         RtValue::Str(s) => s.clone(),
         RtValue::Unit => "()".into(),
+        RtValue::Shape(_) => "<shape>".into(),
     }
 }
 
@@ -1440,12 +1464,23 @@ fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls
         })
     }).collect();
 
+    let geometries: Vec<InlineGeometryOutput> = ctx.inline_geometries.iter().filter_map(|ig| {
+        ctx.pose_to_knode.get(&ig.pose_id.0).map(|&knode_idx| {
+            InlineGeometryOutput {
+                vertices: ig.vertices.clone(),
+                triangles: ig.triangles.clone(),
+                node_id: knode_idx,
+            }
+        })
+    }).collect();
+
     ctx.sections.push(OutputSection::Model {
         id,
         nodes: model_nodes,
         variables: model_variables,
         controls: control_vars,
         meshes,
+        geometries,
         camera,
     });
 
@@ -1491,6 +1526,75 @@ fn builtin_show() -> RtValue {
 // =========================================================================
 // Initial context and public API
 // =========================================================================
+
+fn register_sdf_builtins(ctx: &mut Ctx) {
+    ctx.env.insert("sphere".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
+        let r = match &arg {
+            RtValue::Scalar(_, Some(v), _) => *v,
+            _ => return Err("sphere: argument must be a known scalar (radius)".into()),
+        };
+        Ok(RtValue::Shape(SdfTree::Sphere(r)))
+    })));
+
+    ctx.env.insert("cube".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
+        let s = match &arg {
+            RtValue::Scalar(_, Some(v), _) => *v,
+            _ => return Err("cube: argument must be a known scalar (side length)".into()),
+        };
+        Ok(RtValue::Shape(SdfTree::Cube(s)))
+    })));
+
+    // cylinder r h → Shape
+    ctx.env.insert("cylinder".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
+        let r = match &arg {
+            RtValue::Scalar(_, Some(v), _) => *v,
+            _ => return Err("cylinder: first argument must be a known scalar (radius)".into()),
+        };
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, arg2| {
+            let h = match &arg2 {
+                RtValue::Scalar(_, Some(v), _) => *v,
+                _ => return Err("cylinder: second argument must be a known scalar (height)".into()),
+            };
+            Ok(RtValue::Shape(SdfTree::Cylinder(r, h)))
+        })))
+    })));
+
+    ctx.env.insert("union".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, a| {
+        let RtValue::Shape(a_tree) = a else {
+            return Err("union: first argument must be a Shape".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, b| {
+            let RtValue::Shape(b_tree) = b else {
+                return Err("union: second argument must be a Shape".into());
+            };
+            Ok(RtValue::Shape(SdfTree::Union(Box::new(a_tree.clone()), Box::new(b_tree))))
+        })))
+    })));
+
+    ctx.env.insert("intersection".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, a| {
+        let RtValue::Shape(a_tree) = a else {
+            return Err("intersection: first argument must be a Shape".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, b| {
+            let RtValue::Shape(b_tree) = b else {
+                return Err("intersection: second argument must be a Shape".into());
+            };
+            Ok(RtValue::Shape(SdfTree::Intersection(Box::new(a_tree.clone()), Box::new(b_tree))))
+        })))
+    })));
+
+    ctx.env.insert("difference".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, a| {
+        let RtValue::Shape(a_tree) = a else {
+            return Err("difference: first argument must be a Shape".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, b| {
+            let RtValue::Shape(b_tree) = b else {
+                return Err("difference: second argument must be a Shape".into());
+            };
+            Ok(RtValue::Shape(SdfTree::Difference(Box::new(a_tree.clone()), Box::new(b_tree))))
+        })))
+    })));
+}
 
 fn builtin_binop(op: InfixOp) -> RtValue {
     RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, a| {
@@ -1664,6 +1768,11 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("animate".into(), builtin_stub("animate"));
     ctx.env.insert("plot".into(), builtin_plot());
     ctx.env.insert("range".into(), builtin_range());
+
+    register_sdf_builtins(&mut ctx);
+
+    #[cfg(any(feature = "server", feature = "wasm"))]
+    crate::sdf::register_geometry_builtin(&mut ctx);
 
     ctx
 }

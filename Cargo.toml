@@ -22,8 +22,9 @@ server = [
     "dep:petgraph",
     "dep:rand",
     "dep:tap",
+    "dep:fidget",
 ]
-wasm = ["dep:wasm-bindgen", "dep:serde-wasm-bindgen"]
+wasm = ["dep:wasm-bindgen", "dep:serde-wasm-bindgen", "dep:fidget"]
 
 [dependencies]
 glam = "0.25"
@@ -50,6 +51,7 @@ crossterm = { version = "0.27", optional = true }
 petgraph = { version = "0.6", optional = true }
 rand = { version = "0.9.2", optional = true }
 tap = { version = "1.0", optional = true }
+fidget = { path = "vendor/fidget/fidget", default-features = false, features = ["mesh"], optional = true }
 
 # WASM-only deps
 wasm-bindgen = { version = "0.2", optional = true }

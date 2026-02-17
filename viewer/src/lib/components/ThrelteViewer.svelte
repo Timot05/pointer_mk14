@@ -4,7 +4,7 @@
     import { writable } from 'svelte/store'
     import { cadToThreePos } from '../utils/coordinateUtils.js'
 
-    export let compiledModel: { nodes: any[]; variables: any[]; meshes?: any[] } = { nodes: [], variables: [], meshes: [] }
+    export let compiledModel: { nodes: any[]; variables: any[]; meshes?: any[]; geometries?: any[] } = { nodes: [], variables: [], meshes: [], geometries: [] }
     export let camera: { pos: number[]; quat: number[] } | undefined = undefined
     export let onNodeHover: (node: any) => void = () => {}
     export let onNodeHoverEnd: () => void = () => {}
@@ -45,6 +45,7 @@
             {onNodeClick}
             {selectedNodeIds}
             dslMeshes={compiledModel.meshes || []}
+            dslGeometries={compiledModel.geometries || []}
         />
     </Canvas>
 </div>
