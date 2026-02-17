@@ -1,0 +1,38 @@
+printfn "# 1X NEO Belt-Driven Actuator"
+
+printfn "A simplified model of the belt-driven joint actuator from the 1X NEO robot.
+A motor with a large pulley drives a smaller output pulley through a belt.
+The belt ratio amplifies torque at the output joint which drives the limb."
+
+// -- parameters --
+let motor_angle = 0.0
+let belt_ratio = 3.0
+let pulley_distance = 0.5
+
+// -- motor side --
+// motor sits at the origin, rotates around Z
+let motor = rz motor_angle origin
+
+// motor pulley (large)
+geometry (cylinder 0.25 0.08) motor
+
+// -- output side --
+// the output pulley is offset along X from the origin
+// it rotates at motor_angle * belt_ratio (belt reduction)
+let output_axis = tx pulley_distance origin
+let output = rz (motor_angle * belt_ratio) output_axis
+
+// output pulley (small)
+geometry (cylinder 0.1 0.08) output
+
+// -- output link (limb segment) --
+// a link extending from the output joint
+let limb_end = ty 0.8 output
+geometry (cylinder 0.04 0.8) (ty 0.4 output)
+
+// bracket housing connecting the two axes (static)
+geometry (cube 0.12) (tx (pulley_distance * 0.5) (ty 0.04 origin))
+geometry (cube 0.12) (tx (pulley_distance * 0.5) (ty (0.0 - 0.04) origin))
+
+let cam = tx 0.3 origin |> tz 2.0 |> ty 0.5
+show origin cam [motor_angle]

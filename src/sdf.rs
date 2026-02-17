@@ -85,7 +85,7 @@ pub fn register_geometry_builtin(ctx: &mut Ctx) {
         };
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, pose_arg| {
             let pose_id = as_pose_auto(ctx, pose_arg, "geometry pose")?;
-            let (vertices, triangles) = mesh_sdf(&sdf, 6)?;
+            let (vertices, triangles) = mesh_sdf(&sdf, 8)?;
             ctx.inline_geometries.push(InlineGeometryData {
                 vertices,
                 triangles,

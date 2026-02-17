@@ -1,0 +1,39 @@
+let l_idler_r = 0.1
+let s_idler_r = l_idler_r/2
+let motor_r = 0.2
+
+let l_idler_p = ?
+let s_idler_p = ?
+let motor_p = 0
+
+collapse (l_idler_r * l_idler_p) (s_idler_r * s_idler_p)
+
+collapse (l_idler_r * l_idler_p) (motor_r * motor_p)
+
+// tangent spacing
+let d_motor_lidler = motor_r + l_idler_r
+let d_lidler_sidler = l_idler_r + s_idler_r
+
+// positions along X, tangent to each other
+let motor_pos = origin
+let l_idler_pos = tx d_motor_lidler origin
+let s_idler_pos = tx (d_motor_lidler + d_lidler_sidler) origin
+
+// rotating nodes with arms
+let motor_rot = rz motor_p motor_pos
+let l_idler_rot = rz l_idler_p l_idler_pos
+let s_idler_rot = rz s_idler_p s_idler_pos
+
+ty 0.1 motor_rot
+ty 0.1 l_idler_rot
+ty 0.1 s_idler_rot
+
+// pulley cylinders attached to the rotating nodes, tilted to rotation plane
+let half_pi = PI / 2
+geometry (cylinder motor_r 0.05) (rx half_pi motor_rot)
+geometry (cylinder l_idler_r 0.05) (rx half_pi l_idler_rot)
+geometry (cylinder s_idler_r 0.05) (rx half_pi s_idler_rot)
+
+solve ()
+
+show origin origin [motor_p]
