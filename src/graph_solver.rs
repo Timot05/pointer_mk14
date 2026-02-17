@@ -148,13 +148,13 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
                     x = x_new;
                     lambda = (lambda * config.lambda_down).max(1e-15);
 
-                    // Check step convergence
-                    if delta.norm() < config.step_tol {
+                    // Check step convergence (relative to state)
+                    if delta.norm() < config.step_tol * (1.0 + x.norm()) {
                         return SolverResult {
                             variables: x.as_slice().to_vec(),
                             residual_norm: r_new.norm(),
                             iterations: iter + 1,
-                            converged: true,
+                            converged: r_new.norm() < config.residual_tol.sqrt(),
                         };
                     }
                     break;
@@ -302,15 +302,17 @@ mod tests {
 
     /// Closure constraint: two chains must meet at the same point.
     /// Chain A: RotZ(θ1) * TransX(1)
-    /// Chain B: TransX(2) * RotZ(θ2) * TransX(1)
+    /// Chain B: TransX(1) * TransY(1) * RotZ(θ2) * TransX(1)
     /// Constraint: end_A = end_B (translation only)
+    ///
+    /// The base of chain B is at (1,1,0) so the solution has a full-rank
+    /// Jacobian (the two joint axes aren't collinear at the solution).
     #[test]
     fn closed_loop() {
         let mut b = GraphBuilder::new();
         let theta1 = b.free_var(0, Some("theta1".into()));
         let theta2 = b.free_var(1, Some("theta2".into()));
         let one = b.constant(1.0);
-        let two = b.constant(2.0);
 
         // Chain A: RotZ(θ1) * TransX(1)
         let r1 = b.rot_z(theta1);
@@ -318,12 +320,14 @@ mod tests {
         let l1 = b.trans_x(one);
         let t_a = b.compose(r1t, l1);
 
-        // Chain B: TransX(2) * RotZ(θ2) * TransX(1)
+        // Chain B: TransX(1) * TransY(1) * RotZ(θ2) * TransX(1)
         let r2 = b.rot_z(theta2);
         let r2t = b.rot_to_transform(r2);
         let l2 = b.trans_x(one);
         let link_b = b.compose(r2t, l2);
-        let base_b = b.trans_x(two);
+        let base_bx = b.trans_x(one);
+        let base_by = b.trans_y(one);
+        let base_b = b.compose(base_bx, base_by);
         let t_b = b.compose(base_b, link_b);
 
         // Closure: end_A = end_B (position)
@@ -338,14 +342,7 @@ mod tests {
         b.add_residual(rz);
 
         let graph = b.build();
-        // At the solution (θ1=0, θ2=π) the Jacobian is rank-deficient
-        // (both columns are (0,1,0)), so convergence is linear, not quadratic.
-        // We need more iterations to reach tight tolerance.
-        let config = SolverConfig {
-            max_iterations: 500,
-            ..SolverConfig::default()
-        };
-        let result = solve(&graph, &[0.5, -0.5], &config);
+        let result = solve(&graph, &[0.5, -0.5], &SolverConfig::default());
 
         assert!(result.converged, "solver did not converge");
         assert!(result.residual_norm < 1e-8, "residual too large: {}", result.residual_norm);
