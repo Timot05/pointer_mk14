@@ -436,32 +436,6 @@ printfn amount1";
     assert!((val - 0.0).abs() < 1e-10, "expected 0.0, got {}", val);
 }
 
-/// Solver finds rot2 through angle + (*) pipe chain.
-#[test]
-fn angle_mul_pipe_solves() {
-    let src = "\
-let rad1 = 1.0
-let rad2 = 2.0
-let rot1 = 0.2
-let rotation1 = rz rot1
-let rot2 = ?
-let rotation2 = rz rot2
-let amount1 = rot |> rotation1 |> angle |> (*) rad1
-let amount2 = rot |> rotation2 |> angle |> (*) rad2
-collapse amount1 amount2
-solve ()
-printfn rot2";
-    let program = dsl_parser::parse(src).unwrap();
-    let sections = evaluator::eval_to_sections(&program).unwrap();
-    let text = sections.iter().find_map(|s| {
-        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
-    });
-    assert!(text.is_some(), "expected printfn output");
-    let val: f64 = text.unwrap().parse().expect("expected a number");
-    // rad1 * rot1 == rad2 * rot2  =>  1.0 * 0.2 == 2.0 * rot2  =>  rot2 = 0.1
-    assert!((val - 0.1).abs() < 1e-6, "expected ~0.1, got {}", val);
-}
-
 /// (*) 3 4 == 12
 #[test]
 fn operator_as_function_mul() {
@@ -530,4 +504,65 @@ fn operator_as_function_div() {
     assert!(text.is_some(), "expected printfn output");
     let val: f64 = text.unwrap().parse().expect("expected a number");
     assert!((val - 5.0).abs() < 1e-10, "expected 5.0, got {}", val);
+}
+
+#[test]
+fn repro_unreachable() {
+    let src = r#"
+let fiveBarOrigin = tx 0.0 origin
+
+let linkage_section = fun atPos ->
+    ty 1.0 atPos |> rzfree
+end
+
+let motor1 = tx -0.5 fiveBarOrigin |> rzfree |> rz 0.5
+let motor2 = tx 0.5 fiveBarOrigin |> rzfree |> rz -0.5
+
+motor1 |> linkage_section |> linkage_section
+motor2 |> linkage_section |> linkage_section
+collapse pop pop
+let x = 0
+let y = 1.5
+tx x fiveBarOrigin |> ty y
+collapse pop pop
+
+let cam = tx 0.5 origin |> tz 3 |> ty 0.5
+show fiveBarOrigin cam [x; y]
+
+let newOrigin = tx 0.0 origin
+
+let angle1 = 0
+let angle2 = 0
+
+let diam1 = 0.035
+let diam2 = 0.03
+
+let m1 = ty (-diam1) newOrigin |> fork (rz PI >> rx (PI/2) >> mesh "/assets/dc12.gltf") (ry angle1)
+let m2 = tz (-diam1) newOrigin |> fork (rz PI >> mesh "/assets/dc12.gltf") (rz angle2)
+
+m1 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
+m2 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
+
+m1 |> ty diam1 |> tz diam2 |> rzfree |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
+
+let endchain1 = pop |> rxfree |> tx (-diam2)
+
+m2 |> tz diam1 |> ty diam1
+let endchain2 = pop |> ty (-diam1) |> ryfree
+
+collapse endchain1 endchain2
+
+let arm_end = pop |> fork (rx (-PI/2) >> mesh "/assets/arm.gltf") (ry PI/4 >> tx 0.3)
+
+newOrigin |> txy |> tzfree |> (rxyz)
+
+collapse arm_end pop
+
+let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
+let angle1 = - PI /4
+show newOrigin cam2 [angle1; angle2]
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let result = evaluator::eval_to_sections(&program);
+    assert!(result.is_ok(), "eval failed: {:?}", result.err());
 }

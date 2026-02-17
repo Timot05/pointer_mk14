@@ -56,7 +56,7 @@ pub type Block = Program;
 
 use crate::graph::{ExprId, GraphBuilder, Graph, Value};
 use crate::graph_solver;
-use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable};
+use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable, MeshAttachmentOutput};
 use std::{collections::HashMap, rc::Rc, fmt};
 
 // Runtime value types
@@ -142,6 +142,13 @@ pub struct GraphModelSnapshot {
     pub control_eids: Vec<ExprId>,
 }
 
+// Mesh attachment (URL bound to a kinematic pose node)
+#[derive(Clone, Debug)]
+pub struct MeshAttachment {
+    pub url: String,
+    pub pose_id: ExprId,
+}
+
 // Context for the evaluator
 pub struct Ctx {
     pub env: HashMap<String, RtValue>,
@@ -154,6 +161,7 @@ pub struct Ctx {
     pub solved: Option<SolvedState>,
     pub next_model_id: usize,
     pub model_snapshots: HashMap<usize, GraphModelSnapshot>,
+    pub mesh_attachments: Vec<MeshAttachment>,
 }
 
 impl Ctx {
@@ -169,6 +177,7 @@ impl Ctx {
             solved: None,
             next_model_id: 0,
             model_snapshots: HashMap::new(),
+            mesh_attachments: Vec::new(),
         }
     }
 
@@ -1253,7 +1262,7 @@ fn builtin_stub(name: &'static str) -> RtValue {
 
 fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
     let graph = ctx.graph.clone().build();
-    let initial = vec![0.01; graph.free_vars.len()];
+    let initial = vec![0.0; graph.free_vars.len()];
     let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
     if !result.converged {
         return Err(format!("solver did not converge (residual: {:.2e})", result.residual_norm));
@@ -1352,15 +1361,28 @@ fn build_model_nodes(
     (model_nodes, model_variables)
 }
 
+fn builtin_mesh() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, url_arg: RtValue| {
+        let url = match url_arg {
+            RtValue::Str(s) => s,
+            _ => return Err("mesh expects a string URL as first argument".into()),
+        };
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, pose: RtValue| {
+            let pose_id = as_pose_auto(ctx, pose.clone(), "mesh second argument")?;
+            ctx.mesh_attachments.push(MeshAttachment {
+                url: url.clone(),
+                pose_id,
+            });
+            Ok(pose)
+        })))
+    }))
+}
+
 fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls: Vec<RtValue>) -> Result<RtValue, String> {
-    // Auto-solve if not yet solved
-    if ctx.solved.is_none() {
-        do_solve(ctx)?;
-    }
+    // Always (re-)solve: the graph may have grown since the last solve
+    do_solve(ctx)?;
 
     let solved = ctx.solved.as_ref().unwrap();
-    // Build the current graph (which may have more nodes than the solved graph)
-    // and evaluate with solved vars. This handles camera/display nodes added after solve.
     let current_graph = ctx.graph.clone().build();
     let values = current_graph.eval(&solved.solved_vars);
 
@@ -1409,12 +1431,21 @@ fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls
         control_eids,
     });
 
+    let meshes: Vec<MeshAttachmentOutput> = ctx.mesh_attachments.iter().filter_map(|ma| {
+        ctx.pose_to_knode.get(&ma.pose_id.0).map(|&knode_idx| {
+            MeshAttachmentOutput {
+                url: ma.url.clone(),
+                node_id: knode_idx,
+            }
+        })
+    }).collect();
+
     ctx.sections.push(OutputSection::Model {
         id,
         nodes: model_nodes,
         variables: model_variables,
         controls: control_vars,
-        meshes: vec![],
+        meshes,
         camera,
     });
 
@@ -1523,7 +1554,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("passive".into(), builtin_stub("passive"));
     ctx.env.insert("active".into(), builtin_stub("active"));
     ctx.env.insert("collapse".into(), builtin_collapse());
-    ctx.env.insert("mesh".into(), builtin_stub("mesh"));
+    ctx.env.insert("mesh".into(), builtin_mesh());
     ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("sin".into(), builtin_sin());
     ctx.env.insert("cos".into(), builtin_cos());
