@@ -46,6 +46,10 @@
         const _on = operationNodes;
         invalidate();
     }
+
+    // Terminal operation nodes: not referenced as `previous` by any other node
+    $: parentIds = new Set([...positionNodes, ...operationNodes].map(n => n.previous).filter(id => id !== null));
+    $: terminalOpNodes = operationNodes.filter(n => !parentIds.has(n.id));
     
     // Enable interactivity
     interactivity();
@@ -1021,6 +1025,17 @@
             />
         </T.Group>
     {/if}
+{/each}
+
+<!-- Axis gizmos at terminal operation nodes -->
+{#each terminalOpNodes as node (node.id)}
+    {@const pos = cadToThreePos(node.transform.pos)}
+    {@const quat = cadToThreeQuat(toScalarLast(node.transform.quat))}
+    <T.Group position={pos} quaternion={quat} scale={[uniformScale, uniformScale, uniformScale]}>
+        <T.Mesh position={cadToThreePos([0.01, 0, 0])} geometry={sharedAxisBoxX} material={sharedAxisMatR} />
+        <T.Mesh position={cadToThreePos([0, 0.01, 0])} geometry={sharedAxisBoxY} material={sharedAxisMatG} />
+        <T.Mesh position={cadToThreePos([0, 0, 0.01])} geometry={sharedAxisBoxZ} material={sharedAxisMatB} />
+    </T.Group>
 {/each}
 
 <!-- Origin Axes -->

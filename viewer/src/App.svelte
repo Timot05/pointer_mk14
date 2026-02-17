@@ -7,7 +7,7 @@
     import SurfacePlot3D from './lib/components/SurfacePlot3D.svelte';
     import { marked } from 'marked';
     import { onMount, onDestroy } from 'svelte';
-    import { initWasm, wasmEvalCode, wasmResolveModel } from './lib/wasm';
+    import { initWasm, wasmEvalCode, wasmResolveModel, cancelPending } from './lib/wasm';
 
     let useWasm = false;
 
@@ -210,10 +210,13 @@
 
     let examples: { name: string; file: string }[] = [];
 
+    let scrollToTopOnEval = false;
+
     async function loadExample(file: string) {
         loadDropdownOpen = false;
         modelConfigs = {};
         configVersion = 0;
+        scrollToTopOnEval = true;
         try {
             const response = await fetch(`/examples/${file}`);
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -241,6 +244,10 @@
         animationFrame = {};
         animationRafId = {};
         animationLastTime = {};
+        // Cancel any in-flight WASM evaluation
+        if (useWasm && evaluating) {
+            await cancelPending();
+        }
         evaluating = true;
         spinnerFrame = 0;
         spinnerInterval = setInterval(() => { spinnerFrame = (spinnerFrame + 1) % spinnerChars.length; }, 80);
@@ -259,8 +266,10 @@
             }
             sections = data;
             // Auto-play animations
+            const savedScroll = mainEl ? mainEl.scrollTop : 0;
             requestAnimationFrame(() => {
-                if (mainEl) mainEl.scrollTop = 0;
+                if (mainEl) mainEl.scrollTop = scrollToTopOnEval ? 0 : savedScroll;
+                scrollToTopOnEval = false;
                 for (let idx = 0; idx < sections.length; idx++) {
                     const s = sections[idx];
                     if (s.type === 'animation' && s.frames.length > 1) {
@@ -269,6 +278,7 @@
                 }
             });
         } catch (error: any) {
+            if (error.message === 'cancelled') return;
             sections = [{ type: 'text', content: error.message || String(error) }];
         }
         if (spinnerInterval) { clearInterval(spinnerInterval); spinnerInterval = null; }

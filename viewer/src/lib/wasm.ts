@@ -2,8 +2,7 @@ let worker: Worker | null = null;
 let nextId = 0;
 const pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
 
-export function initWasm(): Promise<void> {
-    if (worker) return Promise.resolve();
+function spawnWorker(): Promise<void> {
     return new Promise((resolve, reject) => {
         const w = new Worker(new URL('./wasm-worker.ts', import.meta.url), { type: 'module' });
         const onFirstMessage = (e: MessageEvent) => {
@@ -17,6 +16,23 @@ export function initWasm(): Promise<void> {
         w.addEventListener('message', onFirstMessage);
         w.addEventListener('error', (e) => reject(e));
     });
+}
+
+export function initWasm(): Promise<void> {
+    if (worker) return Promise.resolve();
+    return spawnWorker();
+}
+
+export async function cancelPending(): Promise<void> {
+    if (worker) {
+        worker.terminate();
+        worker = null;
+    }
+    for (const [id, p] of pending) {
+        p.reject(new Error('cancelled'));
+    }
+    pending.clear();
+    await spawnWorker();
 }
 
 function onMessage(e: MessageEvent) {
