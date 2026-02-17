@@ -305,6 +305,7 @@ pub struct Graph {
 // ---------------------------------------------------------------------------
 
 /// Builder for constructing a `Graph` incrementally during tracing.
+#[derive(Clone)]
 pub struct GraphBuilder {
     nodes: Vec<Expr>,
     free_vars: Vec<ExprId>,

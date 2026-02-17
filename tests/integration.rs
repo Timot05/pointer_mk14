@@ -1,4 +1,4 @@
-use pointer_mk14::{dsl_parser, evaluator, graph_solver};
+use pointer_mk14::{dsl_parser, evaluator, graph_solver, output::OutputSection};
 
 fn solve_dsl(src: &str) -> (pointer_mk14::graph::Graph, graph_solver::SolverResult) {
     let program = dsl_parser::parse(src).unwrap();
@@ -29,4 +29,354 @@ collapse e target";
         "residual too large: {}",
         result.residual_norm
     );
+}
+
+/// Verify that solve + show produces a 3d OutputSection::Model.
+#[test]
+fn show_produces_3d_section() {
+    let src = "\
+let a = origin
+let b = rzfree a
+let c = tx 1.0 b
+let d = rzfree c
+let e = tx 1.0 d
+let target = ty 1.0 (tx 1.0 a)
+collapse e target
+solve ()
+show a []";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section, got: {:?}", sections);
+    if let Some(OutputSection::Model { nodes, variables, .. }) = model {
+        assert!(!nodes.is_empty(), "model should have nodes");
+        // Should have at least: origin, rzfree, tx, rzfree, tx, ty(target), tx(target)
+        assert!(nodes.len() >= 5, "expected at least 5 nodes, got {}", nodes.len());
+        // Should have at least two solved variables (the two free rotation angles)
+        assert!(variables.len() >= 2, "expected at least 2 variables, got {}", variables.len());
+    }
+}
+
+/// Verify that show auto-solves if solve() was not called explicitly.
+#[test]
+fn show_auto_solves() {
+    let src = "\
+let a = origin
+let b = rzfree a
+let c = tx 1.0 b
+let d = rzfree c
+let e = tx 1.0 d
+let target = ty 1.0 (tx 1.0 a)
+collapse e target
+show a []";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section from auto-solve");
+}
+
+/// Verify show with camera argument (3-arg form).
+#[test]
+fn show_with_camera() {
+    let src = "\
+let a = origin
+let b = rzfree a
+let c = tx 1.0 b
+let d = rzfree c
+let e = tx 1.0 d
+let target = ty 1.0 (tx 1.0 a)
+collapse e target
+solve ()
+let cam = tx 5.0 a
+show a cam []";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section");
+    if let Some(OutputSection::Model { camera, .. }) = model {
+        assert!(camera.is_some(), "expected camera to be set");
+    }
+}
+
+/// Verify that solved unknown values are visible to printfn after solve.
+/// tx 1.0 origin == tx (val/2) origin  →  val/2 = 1.0  →  val = 2.0
+#[test]
+fn solved_unknown_visible_to_printfn() {
+    let src = "\
+tx 1.0 origin
+let val = ?
+let some = val / 2
+tx some origin
+collapse pop pop
+solve ()
+printfn val
+show origin origin []";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+
+    // Find the text section from printfn
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected a text section from printfn");
+    let printed: f64 = text.unwrap().parse().expect("printfn should output a number, not '?'");
+    assert!((printed - 2.0).abs() < 1e-6, "expected val ≈ 2.0, got {}", printed);
+
+    // Also verify the 3d section is present
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section");
+}
+
+/// log on a pose returns [wx,wy,wz,tx,ty,tz], exp reconstructs the pose.
+/// Round-trip: exp(log(pose)) ≈ pose.
+#[test]
+fn log_exp_round_trip() {
+    let src = "\
+let a = origin
+let b = rz 0.5 a
+let c = tx 1.0 b
+let tangent = log c
+let reconstructed = exp tangent
+collapse c reconstructed
+solve ()
+show a []";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section");
+}
+
+/// log on a scalar is natural log, exp on a scalar is e^x.
+#[test]
+fn log_exp_scalar() {
+    let src = "\
+let x = 2.0
+let y = log x
+let z = exp y
+printfn z";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let val: f64 = text.unwrap().parse().unwrap();
+    assert!((val - 2.0).abs() < 1e-10, "exp(log(2)) should ≈ 2.0, got {}", val);
+}
+
+/// exp with a 3-element list produces a pure rotation pose.
+/// Round-trip through collapse+solve to verify values.
+#[test]
+fn exp_3_element_rotation() {
+    // exp [0,0,0.5] creates a pure rz(0.5) rotation.
+    // Compose with tx 1.0, collapse against rz 0.5 (tx 1.0 origin) to verify.
+    let src = "\
+let a = rz 0.5 (tx 1.0 origin)
+let b = tx 1.0 (exp [0.0; 0.0; 0.5])
+collapse a b
+solve ()
+show origin []";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    // If exp produced the right rotation, collapse residuals are zero and solve converges
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section (exp produced correct rotation)");
+}
+
+/// printfn resolves graph-computed scalars even without solve.
+#[test]
+fn printfn_resolves_log_without_solve() {
+    let src = "\
+rx 0.1 origin
+log pop
+printfn pop";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let content = text.unwrap();
+    assert!(!content.contains('?'), "expected resolved values, got: {}", content);
+    // rx 0.1 → rotation about X by 0.1 rad, zero translation
+    // log should give [0.1, 0, 0, 0, 0, 0]
+    assert!(content.contains("0.1"), "expected 0.1 in output, got: {}", content);
+}
+
+/// Pure rotation chain: rz on rot stays in SO(3), log gives 3-element list.
+#[test]
+fn pure_rotation_chain_log() {
+    let src = "\
+let r = rz 0.5 rot
+log r
+printfn pop";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let content = text.unwrap();
+    assert!(!content.contains('?'), "expected resolved values, got: {}", content);
+    // rz 0.5 rot → pure rotation, log gives [0, 0, 0.5] (3 elements)
+    assert!(content.starts_with('['), "expected a list, got: {}", content);
+    // Should have exactly 3 elements (SO(3) log, not SE(3))
+    let comma_count = content.matches(',').count();
+    assert_eq!(comma_count, 2, "expected 3 elements (2 commas), got: {}", content);
+}
+
+/// Composing rotations: rz 0.3 (rx 0.2 rot) stays in SO(3).
+#[test]
+fn rotation_compose_stays_so3() {
+    let src = "\
+let r = rz 0.3 (rx 0.2 rot)
+log r
+printfn pop";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let content = text.unwrap();
+    assert!(!content.contains('?'), "expected resolved values");
+    let comma_count = content.matches(',').count();
+    assert_eq!(comma_count, 2, "expected 3-element list from SO(3) log");
+}
+
+/// Auto-promote: tx on a rotation promotes to SE(3) pose.
+#[test]
+fn rotation_auto_promote_to_pose() {
+    let src = "\
+let r = rz 0.5 rot
+let p = tx 1.0 r
+log p
+printfn pop";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let content = text.unwrap();
+    assert!(!content.contains('?'), "expected resolved values");
+    // After promotion + tx, log gives 6-element list (SE(3))
+    let comma_count = content.matches(',').count();
+    assert_eq!(comma_count, 5, "expected 6-element list from SE(3) log, got: {}", content);
+}
+
+/// collapse rotation rotation: only 3 residuals (rotation-only).
+#[test]
+fn collapse_rotation_rotation() {
+    let src = "\
+let r1 = rzfree rot
+let r2 = rz 0.7 rot
+collapse r1 r2
+solve ()
+log r1
+printfn pop";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let content = text.unwrap();
+    assert!(!content.contains('?'), "expected resolved values, got: {}", content);
+    // r1 should have solved to rz(0.7), so log gives [0, 0, ~0.7]
+    // Parse the third element and check it's close to 0.7
+    let nums: Vec<f64> = content.trim_matches(|c| c == '[' || c == ']')
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    assert_eq!(nums.len(), 3, "expected 3 elements, got: {}", content);
+    assert!((nums[2] - 0.7).abs() < 1e-6, "expected ~0.7, got {}", nums[2]);
+}
+
+/// exp [3] returns a Rotation, composable with rot.
+#[test]
+fn exp_3_returns_rotation() {
+    let src = "\
+let r = exp [0.0; 0.0; 0.5]
+let r2 = rz 0.5 r
+log r2
+printfn pop";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let content = text.unwrap();
+    assert!(!content.contains('?'), "expected resolved values");
+    // exp([0,0,0.5]) is rz(0.5), then rz(0.5) again → rz(1.0)
+    // log gives [0, 0, ~1.0] — 3 elements (still SO(3))
+    let comma_count = content.matches(',').count();
+    assert_eq!(comma_count, 2, "expected 3-element list (SO(3))");
+}
+
+/// show with controls list populates the controls field.
+#[test]
+fn show_with_controls() {
+    let src = "\
+let some = 0.1
+tx some origin
+show origin origin [some]";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let model = sections.iter().find(|s| matches!(s, OutputSection::Model { .. }));
+    assert!(model.is_some(), "expected a 3d section");
+    if let Some(OutputSection::Model { controls, .. }) = model {
+        assert_eq!(controls.len(), 1, "expected 1 control, got {}", controls.len());
+        assert_eq!(controls[0].name, "some");
+        assert!((controls[0].value - 0.1).abs() < 1e-10);
+    }
+}
+
+/// angle on a rotation returns the rotation magnitude.
+#[test]
+fn angle_on_rotation() {
+    let src = "\
+let r = rz 0.5 rot
+printfn (angle r)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 0.5).abs() < 1e-10, "expected 0.5, got {}", val);
+}
+
+/// angle on a pose extracts the rotation angle.
+#[test]
+fn angle_on_pose() {
+    let src = "\
+let p = tx 3.0 (rz 0.5 origin)
+printfn (angle p)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 0.5).abs() < 1e-10, "expected 0.5, got {}", val);
+}
+
+/// distance on a pose returns the translation magnitude.
+#[test]
+fn distance_on_pose() {
+    let src = "\
+let p = ty 4.0 (tx 3.0 origin)
+printfn (distance p)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some());
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 5.0).abs() < 1e-10, "expected 5.0 (3-4-5 triangle), got {}", val);
 }

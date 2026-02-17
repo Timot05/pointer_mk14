@@ -54,8 +54,9 @@ pub type Block = Program;
 
 // Evaluator
 
-use crate::graph::{ExprId, GraphBuilder, Graph};
-use crate::output::OutputSection;
+use crate::graph::{ExprId, GraphBuilder, Graph, Value};
+use crate::graph_solver;
+use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable};
 use std::{collections::HashMap, rc::Rc, fmt};
 
 // Runtime value types
@@ -83,6 +84,7 @@ impl RtFunc {
 pub enum RtValue {
     Scalar(ExprId, Option<f64>, Option<String>),  // graph node, optional const, optional name
     Pose(ExprId),                                  // graph node (Transform type)
+    Rotation(ExprId),                              // graph node (Rotation/SO(3) type)
     Func(RtFunc),
     List(Vec<RtValue>),
     Tuple(Vec<RtValue>),
@@ -95,6 +97,7 @@ impl fmt::Debug for RtValue {
         match self {
             RtValue::Scalar(eid, val, name) => write!(f, "Scalar({:?}, {:?}, {:?})", eid, val, name),
             RtValue::Pose(id) => write!(f, "Pose({:?})", id),
+            RtValue::Rotation(id) => write!(f, "Rotation({:?})", id),
             RtValue::Func(_) => write!(f, "Func(<function>)"),
             RtValue::List(items) => write!(f, "List(len={})", items.len()),
             RtValue::Tuple(items) => write!(f, "Tuple(len={})", items.len()),
@@ -104,6 +107,41 @@ impl fmt::Debug for RtValue {
     }
 }
 
+// Kinematic metadata types
+
+#[derive(Clone)]
+pub struct KinematicNodeMeta {
+    pub expr_id: ExprId,
+    pub name: Option<String>,
+    pub node_type: String,
+    pub parent: Option<usize>,  // index into kinematic_nodes
+    pub vars: Vec<KinematicVarMeta>,
+}
+
+#[derive(Clone)]
+pub struct KinematicVarMeta {
+    pub label: String,
+    pub expr_id: ExprId,
+    pub is_free: bool,
+}
+
+pub struct SolvedState {
+    pub graph: Graph,
+    pub solved_vars: Vec<f64>,
+}
+
+/// Snapshot of everything needed to re-evaluate a model with changed control values.
+/// Stored per model ID so resolve_model can cheaply re-solve without re-tracing the DSL.
+#[derive(Clone)]
+pub struct GraphModelSnapshot {
+    pub graph: Graph,
+    pub solved_vars: Vec<f64>,
+    pub kinematic_nodes: Vec<KinematicNodeMeta>,
+    pub root_knode: usize,
+    pub camera_id: Option<ExprId>,
+    pub control_eids: Vec<ExprId>,
+}
+
 // Context for the evaluator
 pub struct Ctx {
     pub env: HashMap<String, RtValue>,
@@ -111,6 +149,11 @@ pub struct Ctx {
     pub graph: GraphBuilder,
     pub next_free_var: usize,
     pub sections: Vec<OutputSection>,
+    pub kinematic_nodes: Vec<KinematicNodeMeta>,
+    pub pose_to_knode: HashMap<usize, usize>,  // ExprId.0 → kinematic_nodes index
+    pub solved: Option<SolvedState>,
+    pub next_model_id: usize,
+    pub model_snapshots: HashMap<usize, GraphModelSnapshot>,
 }
 
 impl Ctx {
@@ -121,6 +164,11 @@ impl Ctx {
             graph: GraphBuilder::new(),
             next_free_var: 0,
             sections: Vec::new(),
+            kinematic_nodes: Vec::new(),
+            pose_to_knode: HashMap::new(),
+            solved: None,
+            next_model_id: 0,
+            model_snapshots: HashMap::new(),
         }
     }
 
@@ -129,6 +177,25 @@ impl Ctx {
         self.next_free_var += 1;
         self.graph.free_var(id, name)
     }
+}
+
+fn register_kinematic_node(
+    ctx: &mut Ctx,
+    expr_id: ExprId,
+    parent_expr_id: Option<ExprId>,
+    node_type: &str,
+    vars: Vec<KinematicVarMeta>,
+) {
+    let parent = parent_expr_id.and_then(|p| ctx.pose_to_knode.get(&p.0).copied());
+    let idx = ctx.kinematic_nodes.len();
+    ctx.kinematic_nodes.push(KinematicNodeMeta {
+        expr_id,
+        name: None,
+        node_type: node_type.to_string(),
+        parent,
+        vars,
+    });
+    ctx.pose_to_knode.insert(expr_id.0, idx);
 }
 
 fn as_const(v: RtValue, what: &str) -> Result<f64, String> {
@@ -146,10 +213,28 @@ fn as_graph_scalar(v: RtValue, what: &str) -> Result<(ExprId, Option<f64>), Stri
     }
 }
 
+#[allow(dead_code)]
 fn as_pose(v: RtValue, what: &str) -> Result<ExprId, String> {
     match v {
         RtValue::Pose(id) => Ok(id),
         _ => Err(format!("{what} must be a pose, got {:?}", v)),
+    }
+}
+
+/// Like as_pose but auto-promotes Rotation → Transform via RotToTransform.
+fn as_pose_auto(ctx: &mut Ctx, v: RtValue, what: &str) -> Result<ExprId, String> {
+    match v {
+        RtValue::Pose(id) => Ok(id),
+        RtValue::Rotation(rot_id) => Ok(ctx.graph.rot_to_transform(rot_id)),
+        _ => Err(format!("{what} must be a pose or rotation, got {:?}", v)),
+    }
+}
+
+#[allow(dead_code)]
+fn as_rotation(v: RtValue, what: &str) -> Result<ExprId, String> {
+    match v {
+        RtValue::Rotation(id) => Ok(id),
+        _ => Err(format!("{what} must be a rotation, got {:?}", v)),
     }
 }
 
@@ -167,7 +252,27 @@ fn builtin_unknown() -> RtValue {
 fn builtin_origin(ctx: &mut Ctx) -> ExprId {
     let id = ctx.graph.identity_t();
     ctx.graph.name_output("origin".into(), id);
+    register_kinematic_node(ctx, id, None, "position", vec![]);
     id
+}
+
+fn builtin_rot(ctx: &mut Ctx) -> ExprId {
+    ctx.graph.identity_r()
+}
+
+/// Helper: build a pure rotation (SO(3)) about a given axis from angle ExprId
+fn emit_pure_rotation(ctx: &mut Ctx, axis: [f64; 3], angle: ExprId) -> ExprId {
+    if axis == [1.0, 0.0, 0.0] {
+        ctx.graph.rot_x(angle)
+    } else if axis == [0.0, 1.0, 0.0] {
+        ctx.graph.rot_y(angle)
+    } else if axis == [0.0, 0.0, 1.0] {
+        ctx.graph.rot_z(angle)
+    } else {
+        let av = ctx.graph.const_vec3(axis);
+        let sv = ctx.graph.vec3_scale(angle, av);
+        ctx.graph.rot_exp(sv)
+    }
 }
 
 /// Helper: build a 1-DOF rotation about a given axis from angle ExprId, compose with pose
@@ -208,9 +313,20 @@ fn builtin_rx() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (angle_id, _angle_val) = as_graph_scalar(value, "rx angle")?;
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-            let pose = as_pose(base, "rx base")?;
-            let result = emit_axis_rotation(ctx, [1.0, 0.0, 0.0], angle_id, pose);
-            Ok(RtValue::Pose(result))
+            match base {
+                RtValue::Rotation(rot_id) => {
+                    let r = emit_pure_rotation(ctx, [1.0, 0.0, 0.0], angle_id);
+                    let result = ctx.graph.rot_compose(rot_id, r);
+                    Ok(RtValue::Rotation(result))
+                }
+                _ => {
+                    let pose = as_pose_auto(ctx, base, "rx base")?;
+                    let result = emit_axis_rotation(ctx, [1.0, 0.0, 0.0], angle_id, pose);
+                    register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                        vec![KinematicVarMeta { label: "angle".into(), expr_id: angle_id, is_free: false }]);
+                    Ok(RtValue::Pose(result))
+                }
+            }
         })))
     }))
 }
@@ -219,9 +335,20 @@ fn builtin_ry() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (angle_id, _angle_val) = as_graph_scalar(value, "ry angle")?;
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-            let pose = as_pose(base, "ry base")?;
-            let result = emit_axis_rotation(ctx, [0.0, 1.0, 0.0], angle_id, pose);
-            Ok(RtValue::Pose(result))
+            match base {
+                RtValue::Rotation(rot_id) => {
+                    let r = emit_pure_rotation(ctx, [0.0, 1.0, 0.0], angle_id);
+                    let result = ctx.graph.rot_compose(rot_id, r);
+                    Ok(RtValue::Rotation(result))
+                }
+                _ => {
+                    let pose = as_pose_auto(ctx, base, "ry base")?;
+                    let result = emit_axis_rotation(ctx, [0.0, 1.0, 0.0], angle_id, pose);
+                    register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                        vec![KinematicVarMeta { label: "angle".into(), expr_id: angle_id, is_free: false }]);
+                    Ok(RtValue::Pose(result))
+                }
+            }
         })))
     }))
 }
@@ -230,9 +357,20 @@ fn builtin_rz() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (angle_id, _angle_val) = as_graph_scalar(value, "rz angle")?;
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-            let pose = as_pose(base, "rz base")?;
-            let result = emit_axis_rotation(ctx, [0.0, 0.0, 1.0], angle_id, pose);
-            Ok(RtValue::Pose(result))
+            match base {
+                RtValue::Rotation(rot_id) => {
+                    let r = emit_pure_rotation(ctx, [0.0, 0.0, 1.0], angle_id);
+                    let result = ctx.graph.rot_compose(rot_id, r);
+                    Ok(RtValue::Rotation(result))
+                }
+                _ => {
+                    let pose = as_pose_auto(ctx, base, "rz base")?;
+                    let result = emit_axis_rotation(ctx, [0.0, 0.0, 1.0], angle_id, pose);
+                    register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                        vec![KinematicVarMeta { label: "angle".into(), expr_id: angle_id, is_free: false }]);
+                    Ok(RtValue::Pose(result))
+                }
+            }
         })))
     }))
 }
@@ -241,8 +379,10 @@ fn builtin_tx() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (dist_id, _dist_val) = as_graph_scalar(value, "tx dist")?;
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-            let pose = as_pose(base, "tx base")?;
+            let pose = as_pose_auto(ctx, base, "tx base")?;
             let result = emit_axis_translation(ctx, [1.0, 0.0, 0.0], dist_id, pose);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free: false }]);
             Ok(RtValue::Pose(result))
         })))
     }))
@@ -252,8 +392,10 @@ fn builtin_ty() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (dist_id, _dist_val) = as_graph_scalar(value, "ty dist")?;
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-            let pose = as_pose(base, "ty base")?;
+            let pose = as_pose_auto(ctx, base, "ty base")?;
             let result = emit_axis_translation(ctx, [0.0, 1.0, 0.0], dist_id, pose);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free: false }]);
             Ok(RtValue::Pose(result))
         })))
     }))
@@ -263,8 +405,10 @@ fn builtin_tz() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (dist_id, _dist_val) = as_graph_scalar(value, "tz dist")?;
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-            let pose = as_pose(base, "tz base")?;
+            let pose = as_pose_auto(ctx, base, "tz base")?;
             let result = emit_axis_translation(ctx, [0.0, 0.0, 1.0], dist_id, pose);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free: false }]);
             Ok(RtValue::Pose(result))
         })))
     }))
@@ -274,54 +418,93 @@ fn builtin_tz() -> RtValue {
 
 fn builtin_rxfree() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "rxfree base")?;
         let angle = ctx.fresh_free_var(None);
-        let result = emit_axis_rotation(ctx, [1.0, 0.0, 0.0], angle, pose);
-        Ok(RtValue::Pose(result))
+        match base {
+            RtValue::Rotation(rot_id) => {
+                let r = emit_pure_rotation(ctx, [1.0, 0.0, 0.0], angle);
+                let result = ctx.graph.rot_compose(rot_id, r);
+                Ok(RtValue::Rotation(result))
+            }
+            _ => {
+                let pose = as_pose_auto(ctx, base, "rxfree base")?;
+                let result = emit_axis_rotation(ctx, [1.0, 0.0, 0.0], angle, pose);
+                register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                    vec![KinematicVarMeta { label: "angle".into(), expr_id: angle, is_free: true }]);
+                Ok(RtValue::Pose(result))
+            }
+        }
     }))
 }
 
 fn builtin_ryfree() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "ryfree base")?;
         let angle = ctx.fresh_free_var(None);
-        let result = emit_axis_rotation(ctx, [0.0, 1.0, 0.0], angle, pose);
-        Ok(RtValue::Pose(result))
+        match base {
+            RtValue::Rotation(rot_id) => {
+                let r = emit_pure_rotation(ctx, [0.0, 1.0, 0.0], angle);
+                let result = ctx.graph.rot_compose(rot_id, r);
+                Ok(RtValue::Rotation(result))
+            }
+            _ => {
+                let pose = as_pose_auto(ctx, base, "ryfree base")?;
+                let result = emit_axis_rotation(ctx, [0.0, 1.0, 0.0], angle, pose);
+                register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                    vec![KinematicVarMeta { label: "angle".into(), expr_id: angle, is_free: true }]);
+                Ok(RtValue::Pose(result))
+            }
+        }
     }))
 }
 
 fn builtin_rzfree() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "rzfree base")?;
         let angle = ctx.fresh_free_var(None);
-        let result = emit_axis_rotation(ctx, [0.0, 0.0, 1.0], angle, pose);
-        Ok(RtValue::Pose(result))
+        match base {
+            RtValue::Rotation(rot_id) => {
+                let r = emit_pure_rotation(ctx, [0.0, 0.0, 1.0], angle);
+                let result = ctx.graph.rot_compose(rot_id, r);
+                Ok(RtValue::Rotation(result))
+            }
+            _ => {
+                let pose = as_pose_auto(ctx, base, "rzfree base")?;
+                let result = emit_axis_rotation(ctx, [0.0, 0.0, 1.0], angle, pose);
+                register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                    vec![KinematicVarMeta { label: "angle".into(), expr_id: angle, is_free: true }]);
+                Ok(RtValue::Pose(result))
+            }
+        }
     }))
 }
 
 fn builtin_txfree() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "txfree base")?;
+        let pose = as_pose_auto(ctx, base, "txfree base")?;
         let dist = ctx.fresh_free_var(None);
         let result = emit_axis_translation(ctx, [1.0, 0.0, 0.0], dist, pose);
+        register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+            vec![KinematicVarMeta { label: "dist".into(), expr_id: dist, is_free: true }]);
         Ok(RtValue::Pose(result))
     }))
 }
 
 fn builtin_tyfree() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "tyfree base")?;
+        let pose = as_pose_auto(ctx, base, "tyfree base")?;
         let dist = ctx.fresh_free_var(None);
         let result = emit_axis_translation(ctx, [0.0, 1.0, 0.0], dist, pose);
+        register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+            vec![KinematicVarMeta { label: "dist".into(), expr_id: dist, is_free: true }]);
         Ok(RtValue::Pose(result))
     }))
 }
 
 fn builtin_tzfree() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "tzfree base")?;
+        let pose = as_pose_auto(ctx, base, "tzfree base")?;
         let dist = ctx.fresh_free_var(None);
         let result = emit_axis_translation(ctx, [0.0, 0.0, 1.0], dist, pose);
+        register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+            vec![KinematicVarMeta { label: "dist".into(), expr_id: dist, is_free: true }]);
         Ok(RtValue::Pose(result))
     }))
 }
@@ -336,7 +519,7 @@ fn builtin_one_dof_rotation() -> RtValue {
             Ok(RtValue::Func(RtFunc::new(move |_ctx, z| {
                 let z = as_const(z, "z")?;
                 Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-                    let pose = as_pose(base, "one_dof_rotation base")?;
+                    let pose = as_pose_auto(ctx, base, "one_dof_rotation base")?;
                     let angle = ctx.fresh_free_var(None);
                     let axis = [x, y, z];
                     let av = ctx.graph.const_vec3(axis);
@@ -344,6 +527,8 @@ fn builtin_one_dof_rotation() -> RtValue {
                     let r = ctx.graph.rot_exp(sv);
                     let t = ctx.graph.rot_to_transform(r);
                     let result = ctx.graph.compose(pose, t);
+                    register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                        vec![KinematicVarMeta { label: "angle".into(), expr_id: angle, is_free: true }]);
                     Ok(RtValue::Pose(result))
                 })))
             })))
@@ -361,9 +546,11 @@ fn builtin_linear_translation() -> RtValue {
                 Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, value| {
                     let (dist_id, _dist_val) = as_graph_scalar(value, "linear_translation dist")?;
                     Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-                        let pose = as_pose(base, "linear_translation base")?;
+                        let pose = as_pose_auto(ctx, base, "linear_translation base")?;
                         let axis = [x, y, z];
                         let result = emit_axis_translation(ctx, axis, dist_id, pose);
+                        register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                            vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free: false }]);
                         Ok(RtValue::Pose(result))
                     })))
                 })))
@@ -374,7 +561,7 @@ fn builtin_linear_translation() -> RtValue {
 
 fn builtin_two_dof_rotation() -> RtValue {
     RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "two_dof_rotation base")?;
+        let pose = as_pose_auto(ctx, base, "two_dof_rotation base")?;
         let a = ctx.fresh_free_var(None);
         let b = ctx.fresh_free_var(None);
         let rx = ctx.graph.rot_x(a);
@@ -382,13 +569,17 @@ fn builtin_two_dof_rotation() -> RtValue {
         let r = ctx.graph.rot_compose(rx, ry);
         let t = ctx.graph.rot_to_transform(r);
         let result = ctx.graph.compose(pose, t);
+        register_kinematic_node(ctx, result, Some(pose), "two_dof_rot", vec![
+            KinematicVarMeta { label: "a".into(), expr_id: a, is_free: true },
+            KinematicVarMeta { label: "b".into(), expr_id: b, is_free: true },
+        ]);
         Ok(RtValue::Pose(result))
     }))
 }
 
 fn builtin_three_dof_rotation() -> RtValue {
     RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "three_dof_rotation base")?;
+        let pose = as_pose_auto(ctx, base, "three_dof_rotation base")?;
         let a = ctx.fresh_free_var(None);
         let b = ctx.fresh_free_var(None);
         let c = ctx.fresh_free_var(None);
@@ -399,26 +590,35 @@ fn builtin_three_dof_rotation() -> RtValue {
         let r = ctx.graph.rot_compose(rxy, rz);
         let t = ctx.graph.rot_to_transform(r);
         let result = ctx.graph.compose(pose, t);
+        register_kinematic_node(ctx, result, Some(pose), "three_dof_rot", vec![
+            KinematicVarMeta { label: "a".into(), expr_id: a, is_free: true },
+            KinematicVarMeta { label: "b".into(), expr_id: b, is_free: true },
+            KinematicVarMeta { label: "c".into(), expr_id: c, is_free: true },
+        ]);
         Ok(RtValue::Pose(result))
     }))
 }
 
 fn builtin_two_dof_translation() -> RtValue {
     RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "two_dof_translation base")?;
+        let pose = as_pose_auto(ctx, base, "two_dof_translation base")?;
         let a = ctx.fresh_free_var(None);
         let b = ctx.fresh_free_var(None);
         let tx = ctx.graph.trans_x(a);
         let ty = ctx.graph.trans_y(b);
         let tt = ctx.graph.compose(tx, ty);
         let result = ctx.graph.compose(pose, tt);
+        register_kinematic_node(ctx, result, Some(pose), "two_dof_trans", vec![
+            KinematicVarMeta { label: "a".into(), expr_id: a, is_free: true },
+            KinematicVarMeta { label: "b".into(), expr_id: b, is_free: true },
+        ]);
         Ok(RtValue::Pose(result))
     }))
 }
 
 fn builtin_three_dof_translation() -> RtValue {
     RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-        let pose = as_pose(base, "three_dof_translation base")?;
+        let pose = as_pose_auto(ctx, base, "three_dof_translation base")?;
         let a = ctx.fresh_free_var(None);
         let b = ctx.fresh_free_var(None);
         let c = ctx.fresh_free_var(None);
@@ -428,42 +628,74 @@ fn builtin_three_dof_translation() -> RtValue {
         let txy = ctx.graph.compose(tx, ty);
         let tt = ctx.graph.compose(txy, tz);
         let result = ctx.graph.compose(pose, tt);
+        register_kinematic_node(ctx, result, Some(pose), "three_dof_trans", vec![
+            KinematicVarMeta { label: "a".into(), expr_id: a, is_free: true },
+            KinematicVarMeta { label: "b".into(), expr_id: b, is_free: true },
+            KinematicVarMeta { label: "c".into(), expr_id: c, is_free: true },
+        ]);
         Ok(RtValue::Pose(result))
     }))
 }
 
 fn builtin_collapse() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx, op1| {
-        let op1_id = as_pose(op1, "collapse first argument")?;
+        // Accept both Pose and Rotation
+        let (op1_expr, op1_is_rot) = match &op1 {
+            RtValue::Pose(id) => (*id, false),
+            RtValue::Rotation(id) => (*id, true),
+            _ => return Err("collapse first argument must be a pose or rotation".into()),
+        };
+
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, op2| {
-            let op2_id = as_pose(op2, "collapse second argument")?;
+            let (op2_expr, op2_is_rot) = match &op2 {
+                RtValue::Pose(id) => (*id, false),
+                RtValue::Rotation(id) => (*id, true),
+                _ => return Err("collapse second argument must be a pose or rotation".into()),
+            };
 
-            // Translation residuals: 3 components of (t1 - t2)
-            let t1 = ctx.graph.get_translation(op1_id);
-            let t2 = ctx.graph.get_translation(op2_id);
-            let tdiff = ctx.graph.vec3_sub(t1, t2);
-            let tx = ctx.graph.vec3_x(tdiff);
-            let ty = ctx.graph.vec3_y(tdiff);
-            let tz = ctx.graph.vec3_z(tdiff);
-            ctx.graph.add_residual(tx);
-            ctx.graph.add_residual(ty);
-            ctx.graph.add_residual(tz);
+            if op1_is_rot && op2_is_rot {
+                // Rotation-only collapse: 3 rotation residuals
+                let r1_inv = ctx.graph.rot_invert(op1_expr);
+                let rrel = ctx.graph.rot_compose(r1_inv, op2_expr);
+                let rv = ctx.graph.rot_log(rrel);
+                let rx = ctx.graph.vec3_x(rv);
+                let ry = ctx.graph.vec3_y(rv);
+                let rz = ctx.graph.vec3_z(rv);
+                ctx.graph.add_residual(rx);
+                ctx.graph.add_residual(ry);
+                ctx.graph.add_residual(rz);
+                Ok(RtValue::Rotation(op1_expr))
+            } else {
+                // Full 6-DOF collapse: auto-promote rotations to transforms
+                let pose1 = if op1_is_rot { ctx.graph.rot_to_transform(op1_expr) } else { op1_expr };
+                let pose2 = if op2_is_rot { ctx.graph.rot_to_transform(op2_expr) } else { op2_expr };
 
-            // Rotation residuals: 3 components of log(R1^-1 * R2)
-            let r1 = ctx.graph.get_rotation(op1_id);
-            let r2 = ctx.graph.get_rotation(op2_id);
-            let r1_inv = ctx.graph.rot_invert(r1);
-            let rrel = ctx.graph.rot_compose(r1_inv, r2);
-            let rv = ctx.graph.rot_log(rrel);
-            let rx = ctx.graph.vec3_x(rv);
-            let ry = ctx.graph.vec3_y(rv);
-            let rz = ctx.graph.vec3_z(rv);
-            ctx.graph.add_residual(rx);
-            ctx.graph.add_residual(ry);
-            ctx.graph.add_residual(rz);
+                // Translation residuals: 3 components of (t1 - t2)
+                let t1 = ctx.graph.get_translation(pose1);
+                let t2 = ctx.graph.get_translation(pose2);
+                let tdiff = ctx.graph.vec3_sub(t1, t2);
+                let tx = ctx.graph.vec3_x(tdiff);
+                let ty = ctx.graph.vec3_y(tdiff);
+                let tz = ctx.graph.vec3_z(tdiff);
+                ctx.graph.add_residual(tx);
+                ctx.graph.add_residual(ty);
+                ctx.graph.add_residual(tz);
 
-            // Return op1's pose (the "canonical" side)
-            Ok(RtValue::Pose(op1_id))
+                // Rotation residuals: 3 components of log(R1^-1 * R2)
+                let r1 = ctx.graph.get_rotation(pose1);
+                let r2 = ctx.graph.get_rotation(pose2);
+                let r1_inv = ctx.graph.rot_invert(r1);
+                let rrel = ctx.graph.rot_compose(r1_inv, r2);
+                let rv = ctx.graph.rot_log(rrel);
+                let rx = ctx.graph.vec3_x(rv);
+                let ry = ctx.graph.vec3_y(rv);
+                let rz = ctx.graph.vec3_z(rv);
+                ctx.graph.add_residual(rx);
+                ctx.graph.add_residual(ry);
+                ctx.graph.add_residual(rz);
+
+                Ok(RtValue::Pose(pose1))
+            }
         })))
     }))
 }
@@ -487,6 +719,129 @@ fn builtin_cos() -> RtValue {
         let result_id = ctx.graph.cos(eid);
         let result_val = val.map(|x| x.cos());
         Ok(RtValue::Scalar(result_id, result_val, None))
+    }))
+}
+
+fn builtin_angle() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Rotation(rot_id) => {
+                let result_id = ctx.graph.rot_angle(rot_id);
+                Ok(RtValue::Scalar(result_id, None, None))
+            }
+            RtValue::Pose(pose_id) => {
+                let rot = ctx.graph.get_rotation(pose_id);
+                let result_id = ctx.graph.rot_angle(rot);
+                Ok(RtValue::Scalar(result_id, None, None))
+            }
+            _ => Err("angle expects a rotation or pose".into()),
+        }
+    }))
+}
+
+fn builtin_distance() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Pose(pose_id) => {
+                let trans = ctx.graph.get_translation(pose_id);
+                let result_id = ctx.graph.vec3_norm(trans);
+                Ok(RtValue::Scalar(result_id, None, None))
+            }
+            _ => Err("distance expects a pose".into()),
+        }
+    }))
+}
+
+fn builtin_log() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Scalar(eid, val, _) => {
+                // Scalar natural log
+                let result_id = ctx.graph.log(eid);
+                let result_val = val.map(|x| x.ln());
+                Ok(RtValue::Scalar(result_id, result_val, None))
+            }
+            RtValue::Rotation(rot_id) => {
+                // SO(3) log: rotation → 3-element list [wx, wy, wz]
+                let omega = ctx.graph.rot_log(rot_id);
+                let wx = ctx.graph.vec3_x(omega);
+                let wy = ctx.graph.vec3_y(omega);
+                let wz = ctx.graph.vec3_z(omega);
+
+                Ok(RtValue::List(vec![
+                    RtValue::Scalar(wx, None, None),
+                    RtValue::Scalar(wy, None, None),
+                    RtValue::Scalar(wz, None, None),
+                ]))
+            }
+            RtValue::Pose(pose_id) => {
+                // SE(3) log: rotation → log(R), translation → t
+                let rot = ctx.graph.get_rotation(pose_id);
+                let omega = ctx.graph.rot_log(rot);
+                let wx = ctx.graph.vec3_x(omega);
+                let wy = ctx.graph.vec3_y(omega);
+                let wz = ctx.graph.vec3_z(omega);
+
+                let trans = ctx.graph.get_translation(pose_id);
+                let vx = ctx.graph.vec3_x(trans);
+                let vy = ctx.graph.vec3_y(trans);
+                let vz = ctx.graph.vec3_z(trans);
+
+                Ok(RtValue::List(vec![
+                    RtValue::Scalar(wx, None, None),
+                    RtValue::Scalar(wy, None, None),
+                    RtValue::Scalar(wz, None, None),
+                    RtValue::Scalar(vx, None, None),
+                    RtValue::Scalar(vy, None, None),
+                    RtValue::Scalar(vz, None, None),
+                ]))
+            }
+            _ => Err("log expects a scalar, rotation, or pose".into()),
+        }
+    }))
+}
+
+fn builtin_exp() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Scalar(eid, val, _) => {
+                // Scalar exponential
+                let result_id = ctx.graph.exp(eid);
+                let result_val = val.map(|x| x.exp());
+                Ok(RtValue::Scalar(result_id, result_val, None))
+            }
+            RtValue::List(items) if items.len() == 6 => {
+                // SE(3) exp: [wx, wy, wz, vx, vy, vz] → Pose
+                let (wx, _) = as_graph_scalar(items[0].clone(), "exp[0] (wx)")?;
+                let (wy, _) = as_graph_scalar(items[1].clone(), "exp[1] (wy)")?;
+                let (wz, _) = as_graph_scalar(items[2].clone(), "exp[2] (wz)")?;
+                let (vx, _) = as_graph_scalar(items[3].clone(), "exp[3] (vx)")?;
+                let (vy, _) = as_graph_scalar(items[4].clone(), "exp[4] (vy)")?;
+                let (vz, _) = as_graph_scalar(items[5].clone(), "exp[5] (vz)")?;
+
+                let omega = ctx.graph.vec3(wx, wy, wz);
+                let rot = ctx.graph.rot_exp(omega);
+                let rot_t = ctx.graph.rot_to_transform(rot);
+
+                let trans_v = ctx.graph.vec3(vx, vy, vz);
+                let trans_t = ctx.graph.trans_from_vec(trans_v);
+
+                // T = Trans(v) * Rot(ω)  →  (R, v)
+                let result = ctx.graph.compose(trans_t, rot_t);
+                Ok(RtValue::Pose(result))
+            }
+            RtValue::List(items) if items.len() == 3 => {
+                // SO(3) exp: [wx, wy, wz] → Rotation
+                let (wx, _) = as_graph_scalar(items[0].clone(), "exp[0] (wx)")?;
+                let (wy, _) = as_graph_scalar(items[1].clone(), "exp[1] (wy)")?;
+                let (wz, _) = as_graph_scalar(items[2].clone(), "exp[2] (wz)")?;
+
+                let omega = ctx.graph.vec3(wx, wy, wz);
+                let rot = ctx.graph.rot_exp(omega);
+                Ok(RtValue::Rotation(rot))
+            }
+            _ => Err("exp expects a scalar, a 3-element list [wx,wy,wz], or a 6-element list [wx,wy,wz,vx,vy,vz]".into()),
+        }
     }))
 }
 
@@ -679,6 +1034,7 @@ fn format_value(value: &RtValue) -> String {
             }
         }
         RtValue::Pose(id) => format!("pose({:?})", id),
+        RtValue::Rotation(id) => format!("rotation({:?})", id),
         RtValue::Func(_) => "<function>".into(),
         RtValue::List(items) => {
             let inner: Vec<String> = items.iter().map(|v| format_value(v)).collect();
@@ -693,9 +1049,43 @@ fn format_value(value: &RtValue) -> String {
     }
 }
 
+fn resolve_with_values(value: &RtValue, values: &[Value]) -> RtValue {
+    match value {
+        RtValue::Scalar(eid, cached, name) => {
+            let resolved = cached.or_else(|| {
+                if eid.0 < values.len() {
+                    if let Value::Scalar(v) = &values[eid.0] { Some(*v) } else { None }
+                } else {
+                    None
+                }
+            });
+            RtValue::Scalar(*eid, resolved, name.clone())
+        }
+        RtValue::List(items) => {
+            RtValue::List(items.iter().map(|v| resolve_with_values(v, values)).collect())
+        }
+        RtValue::Tuple(items) => {
+            RtValue::Tuple(items.iter().map(|v| resolve_with_values(v, values)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn resolve_for_display(ctx: &Ctx, value: &RtValue) -> RtValue {
+    let graph = ctx.graph.clone().build();
+    let vars = if let Some(solved) = &ctx.solved {
+        solved.solved_vars.clone()
+    } else {
+        vec![0.0; graph.free_vars.len()]
+    };
+    let values = graph.eval(&vars);
+    resolve_with_values(value, &values)
+}
+
 fn builtin_printfn() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
-        let text = format_value(&value);
+        let resolved = resolve_for_display(ctx, &value);
+        let text = format_value(&resolved);
         ctx.sections.push(OutputSection::Text { content: text, verbose: false });
         Ok(RtValue::Unit)
     }))
@@ -843,6 +1233,216 @@ fn builtin_stub(name: &'static str) -> RtValue {
 }
 
 // =========================================================================
+// Solve + Show builtins
+// =========================================================================
+
+fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
+    let graph = ctx.graph.clone().build();
+    let initial = vec![0.0; graph.free_vars.len()];
+    let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
+    if !result.converged {
+        return Err(format!("solver did not converge (residual: {:.2e})", result.residual_norm));
+    }
+
+    // Evaluate graph to get concrete values for all nodes
+    let values = graph.eval(&result.variables);
+
+    // Propagate solved values back into env so printfn etc. can see them
+    for v in ctx.env.values_mut() {
+        if let RtValue::Scalar(eid, cached, _) = v {
+            if cached.is_none() && eid.0 < values.len() {
+                if let Value::Scalar(val) = &values[eid.0] {
+                    *cached = Some(*val);
+                }
+            }
+        }
+    }
+
+    ctx.solved = Some(SolvedState { graph, solved_vars: result.variables });
+    Ok(())
+}
+
+fn builtin_solve() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, _arg| {
+        do_solve(ctx)?;
+        Ok(RtValue::Unit)
+    }))
+}
+
+fn collect_downstream_knodes(kinematic_nodes: &[KinematicNodeMeta], root_idx: usize) -> Vec<usize> {
+    let mut included = vec![root_idx];
+    for i in (root_idx + 1)..kinematic_nodes.len() {
+        if let Some(parent) = kinematic_nodes[i].parent {
+            if included.contains(&parent) {
+                included.push(i);
+            }
+        }
+    }
+    included
+}
+
+fn build_model_nodes(
+    kinematic_nodes: &[KinematicNodeMeta],
+    values: &[Value],
+    root_knode: usize,
+) -> (Vec<ModelNode>, Vec<ModelVariable>) {
+    let included = collect_downstream_knodes(kinematic_nodes, root_knode);
+
+    let mut model_nodes = Vec::with_capacity(included.len());
+    let mut model_variables = Vec::new();
+    let mut seen_var_ids = std::collections::HashSet::new();
+
+    for &idx in &included {
+        let meta = &kinematic_nodes[idx];
+        let (rot, trans) = values[meta.expr_id.0].rot_and_trans();
+        let q = rot.quaternion();
+
+        let node_variables: Vec<NodeVariable> = meta.vars.iter().map(|v| {
+            let value = values[v.expr_id.0].as_scalar();
+            NodeVariable {
+                var_id: v.expr_id.0,
+                label: v.label.clone(),
+                name: String::new(),
+                status: if v.is_free { "solved".into() } else { "const".into() },
+                value,
+            }
+        }).collect();
+
+        // Collect named free variables into the model variables list
+        for v in &meta.vars {
+            if !seen_var_ids.insert(v.expr_id.0) { continue; }
+            if !v.is_free { continue; }
+            model_variables.push(ModelVariable {
+                id: v.expr_id.0,
+                name: String::new(),
+                status: "solved".into(),
+                value: values[v.expr_id.0].as_scalar(),
+            });
+        }
+
+        model_nodes.push(ModelNode {
+            id: idx,
+            name: meta.name.clone(),
+            node_type: meta.node_type.clone(),
+            previous: meta.parent,
+            transform: NodeTransform {
+                pos: [trans.x, trans.y, trans.z],
+                quat: [q.w, q.i, q.j, q.k],
+            },
+            spans: vec![],
+            variables: node_variables,
+        });
+    }
+
+    (model_nodes, model_variables)
+}
+
+fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls: Vec<RtValue>) -> Result<RtValue, String> {
+    // Auto-solve if not yet solved
+    if ctx.solved.is_none() {
+        do_solve(ctx)?;
+    }
+
+    let solved = ctx.solved.as_ref().unwrap();
+    // Build the current graph (which may have more nodes than the solved graph)
+    // and evaluate with solved vars. This handles camera/display nodes added after solve.
+    let current_graph = ctx.graph.clone().build();
+    let values = current_graph.eval(&solved.solved_vars);
+
+    let root_knode = *ctx.pose_to_knode.get(&root_id.0)
+        .ok_or_else(|| "show: root is not a kinematic node".to_string())?;
+
+    let (model_nodes, model_variables) = build_model_nodes(&ctx.kinematic_nodes, &values, root_knode);
+
+    let camera = camera_id.map(|cam_id| {
+        let (rot, trans) = values[cam_id.0].rot_and_trans();
+        let q = rot.quaternion();
+        NodeTransform {
+            pos: [trans.x, trans.y, trans.z],
+            quat: [q.w, q.i, q.j, q.k],
+        }
+    });
+
+    // Build controls from the scalar list
+    let mut control_vars = Vec::new();
+    let mut control_eids = Vec::new();
+    for ctrl in &controls {
+        if let RtValue::Scalar(eid, cached, name) = ctrl {
+            let value = cached.unwrap_or_else(|| {
+                if eid.0 < values.len() { values[eid.0].as_scalar() } else { 0.0 }
+            });
+            control_eids.push(*eid);
+            control_vars.push(ModelVariable {
+                id: eid.0,
+                name: name.clone().unwrap_or_default(),
+                status: "control".into(),
+                value,
+            });
+        }
+    }
+
+    let id = ctx.next_model_id;
+    ctx.next_model_id += 1;
+
+    // Store snapshot for interactive re-solving via resolve_model
+    ctx.model_snapshots.insert(id, GraphModelSnapshot {
+        graph: current_graph,
+        solved_vars: solved.solved_vars.clone(),
+        kinematic_nodes: ctx.kinematic_nodes.clone(),
+        root_knode,
+        camera_id,
+        control_eids,
+    });
+
+    ctx.sections.push(OutputSection::Model {
+        id,
+        nodes: model_nodes,
+        variables: model_variables,
+        controls: control_vars,
+        meshes: vec![],
+        camera,
+    });
+
+    Ok(RtValue::Unit)
+}
+
+fn builtin_show() -> RtValue {
+    // show root [controls]       → 2 applications
+    // show root camera [controls] → 3 applications
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, root| {
+        let root_id = as_pose_auto(ctx, root, "show root")?;
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, second| {
+            match second {
+                RtValue::List(controls) => {
+                    // show root [controls]
+                    emit_show(ctx, root_id, None, controls)
+                }
+                RtValue::Pose(camera_id) => {
+                    // show root camera → return func waiting for controls
+                    Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, third| {
+                        let RtValue::List(controls) = third else {
+                            return Err("show: third argument must be a list of controls".into());
+                        };
+                        emit_show(ctx, root_id, Some(camera_id), controls)
+                    })))
+                }
+                RtValue::Rotation(rot_id) => {
+                    // show root rotation_camera → auto-promote, return func waiting for controls
+                    let camera_id = ctx.graph.rot_to_transform(rot_id);
+                    Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, third| {
+                        let RtValue::List(controls) = third else {
+                            return Err("show: third argument must be a list of controls".into());
+                        };
+                        emit_show(ctx, root_id, Some(camera_id), controls)
+                    })))
+                }
+                _ => Err("show: second argument must be a pose (camera) or list (controls)".into()),
+            }
+        })))
+    }))
+}
+
+// =========================================================================
 // Initial context and public API
 // =========================================================================
 
@@ -852,6 +1452,9 @@ pub fn initial_ctx() -> Ctx {
     let origin_id = builtin_origin(&mut ctx);
     ctx.env.insert("origin".into(), RtValue::Pose(origin_id));
     ctx.env.insert("ori".into(), RtValue::Pose(origin_id));
+
+    let rot_id = builtin_rot(&mut ctx);
+    ctx.env.insert("rot".into(), RtValue::Rotation(rot_id));
 
     let pi_val = std::f64::consts::PI;
     let pi_expr = ctx.graph.constant(pi_val);
@@ -884,9 +1487,13 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("active".into(), builtin_stub("active"));
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("mesh".into(), builtin_stub("mesh"));
-    ctx.env.insert("show".into(), builtin_stub("show"));
+    ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("sin".into(), builtin_sin());
     ctx.env.insert("cos".into(), builtin_cos());
+    ctx.env.insert("log".into(), builtin_log());
+    ctx.env.insert("exp".into(), builtin_exp());
+    ctx.env.insert("angle".into(), builtin_angle());
+    ctx.env.insert("distance".into(), builtin_distance());
     ctx.env.insert("len".into(), builtin_len());
     ctx.env.insert("head".into(), builtin_head());
     ctx.env.insert("first".into(), builtin_head());
@@ -984,7 +1591,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("scan".into(), builtin_scan());
     ctx.env.insert("zip_with".into(), builtin_zip_with());
     ctx.env.insert("printfn".into(), builtin_printfn());
-    ctx.env.insert("solve".into(), builtin_stub("solve"));
+    ctx.env.insert("solve".into(), builtin_solve());
     ctx.env.insert("solve_load".into(), builtin_stub("solve_load"));
     ctx.env.insert("animate".into(), builtin_stub("animate"));
     ctx.env.insert("plot".into(), builtin_plot());
@@ -1000,9 +1607,79 @@ pub fn eval_to_graph(program: &Program) -> Result<Graph, String> {
 }
 
 pub fn eval_to_sections(program: &Program) -> Result<Vec<OutputSection>, String> {
+    let (sections, _) = eval_to_sections_and_snapshots(program)?;
+    Ok(sections)
+}
+
+pub fn eval_to_sections_and_snapshots(program: &Program) -> Result<(Vec<OutputSection>, HashMap<usize, GraphModelSnapshot>), String> {
     let mut ctx = initial_ctx();
     eval_program(&mut ctx, program)?;
-    Ok(ctx.sections)
+    Ok((ctx.sections, ctx.model_snapshots))
+}
+
+/// Re-evaluate a model snapshot with patched control values.
+/// `var_values` maps ExprId.0 → new constant value for controls.
+/// Returns (nodes, variables, controls, camera).
+pub fn resolve_snapshot(
+    snapshot: &GraphModelSnapshot,
+    var_values: &HashMap<usize, f64>,
+) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>, Option<NodeTransform>), String> {
+    use crate::graph::Op;
+
+    // Clone graph and patch constants for changed controls
+    let mut graph = snapshot.graph.clone();
+    for (&expr_id, &new_val) in var_values {
+        if expr_id < graph.nodes.len() {
+            graph.nodes[expr_id].op = Op::Constant(new_val);
+        }
+    }
+
+    // Re-solve if there are free vars and residuals
+    let solved_vars = if !graph.free_vars.is_empty() && !graph.residuals.is_empty() {
+        let initial = snapshot.solved_vars.clone();
+        let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
+        result.variables
+    } else {
+        snapshot.solved_vars.clone()
+    };
+
+    let values = graph.eval(&solved_vars);
+
+    let (model_nodes, model_variables) = build_model_nodes(
+        &snapshot.kinematic_nodes,
+        &values,
+        snapshot.root_knode,
+    );
+
+    let camera = snapshot.camera_id.map(|cam_id| {
+        let (rot, trans) = values[cam_id.0].rot_and_trans();
+        let q = rot.quaternion();
+        NodeTransform {
+            pos: [trans.x, trans.y, trans.z],
+            quat: [q.w, q.i, q.j, q.k],
+        }
+    });
+
+    // Rebuild controls with updated values
+    let controls: Vec<ModelVariable> = snapshot.control_eids.iter().map(|eid| {
+        let value = if eid.0 < values.len() { values[eid.0].as_scalar() } else { 0.0 };
+        // Try to find the name from the graph node
+        let name = match &graph.nodes[eid.0].op {
+            Op::Var { name: Some(n), .. } => n.clone(),
+            _ => graph.outputs.iter()
+                .find(|(_, id)| id.0 == eid.0)
+                .map(|(n, _)| n.clone())
+                .unwrap_or_default(),
+        };
+        ModelVariable {
+            id: eid.0,
+            name,
+            status: "control".into(),
+            value,
+        }
+    }).collect();
+
+    Ok((model_nodes, model_variables, controls, camera))
 }
 
 pub fn eval_program(ctx: &mut Ctx, prog: &Program) -> Result<(), String> {
@@ -1020,6 +1697,13 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
 
             let val = match &val {
                 RtValue::Pose(eid) => {
+                    ctx.graph.name_output(name.clone(), *eid);
+                    if let Some(&knode_idx) = ctx.pose_to_knode.get(&eid.0) {
+                        ctx.kinematic_nodes[knode_idx].name = Some(name.clone());
+                    }
+                    val
+                }
+                RtValue::Rotation(eid) => {
                     ctx.graph.name_output(name.clone(), *eid);
                     val
                 }
