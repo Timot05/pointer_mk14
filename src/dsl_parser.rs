@@ -388,6 +388,24 @@ impl Parser {
             }
             Token::LeftParen => {
                 self.next(); // consume '('
+                // F#-style operator-as-function: (*), (+), (-), (/)
+                if let Some(op_name) = match self.peek() {
+                    Some(Token::Star) => Some("*"),
+                    Some(Token::Plus) => Some("+"),
+                    Some(Token::Minus) => Some("-"),
+                    Some(Token::Slash) => Some("/"),
+                    _ => None,
+                } {
+                    let saved = self.index;
+                    self.next(); // consume operator
+                    if matches!(self.peek(), Some(Token::RightParen)) {
+                        self.next(); // consume ')'
+                        let span = self.get_current_span();
+                        return Some(Expr::Variable(Ident { name: op_name.to_string(), span }));
+                    }
+                    // Not `(op)`, backtrack and parse as normal grouped expression
+                    self.index = saved;
+                }
                 // Check if this is empty parentheses () which means Unit
                 if matches!(self.peek(), Some(&Token::RightParen)) {
                     self.next(); // consume ')'
@@ -969,6 +987,44 @@ mod tests {
         match &binding.node.value.node {
             Expr::Literal(Literal::Number(n)) => assert!((*n - 1.0).abs() < 1e-9),
             other => panic!("Expected grouped literal, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_operator_as_function_star() {
+        // (*) should parse as Variable("*")
+        let input = "let f = (*)";
+        let program = parse(input).unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!("Expected Let") };
+        match &binding.node.value.node {
+            Expr::Variable(v) => assert_eq!(v.name, "*"),
+            other => panic!("Expected Variable(*), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_operator_as_function_all_ops() {
+        for (input, expected) in [("(+)", "+"), ("(-)", "-"), ("(*)", "*"), ("(/)", "/")] {
+            let src = format!("let f = {}", input);
+            let program = parse(&src).unwrap();
+            let Item::Let(binding) = &program.items[0] else { panic!("Expected Let") };
+            match &binding.node.value.node {
+                Expr::Variable(v) => assert_eq!(v.name, expected, "for input {}", input),
+                other => panic!("Expected Variable({}), got {:?}", expected, other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_paren_minus_expr_not_operator() {
+        // (-x) should still parse as grouped negation, not operator-as-function
+        let input = "let a = (-x)";
+        let program = parse(input).unwrap();
+        let Item::Let(binding) = &program.items[0] else { panic!("Expected Let") };
+        // Should be Infix(Sub, 0, Variable(x)) — not Variable("-")
+        match &binding.node.value.node {
+            Expr::Infix { op, .. } => assert!(matches!(op, InfixOp::Sub)),
+            other => panic!("Expected negation Infix, got {:?}", other),
         }
     }
 }

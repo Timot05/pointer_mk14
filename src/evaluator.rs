@@ -639,14 +639,29 @@ fn builtin_three_dof_translation() -> RtValue {
 
 fn builtin_collapse() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx, op1| {
-        // Accept both Pose and Rotation
-        let (op1_expr, op1_is_rot) = match &op1 {
-            RtValue::Pose(id) => (*id, false),
-            RtValue::Rotation(id) => (*id, true),
-            _ => return Err("collapse first argument must be a pose or rotation".into()),
+        // Accept Scalar, Pose, or Rotation
+        enum CollapseArg { Scalar(ExprId), Rotation(ExprId), Pose(ExprId) }
+        let arg1 = match &op1 {
+            RtValue::Scalar(id, _, _) => CollapseArg::Scalar(*id),
+            RtValue::Rotation(id) => CollapseArg::Rotation(*id),
+            RtValue::Pose(id) => CollapseArg::Pose(*id),
+            _ => return Err("collapse first argument must be a scalar, rotation, or pose".into()),
         };
 
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, op2| {
+            // Scalar + Scalar: single residual (a - b)
+            if let CollapseArg::Scalar(a_id) = &arg1 {
+                let (b_id, _) = as_graph_scalar(op2, "collapse second argument (scalar)")?;
+                let diff = ctx.graph.sub(*a_id, b_id);
+                ctx.graph.add_residual(diff);
+                return Ok(RtValue::Scalar(*a_id, None, None));
+            }
+
+            let (op1_expr, op1_is_rot) = match &arg1 {
+                CollapseArg::Rotation(id) => (*id, true),
+                CollapseArg::Pose(id) => (*id, false),
+                CollapseArg::Scalar(_) => unreachable!(),
+            };
             let (op2_expr, op2_is_rot) = match &op2 {
                 RtValue::Pose(id) => (*id, false),
                 RtValue::Rotation(id) => (*id, true),
@@ -1238,7 +1253,7 @@ fn builtin_stub(name: &'static str) -> RtValue {
 
 fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
     let graph = ctx.graph.clone().build();
-    let initial = vec![0.0; graph.free_vars.len()];
+    let initial = vec![0.01; graph.free_vars.len()];
     let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
     if !result.converged {
         return Err(format!("solver did not converge (residual: {:.2e})", result.residual_norm));
@@ -1446,6 +1461,23 @@ fn builtin_show() -> RtValue {
 // Initial context and public API
 // =========================================================================
 
+fn builtin_binop(op: InfixOp) -> RtValue {
+    RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, a| {
+        let (a_id, a_val) = as_graph_scalar(a, "operator first arg")?;
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, b| {
+            let (b_id, b_val) = as_graph_scalar(b, "operator second arg")?;
+            let (id, val) = match op {
+                InfixOp::Add => (ctx.graph.add(a_id, b_id), a_val.zip(b_val).map(|(a, b)| a + b)),
+                InfixOp::Sub => (ctx.graph.sub(a_id, b_id), a_val.zip(b_val).map(|(a, b)| a - b)),
+                InfixOp::Mul => (ctx.graph.mul(a_id, b_id), a_val.zip(b_val).map(|(a, b)| a * b)),
+                InfixOp::Div => (ctx.graph.div(a_id, b_id), a_val.zip(b_val).map(|(a, b)| a / b)),
+                _ => unreachable!(),
+            };
+            Ok(RtValue::Scalar(id, val, None))
+        })))
+    }))
+}
+
 pub fn initial_ctx() -> Ctx {
     let mut ctx = Ctx::new();
 
@@ -1459,6 +1491,11 @@ pub fn initial_ctx() -> Ctx {
     let pi_val = std::f64::consts::PI;
     let pi_expr = ctx.graph.constant(pi_val);
     ctx.env.insert("PI".into(), RtValue::Scalar(pi_expr, Some(pi_val), None));
+
+    ctx.env.insert("*".into(), builtin_binop(InfixOp::Mul));
+    ctx.env.insert("+".into(), builtin_binop(InfixOp::Add));
+    ctx.env.insert("-".into(), builtin_binop(InfixOp::Sub));
+    ctx.env.insert("/".into(), builtin_binop(InfixOp::Div));
 
     ctx.env.insert("unknown".into(), builtin_unknown());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());

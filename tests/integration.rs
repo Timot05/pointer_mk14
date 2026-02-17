@@ -380,3 +380,154 @@ printfn (distance p)";
     let val: f64 = text.unwrap().parse().expect("expected a number");
     assert!((val - 5.0).abs() < 1e-10, "expected 5.0 (3-4-5 triangle), got {}", val);
 }
+
+/// collapse two scalars: unknown constrained to equal a known value.
+#[test]
+fn collapse_scalar_scalar() {
+    let src = "\
+let a = ?
+collapse a 5.0
+solve ()
+printfn a";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 5.0).abs() < 1e-6, "expected ~5.0, got {}", val);
+}
+
+/// collapse two scalar expressions: a/2 == 3.0 → a == 6.0.
+#[test]
+fn collapse_scalar_expression() {
+    let src = "\
+let a = ?
+collapse (a / 2) 3.0
+solve ()
+printfn a";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 6.0).abs() < 1e-6, "expected ~6.0, got {}", val);
+}
+
+/// Operator-as-function in a pipe chain with angle.
+#[test]
+fn operator_pipe_chain_with_angle() {
+    let src = "\
+let rad1 = 1.0
+let rot1 = 0
+let rotation1 = rz rot1
+let amount1 = rot |> rotation1 |> angle |> (*) rad1
+printfn amount1";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 0.0).abs() < 1e-10, "expected 0.0, got {}", val);
+}
+
+/// Solver finds rot2 through angle + (*) pipe chain.
+#[test]
+fn angle_mul_pipe_solves() {
+    let src = "\
+let rad1 = 1.0
+let rad2 = 2.0
+let rot1 = 0.2
+let rotation1 = rz rot1
+let rot2 = ?
+let rotation2 = rz rot2
+let amount1 = rot |> rotation1 |> angle |> (*) rad1
+let amount2 = rot |> rotation2 |> angle |> (*) rad2
+collapse amount1 amount2
+solve ()
+printfn rot2";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    // rad1 * rot1 == rad2 * rot2  =>  1.0 * 0.2 == 2.0 * rot2  =>  rot2 = 0.1
+    assert!((val - 0.1).abs() < 1e-6, "expected ~0.1, got {}", val);
+}
+
+/// (*) 3 4 == 12
+#[test]
+fn operator_as_function_mul() {
+    let src = "printfn ((*) 3 4)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 12.0).abs() < 1e-10, "expected 12.0, got {}", val);
+}
+
+/// 5 |> (*) 3 == 15  (pipe feeds lhs as first arg to partial application)
+#[test]
+fn operator_as_function_pipe() {
+    let src = "printfn (5 |> (*) 3)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 15.0).abs() < 1e-10, "expected 15.0, got {}", val);
+}
+
+/// (+) 10 20 == 30
+#[test]
+fn operator_as_function_add() {
+    let src = "printfn ((+) 10 20)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 30.0).abs() < 1e-10, "expected 30.0, got {}", val);
+}
+
+/// (-) 10 3 == 7
+#[test]
+fn operator_as_function_sub() {
+    let src = "printfn ((-) 10 3)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 7.0).abs() < 1e-10, "expected 7.0, got {}", val);
+}
+
+/// (/) 20 4 == 5
+#[test]
+fn operator_as_function_div() {
+    let src = "printfn ((/) 20 4)";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 5.0).abs() < 1e-10, "expected 5.0, got {}", val);
+}
