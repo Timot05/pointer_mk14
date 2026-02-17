@@ -238,7 +238,6 @@ fn as_scalar(v: RtValue, what: &str) -> Result<VarRef, String> {
 fn builtin_unknown() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, _arg: RtValue| {
         let vid = ctx.fresh_var();
-        ctx.free_vars.insert(vid);
         Ok(RtValue::Scalar(vid, None, None))
     }))
 }
@@ -1333,89 +1332,104 @@ fn resolve_scalar(v: &RtValue, ctx: &Ctx) -> Option<f64> {
     }
 }
 
+fn plot_data(ctx: &mut Ctx, value: RtValue, labels: Option<Vec<String>>) -> Result<RtValue, String> {
+    let RtValue::List(items) = value else {
+        return Err("plot expects a list of tuples".into());
+    };
+    if items.is_empty() {
+        return Err("plot: list must not be empty".into());
+    }
+    // Detect grid input: list of lists of 3-tuples → SurfacePlot3D
+    if matches!(&items[0], RtValue::List(_)) {
+        let mut rows = Vec::with_capacity(items.len());
+        for (ri, row_item) in items.iter().enumerate() {
+            let RtValue::List(row) = row_item else {
+                return Err(format!("plot: row {} must be a list, got {:?}", ri, row_item));
+            };
+            let mut row_points = Vec::with_capacity(row.len());
+            for (ci, cell) in row.iter().enumerate() {
+                let RtValue::Tuple(triple) = cell else {
+                    return Err(format!("plot: row {} item {} must be a 3-tuple, got {:?}", ri, ci, cell));
+                };
+                if triple.len() != 3 {
+                    return Err(format!("plot: row {} item {} must be a 3-tuple, got {}-tuple", ri, ci, triple.len()));
+                }
+                let x = resolve_scalar(&triple[0], ctx)
+                    .ok_or_else(|| format!("plot: row {} item {} x must be a resolved scalar", ri, ci))?;
+                let y = resolve_scalar(&triple[1], ctx)
+                    .ok_or_else(|| format!("plot: row {} item {} y must be a resolved scalar", ri, ci))?;
+                let z = resolve_scalar(&triple[2], ctx)
+                    .ok_or_else(|| format!("plot: row {} item {} z must be a resolved scalar", ri, ci))?;
+                row_points.push([x, y, z]);
+            }
+            rows.push(row_points);
+        }
+        ctx.sections.push(OutputSection::SurfacePlot3D { rows, labels });
+        return Ok(RtValue::Unit);
+    }
+    // Detect tuple size from first element
+    let first_len = match &items[0] {
+        RtValue::Tuple(t) => t.len(),
+        _ => return Err(format!("plot: item 0 must be a tuple, got {:?}", items[0])),
+    };
+    match first_len {
+        2 => {
+            let mut points = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let RtValue::Tuple(pair) = item else {
+                    return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
+                };
+                if pair.len() != 2 {
+                    return Err(format!("plot: item {} must be a 2-tuple, got {}-tuple", i, pair.len()));
+                }
+                let x = resolve_scalar(&pair[0], ctx)
+                    .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
+                let y = resolve_scalar(&pair[1], ctx)
+                    .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
+                points.push([x, y]);
+            }
+            ctx.sections.push(OutputSection::Plot { points, labels });
+        }
+        3 => {
+            let mut points = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let RtValue::Tuple(triple) = item else {
+                    return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
+                };
+                if triple.len() != 3 {
+                    return Err(format!("plot: item {} must be a 3-tuple, got {}-tuple", i, triple.len()));
+                }
+                let x = resolve_scalar(&triple[0], ctx)
+                    .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
+                let y = resolve_scalar(&triple[1], ctx)
+                    .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
+                let z = resolve_scalar(&triple[2], ctx)
+                    .ok_or_else(|| format!("plot: item {} z must be a resolved scalar", i))?;
+                points.push([x, y, z]);
+            }
+            ctx.sections.push(OutputSection::Plot3D { points, labels });
+        }
+        n => {
+            return Err(format!("plot: expected 2-tuples or 3-tuples, got {}-tuple", n));
+        }
+    }
+    Ok(RtValue::Unit)
+}
+
 fn builtin_plot() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
-        let RtValue::List(items) = value else {
-            return Err("plot expects a list of tuples".into());
-        };
-        if items.is_empty() {
-            return Err("plot: list must not be empty".into());
-        }
-        // Detect grid input: list of lists of 3-tuples → SurfacePlot3D
-        if matches!(&items[0], RtValue::List(_)) {
-            let mut rows = Vec::with_capacity(items.len());
-            for (ri, row_item) in items.iter().enumerate() {
-                let RtValue::List(row) = row_item else {
-                    return Err(format!("plot: row {} must be a list, got {:?}", ri, row_item));
-                };
-                let mut row_points = Vec::with_capacity(row.len());
-                for (ci, cell) in row.iter().enumerate() {
-                    let RtValue::Tuple(triple) = cell else {
-                        return Err(format!("plot: row {} item {} must be a 3-tuple, got {:?}", ri, ci, cell));
-                    };
-                    if triple.len() != 3 {
-                        return Err(format!("plot: row {} item {} must be a 3-tuple, got {}-tuple", ri, ci, triple.len()));
-                    }
-                    let x = resolve_scalar(&triple[0], ctx)
-                        .ok_or_else(|| format!("plot: row {} item {} x must be a resolved scalar", ri, ci))?;
-                    let y = resolve_scalar(&triple[1], ctx)
-                        .ok_or_else(|| format!("plot: row {} item {} y must be a resolved scalar", ri, ci))?;
-                    let z = resolve_scalar(&triple[2], ctx)
-                        .ok_or_else(|| format!("plot: row {} item {} z must be a resolved scalar", ri, ci))?;
-                    row_points.push([x, y, z]);
-                }
-                rows.push(row_points);
-            }
-            ctx.sections.push(OutputSection::SurfacePlot3D { rows });
-            return Ok(RtValue::Unit);
-        }
-        // Detect tuple size from first element
-        let first_len = match &items[0] {
-            RtValue::Tuple(t) => t.len(),
-            _ => return Err(format!("plot: item 0 must be a tuple, got {:?}", items[0])),
-        };
-        match first_len {
-            2 => {
-                let mut points = Vec::with_capacity(items.len());
-                for (i, item) in items.iter().enumerate() {
-                    let RtValue::Tuple(pair) = item else {
-                        return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
-                    };
-                    if pair.len() != 2 {
-                        return Err(format!("plot: item {} must be a 2-tuple, got {}-tuple", i, pair.len()));
-                    }
-                    let x = resolve_scalar(&pair[0], ctx)
-                        .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
-                    let y = resolve_scalar(&pair[1], ctx)
-                        .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
-                    points.push([x, y]);
-                }
-                ctx.sections.push(OutputSection::Plot { points });
-            }
-            3 => {
-                let mut points = Vec::with_capacity(items.len());
-                for (i, item) in items.iter().enumerate() {
-                    let RtValue::Tuple(triple) = item else {
-                        return Err(format!("plot: item {} must be a tuple, got {:?}", i, item));
-                    };
-                    if triple.len() != 3 {
-                        return Err(format!("plot: item {} must be a 3-tuple, got {}-tuple", i, triple.len()));
-                    }
-                    let x = resolve_scalar(&triple[0], ctx)
-                        .ok_or_else(|| format!("plot: item {} x must be a resolved scalar", i))?;
-                    let y = resolve_scalar(&triple[1], ctx)
-                        .ok_or_else(|| format!("plot: item {} y must be a resolved scalar", i))?;
-                    let z = resolve_scalar(&triple[2], ctx)
-                        .ok_or_else(|| format!("plot: item {} z must be a resolved scalar", i))?;
-                    points.push([x, y, z]);
-                }
-                ctx.sections.push(OutputSection::Plot3D { points });
-            }
-            n => {
-                return Err(format!("plot: expected 2-tuples or 3-tuples, got {}-tuple", n));
+        // If the argument is a list of strings, treat as labels and return curried function
+        if let RtValue::List(ref items) = value {
+            if !items.is_empty() && matches!(&items[0], RtValue::Str(_)) {
+                let labels: Vec<String> = items.iter().filter_map(|v| {
+                    if let RtValue::Str(s) = v { Some(s.clone()) } else { None }
+                }).collect();
+                return Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, data: RtValue| {
+                    plot_data(ctx, data, Some(labels.clone()))
+                })));
             }
         }
-        Ok(RtValue::Unit)
+        plot_data(ctx, value, None)
     }))
 }
 
@@ -2062,7 +2076,7 @@ map (f 1.0) [2.0; 3.0] |> plot
 
         let plot = sections.iter().find(|s| matches!(s, OutputSection::Plot { .. }));
         assert!(plot.is_some(), "expected a Plot section, got: {:?}", sections);
-        if let Some(OutputSection::Plot { points }) = plot {
+        if let Some(OutputSection::Plot { points, .. }) = plot {
             assert_eq!(points.len(), 2);
             assert!((points[0][0] - 1.0).abs() < 1e-10);
             assert!((points[0][1] - 2.0).abs() < 1e-10);
@@ -2088,7 +2102,7 @@ flat_map row xs |> plot
 
         let plot3d = sections.iter().find(|s| matches!(s, OutputSection::Plot3D { .. }));
         assert!(plot3d.is_some(), "expected a Plot3D section, got: {:?}", sections);
-        if let Some(OutputSection::Plot3D { points }) = plot3d {
+        if let Some(OutputSection::Plot3D { points, .. }) = plot3d {
             assert_eq!(points.len(), 4); // 2×2 grid
             // (1,1,1), (1,2,1), (2,1,2), (2,2,2)
             assert!((points[0][0] - 1.0).abs() < 1e-10);
@@ -2118,7 +2132,7 @@ map (f 1.0) [2.0; 3.0] |> plot
 
         let plot = sections.iter().find(|s| matches!(s, OutputSection::Plot { .. }));
         assert!(plot.is_some(), "expected a Plot section, got: {:?}", sections);
-        if let Some(OutputSection::Plot { points }) = plot {
+        if let Some(OutputSection::Plot { points, .. }) = plot {
             assert_eq!(points.len(), 2);
             assert!((points[0][0] - 1.0).abs() < 1e-10);
             assert!((points[0][1] - 2.0).abs() < 1e-10);
@@ -2139,7 +2153,7 @@ map row xs |> plot
 
         let surface = sections.iter().find(|s| matches!(s, OutputSection::SurfacePlot3D { .. }));
         assert!(surface.is_some(), "expected a SurfacePlot3D section, got: {:?}", sections);
-        if let Some(OutputSection::SurfacePlot3D { rows }) = surface {
+        if let Some(OutputSection::SurfacePlot3D { rows, .. }) = surface {
             assert_eq!(rows.len(), 3, "expected 3 rows");
             assert_eq!(rows[0].len(), 3, "expected 3 columns per row");
             // First point: f(0,0) = (0,0,0)

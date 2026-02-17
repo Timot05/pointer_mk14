@@ -139,7 +139,7 @@ let torque_m1 = fun a1 a2 ->
     let angle2 = a2
     solve ()
     solve_load [angle1; angle2]
-    (a1, a2, reaction1)
+    (a1, a2, -reaction1)
 end
 
 let torque_m2 = fun a1 a2 ->
@@ -152,12 +152,12 @@ let torque_m2 = fun a1 a2 ->
     (a1, a2, reaction2)
 end
 
-let angles = range -0.3 0.3 8
+let angles = range -0.3 0.3 5
 
 printfn "**Motor 1 reaction torque:**"
 let row1 = fun a1 -> map (torque_m1 a1) angles end
-map row1 angles |> plot
+map row1 angles |> plot ["Motor 1 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
 
 printfn "**Motor 2 reaction torque:**"
 let row2 = fun a1 -> map (torque_m2 a1) angles end
-map row2 angles |> plot
+map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]

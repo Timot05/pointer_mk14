@@ -1,5 +1,11 @@
 <script lang="ts">
     export let rows: [number, number, number][][] = [];
+    export let labels: string[] | null = null;
+
+    $: title = labels && labels.length > 0 ? labels[0] : null;
+    $: xAxisLabel = labels && labels.length > 1 ? labels[1] : null;
+    $: yAxisLabel = labels && labels.length > 2 ? labels[2] : null;
+    $: zAxisLabel = labels && labels.length > 3 ? labels[3] : null;
 
     $: dataRows = rows;
 
@@ -183,10 +189,15 @@
         <line x1={originPx[0]} y1={originPx[1]} x2={yEndPx[0]} y2={yEndPx[1]} class="axis-y" />
         <line x1={originPx[0]} y1={originPx[1]} x2={zEndPx[0]} y2={zEndPx[1]} class="axis-z" />
 
+        <!-- Title -->
+        {#if title}
+            <text x={width / 2} y={14} class="plot-title" text-anchor="middle">{title}</text>
+        {/if}
+
         <!-- Axis labels: X=red(left+down), Y=green(right+down), Z=blue(up) -->
-        <text x={xLabelPos.x} y={xLabelPos.y} class="axis-label" fill="#cc3333" text-anchor="end">x</text>
-        <text x={yLabelPos.x} y={yLabelPos.y} class="axis-label" fill="#33aa33">y</text>
-        <text x={zLabelPos.x} y={zLabelPos.y} class="axis-label" fill="#3366cc" text-anchor="end">z</text>
+        <text x={xLabelPos.x} y={xLabelPos.y} class="axis-label" fill="#cc3333" text-anchor="end">{xAxisLabel || 'x'}</text>
+        <text x={yLabelPos.x} y={yLabelPos.y} class="axis-label" fill="#33aa33">{yAxisLabel || 'y'}</text>
+        <text x={zLabelPos.x} y={zLabelPos.y} class="axis-label" fill="#3366cc" text-anchor="end">{zAxisLabel || 'z'}</text>
 
         <!-- Tick labels -->
         {#each xTickLabels as t}
@@ -221,8 +232,6 @@
         width: 100%;
         max-width: 600px;
         margin: 12px 0;
-        border: 1px solid #D5D0C4;
-        border-radius: 2px;
         background: #FEFCF3;
     }
 
@@ -279,5 +288,12 @@
         font-size: 11px;
         fill: #fff;
         pointer-events: none;
+    }
+
+    .plot-title {
+        font-family: 'IBM Plex Sans', sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        fill: #444;
     }
 </style>

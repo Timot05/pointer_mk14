@@ -104,14 +104,14 @@ let somefun = fun a1 a2 ->
       (a1, a2, reaction2)
 end
 
-let angles = range -0.3 0.3 8
+let angles = range -0.3 0.3 5
 let row = fun a1 -> map (somefun a1) angles end
 
 
 printfn "`dek` also features a **multibody physics solver**
 to compute the loads going through a given structure."
 
-map row angles |> plot
+map row angles |> plot ["Motor 2 reaction torque for 1N X-force at effector"; "effector x"; "effector y"; "torque (Nm)"]
 
 printfn "Above is the reaction torque that one of the motor
 has to produce to counteract 

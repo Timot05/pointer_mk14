@@ -27,11 +27,23 @@ pub enum OutputSection {
         camera: Option<NodeTransform>,
     },
     #[serde(rename = "plot")]
-    Plot { points: Vec<[f64; 2]> },
+    Plot {
+        points: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<String>>,
+    },
     #[serde(rename = "plot3d")]
-    Plot3D { points: Vec<[f64; 3]> },
+    Plot3D {
+        points: Vec<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<String>>,
+    },
     #[serde(rename = "surface3d")]
-    SurfacePlot3D { rows: Vec<Vec<[f64; 3]>> },
+    SurfacePlot3D {
+        rows: Vec<Vec<[f64; 3]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<String>>,
+    },
     #[serde(rename = "animation")]
     Animation { frames: Vec<AnimationFrame> },
 }

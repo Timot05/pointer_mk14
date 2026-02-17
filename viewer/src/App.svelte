@@ -44,9 +44,9 @@
     type OutputSection =
         | { type: 'text'; content: string; verbose?: boolean }
         | { type: '3d'; id: number; nodes: ModelNode[]; variables: ModelVariable[]; controls: ModelVariable[]; meshes?: { url: string; node_id: number }[]; camera?: NodeTransform }
-        | { type: 'plot'; points: [number, number][] }
-        | { type: 'plot3d'; points: [number, number, number][] }
-        | { type: 'surface3d'; rows: [number, number, number][][] }
+        | { type: 'plot'; points: [number, number][]; labels?: string[] }
+        | { type: 'plot3d'; points: [number, number, number][]; labels?: string[] }
+        | { type: 'surface3d'; rows: [number, number, number][][]; labels?: string[] }
         | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[]; camera?: NodeTransform }[] };
 
     type ModelConfig = {
@@ -359,11 +359,11 @@
                 {#if section.type === 'text'}
                     <div class="markdown-body">{@html marked(section.content)}</div>
                 {:else if section.type === 'plot'}
-                    <PlotChart points={section.points} />
+                    <PlotChart points={section.points} labels={section.labels || null} />
                 {:else if section.type === 'plot3d'}
-                    <PlotChart3D points={section.points} />
+                    <PlotChart3D points={section.points} labels={section.labels || null} />
                 {:else if section.type === 'surface3d'}
-                    <SurfacePlot3D rows={section.rows} />
+                    <SurfacePlot3D rows={section.rows} labels={section.labels || null} />
                 {:else if section.type === 'animation'}
                     <div class="animation-controls">
                         <button on:click={() => toggleAnimation(i, section.frames.length)}>

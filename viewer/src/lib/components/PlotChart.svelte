@@ -1,5 +1,10 @@
 <script lang="ts">
     export let points: [number, number][] = [];
+    export let labels: string[] | null = null;
+
+    $: title = labels && labels.length > 0 ? labels[0] : null;
+    $: xLabel = labels && labels.length > 1 ? labels[1] : null;
+    $: yLabel = labels && labels.length > 2 ? labels[2] : null;
 
     const width = 600;
     const height = 250;
@@ -89,6 +94,19 @@
             <text x={pad.left - 8} y={sy(t) + 4} class="tick-label" text-anchor="end">{fmt(t)}</text>
         {/each}
 
+        <!-- title -->
+        {#if title}
+            <text x={pad.left + plotW / 2} y={pad.top - 4} class="plot-title" text-anchor="middle">{title}</text>
+        {/if}
+
+        <!-- axis labels -->
+        {#if xLabel}
+            <text x={pad.left + plotW / 2} y={height - 2} class="axis-label-text" text-anchor="middle">{xLabel}</text>
+        {/if}
+        {#if yLabel}
+            <text x={12} y={pad.top + plotH / 2} class="axis-label-text" text-anchor="middle" transform="rotate(-90, 12, {pad.top + plotH / 2})">{yLabel}</text>
+        {/if}
+
         <!-- data line -->
         {#if points.length > 1}
             <polyline points={polyline} class="data-line" />
@@ -116,8 +134,6 @@
         width: 100%;
         max-width: 600px;
         margin: 12px 0;
-        border: 1px solid #D5D0C4;
-        border-radius: 2px;
         background: #FEFCF3;
     }
 
@@ -172,5 +188,18 @@
         font-size: 11px;
         fill: #fff;
         pointer-events: none;
+    }
+
+    .plot-title {
+        font-family: 'IBM Plex Sans', sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        fill: #444;
+    }
+
+    .axis-label-text {
+        font-family: 'IBM Plex Sans', sans-serif;
+        font-size: 10px;
+        fill: #666;
     }
 </style>
