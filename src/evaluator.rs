@@ -85,6 +85,7 @@ pub enum RtValue {
     Scalar(ExprId, Option<f64>, Option<String>),  // graph node, optional const, optional name
     Pose(ExprId),                                  // graph node (Transform type)
     Rotation(ExprId),                              // graph node (Rotation/SO(3) type)
+    Translation(ExprId),                           // graph node (Vector3 — pure R³ translation)
     Func(RtFunc),
     List(Vec<RtValue>),
     Tuple(Vec<RtValue>),
@@ -93,12 +94,13 @@ pub enum RtValue {
     Shape(SdfTree),
 }
 
-/// Feature-independent SDF shape tree. Converted to fidget Tree only at mesh time.
+/// Feature-independent SDF shape tree. Leaf nodes reference graph expressions
+/// so parameters can be re-evaluated when controls change.
 #[derive(Clone, Debug)]
 pub enum SdfTree {
-    Sphere(f64),
-    Cube(f64),
-    Cylinder(f64, f64),  // radius, height
+    Sphere(ExprId),           // radius expr
+    Cube(ExprId),             // side expr
+    Cylinder(ExprId, ExprId), // radius, height exprs
     Union(Box<SdfTree>, Box<SdfTree>),
     Intersection(Box<SdfTree>, Box<SdfTree>),
     Difference(Box<SdfTree>, Box<SdfTree>),
@@ -110,6 +112,7 @@ impl fmt::Debug for RtValue {
             RtValue::Scalar(eid, val, name) => write!(f, "Scalar({:?}, {:?}, {:?})", eid, val, name),
             RtValue::Pose(id) => write!(f, "Pose({:?})", id),
             RtValue::Rotation(id) => write!(f, "Rotation({:?})", id),
+            RtValue::Translation(id) => write!(f, "Translation({:?})", id),
             RtValue::Func(_) => write!(f, "Func(<function>)"),
             RtValue::List(items) => write!(f, "List(len={})", items.len()),
             RtValue::Tuple(items) => write!(f, "Tuple(len={})", items.len()),
@@ -153,6 +156,8 @@ pub struct GraphModelSnapshot {
     pub root_knode: usize,
     pub camera_id: Option<ExprId>,
     pub control_eids: Vec<ExprId>,
+    pub inline_geometries: Vec<InlineGeometryData>,
+    pub pose_to_knode: HashMap<usize, usize>,
 }
 
 // Mesh attachment (URL bound to a kinematic pose node)
@@ -162,11 +167,10 @@ pub struct MeshAttachment {
     pub pose_id: ExprId,
 }
 
-// Inline geometry data (SDF shapes meshed in the DSL)
+// Inline geometry data — stores the SdfTree so it can be re-meshed when controls change
 #[derive(Clone, Debug)]
 pub struct InlineGeometryData {
-    pub vertices: Vec<[f32; 3]>,
-    pub triangles: Vec<[u32; 3]>,
+    pub sdf: SdfTree,
     pub pose_id: ExprId,
 }
 
@@ -258,7 +262,8 @@ pub fn as_pose_auto(ctx: &mut Ctx, v: RtValue, what: &str) -> Result<ExprId, Str
     match v {
         RtValue::Pose(id) => Ok(id),
         RtValue::Rotation(rot_id) => Ok(ctx.graph.rot_to_transform(rot_id)),
-        _ => Err(format!("{what} must be a pose or rotation, got {:?}", v)),
+        RtValue::Translation(t) => Ok(ctx.graph.trans_from_vec(t)),
+        _ => Err(format!("{what} must be a pose, rotation, or translation, got {:?}", v)),
     }
 }
 
@@ -671,13 +676,14 @@ fn builtin_three_dof_translation() -> RtValue {
 
 fn builtin_collapse() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx, op1| {
-        // Accept Scalar, Pose, or Rotation
-        enum CollapseArg { Scalar(ExprId), Rotation(ExprId), Pose(ExprId) }
+        // Accept Scalar, Pose, Rotation, or Translation
+        enum CollapseArg { Scalar(ExprId), Rotation(ExprId), Pose(ExprId), Translation(ExprId) }
         let arg1 = match &op1 {
             RtValue::Scalar(id, _, _) => CollapseArg::Scalar(*id),
             RtValue::Rotation(id) => CollapseArg::Rotation(*id),
             RtValue::Pose(id) => CollapseArg::Pose(*id),
-            _ => return Err("collapse first argument must be a scalar, rotation, or pose".into()),
+            RtValue::Translation(id) => CollapseArg::Translation(*id),
+            _ => return Err("collapse first argument must be a scalar, rotation, translation, or pose".into()),
         };
 
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, op2| {
@@ -689,15 +695,33 @@ fn builtin_collapse() -> RtValue {
                 return Ok(RtValue::Scalar(*a_id, None, None));
             }
 
+            // Translation + Translation: 3 translation residuals only
+            if let CollapseArg::Translation(t1) = &arg1 {
+                let t2 = match &op2 {
+                    RtValue::Translation(id) => *id,
+                    RtValue::Pose(id) => ctx.graph.get_translation(*id),
+                    _ => return Err("collapse second argument must be a translation or pose".into()),
+                };
+                let tdiff = ctx.graph.vec3_sub(*t1, t2);
+                let tx = ctx.graph.vec3_x(tdiff);
+                let ty = ctx.graph.vec3_y(tdiff);
+                let tz = ctx.graph.vec3_z(tdiff);
+                ctx.graph.add_residual(tx);
+                ctx.graph.add_residual(ty);
+                ctx.graph.add_residual(tz);
+                return Ok(RtValue::Translation(*t1));
+            }
+
             let (op1_expr, op1_is_rot) = match &arg1 {
                 CollapseArg::Rotation(id) => (*id, true),
                 CollapseArg::Pose(id) => (*id, false),
-                CollapseArg::Scalar(_) => unreachable!(),
+                CollapseArg::Scalar(_) | CollapseArg::Translation(_) => unreachable!(),
             };
-            let (op2_expr, op2_is_rot) = match &op2 {
-                RtValue::Pose(id) => (*id, false),
-                RtValue::Rotation(id) => (*id, true),
-                _ => return Err("collapse second argument must be a pose or rotation".into()),
+            let (op2_expr, op2_is_rot, op2_is_trans) = match &op2 {
+                RtValue::Pose(id) => (*id, false, false),
+                RtValue::Rotation(id) => (*id, true, false),
+                RtValue::Translation(id) => (*id, false, true),
+                _ => return Err("collapse second argument must be a pose, rotation, or translation".into()),
             };
 
             if op1_is_rot && op2_is_rot {
@@ -713,9 +737,15 @@ fn builtin_collapse() -> RtValue {
                 ctx.graph.add_residual(rz);
                 Ok(RtValue::Rotation(op1_expr))
             } else {
-                // Full 6-DOF collapse: auto-promote rotations to transforms
+                // Full 6-DOF collapse: auto-promote rotations/translations to transforms
                 let pose1 = if op1_is_rot { ctx.graph.rot_to_transform(op1_expr) } else { op1_expr };
-                let pose2 = if op2_is_rot { ctx.graph.rot_to_transform(op2_expr) } else { op2_expr };
+                let pose2 = if op2_is_rot {
+                    ctx.graph.rot_to_transform(op2_expr)
+                } else if op2_is_trans {
+                    ctx.graph.trans_from_vec(op2_expr)
+                } else {
+                    op2_expr
+                };
 
                 // Translation residuals: 3 components of (t1 - t2)
                 let t1 = ctx.graph.get_translation(pose1);
@@ -786,6 +816,19 @@ fn builtin_angle() -> RtValue {
     }))
 }
 
+fn builtin_translation() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
+        match value {
+            RtValue::Translation(_) => Ok(value),
+            RtValue::Pose(pose_id) => {
+                let t = ctx.graph.get_translation(pose_id);
+                Ok(RtValue::Translation(t))
+            }
+            _ => Err("translation expects a pose or translation".into()),
+        }
+    }))
+}
+
 fn builtin_distance() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, value: RtValue| {
         match value {
@@ -794,7 +837,11 @@ fn builtin_distance() -> RtValue {
                 let result_id = ctx.graph.vec3_norm(trans);
                 Ok(RtValue::Scalar(result_id, None, None))
             }
-            _ => Err("distance expects a pose".into()),
+            RtValue::Translation(t) => {
+                let result_id = ctx.graph.vec3_norm(t);
+                Ok(RtValue::Scalar(result_id, None, None))
+            }
+            _ => Err("distance expects a pose or translation".into()),
         }
     }))
 }
@@ -843,7 +890,19 @@ fn builtin_log() -> RtValue {
                     RtValue::Scalar(vz, None, None),
                 ]))
             }
-            _ => Err("log expects a scalar, rotation, or pose".into()),
+            RtValue::Translation(t) => {
+                // R³ log: translation → 3-element list [tx, ty, tz]
+                let tx = ctx.graph.vec3_x(t);
+                let ty = ctx.graph.vec3_y(t);
+                let tz = ctx.graph.vec3_z(t);
+
+                Ok(RtValue::List(vec![
+                    RtValue::Scalar(tx, None, None),
+                    RtValue::Scalar(ty, None, None),
+                    RtValue::Scalar(tz, None, None),
+                ]))
+            }
+            _ => Err("log expects a scalar, rotation, translation, or pose".into()),
         }
     }))
 }
@@ -1082,6 +1141,7 @@ fn format_value(value: &RtValue) -> String {
         }
         RtValue::Pose(id) => format!("pose({:?})", id),
         RtValue::Rotation(id) => format!("rotation({:?})", id),
+        RtValue::Translation(id) => format!("translation({:?})", id),
         RtValue::Func(_) => "<function>".into(),
         RtValue::List(items) => {
             let inner: Vec<String> = items.iter().map(|v| format_value(v)).collect();
@@ -1402,6 +1462,34 @@ fn builtin_mesh() -> RtValue {
     }))
 }
 
+/// Mesh all inline geometries using current evaluated graph values.
+/// Returns InlineGeometryOutput with node_id resolved via pose_to_knode.
+fn resolve_inline_geometries(
+    geometries: &[InlineGeometryData],
+    pose_to_knode: &HashMap<usize, usize>,
+    values: &[Value],
+) -> Result<Vec<InlineGeometryOutput>, String> {
+    let mut out = Vec::new();
+    for ig in geometries {
+        if let Some(&knode_idx) = pose_to_knode.get(&ig.pose_id.0) {
+            #[cfg(any(feature = "server", feature = "wasm"))]
+            {
+                let (vertices, triangles) = crate::sdf::resolve_and_mesh(&ig.sdf, values, 8)?;
+                out.push(InlineGeometryOutput {
+                    vertices,
+                    triangles,
+                    node_id: knode_idx,
+                });
+            }
+            #[cfg(not(any(feature = "server", feature = "wasm")))]
+            {
+                let _ = (ig, knode_idx, values);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls: Vec<RtValue>) -> Result<RtValue, String> {
     // Always (re-)solve: the graph may have grown since the last solve
     do_solve(ctx)?;
@@ -1453,6 +1541,8 @@ fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls
         root_knode,
         camera_id,
         control_eids,
+        inline_geometries: ctx.inline_geometries.clone(),
+        pose_to_knode: ctx.pose_to_knode.clone(),
     });
 
     let meshes: Vec<MeshAttachmentOutput> = ctx.mesh_attachments.iter().filter_map(|ma| {
@@ -1464,15 +1554,11 @@ fn emit_show(ctx: &mut Ctx, root_id: ExprId, camera_id: Option<ExprId>, controls
         })
     }).collect();
 
-    let geometries: Vec<InlineGeometryOutput> = ctx.inline_geometries.iter().filter_map(|ig| {
-        ctx.pose_to_knode.get(&ig.pose_id.0).map(|&knode_idx| {
-            InlineGeometryOutput {
-                vertices: ig.vertices.clone(),
-                triangles: ig.triangles.clone(),
-                node_id: knode_idx,
-            }
-        })
-    }).collect();
+    let geometries: Vec<InlineGeometryOutput> = resolve_inline_geometries(
+        &ctx.inline_geometries,
+        &ctx.pose_to_knode,
+        &values,
+    )?;
 
     ctx.sections.push(OutputSection::Model {
         id,
@@ -1529,33 +1615,21 @@ fn builtin_show() -> RtValue {
 
 fn register_sdf_builtins(ctx: &mut Ctx) {
     ctx.env.insert("sphere".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
-        let r = match &arg {
-            RtValue::Scalar(_, Some(v), _) => *v,
-            _ => return Err("sphere: argument must be a known scalar (radius)".into()),
-        };
-        Ok(RtValue::Shape(SdfTree::Sphere(r)))
+        let (eid, _) = as_graph_scalar(arg, "sphere radius")?;
+        Ok(RtValue::Shape(SdfTree::Sphere(eid)))
     })));
 
     ctx.env.insert("cube".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
-        let s = match &arg {
-            RtValue::Scalar(_, Some(v), _) => *v,
-            _ => return Err("cube: argument must be a known scalar (side length)".into()),
-        };
-        Ok(RtValue::Shape(SdfTree::Cube(s)))
+        let (eid, _) = as_graph_scalar(arg, "cube side")?;
+        Ok(RtValue::Shape(SdfTree::Cube(eid)))
     })));
 
     // cylinder r h → Shape
     ctx.env.insert("cylinder".into(), RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, arg| {
-        let r = match &arg {
-            RtValue::Scalar(_, Some(v), _) => *v,
-            _ => return Err("cylinder: first argument must be a known scalar (radius)".into()),
-        };
+        let (r_eid, _) = as_graph_scalar(arg, "cylinder radius")?;
         Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, arg2| {
-            let h = match &arg2 {
-                RtValue::Scalar(_, Some(v), _) => *v,
-                _ => return Err("cylinder: second argument must be a known scalar (height)".into()),
-            };
-            Ok(RtValue::Shape(SdfTree::Cylinder(r, h)))
+            let (h_eid, _) = as_graph_scalar(arg2, "cylinder height")?;
+            Ok(RtValue::Shape(SdfTree::Cylinder(r_eid, h_eid)))
         })))
     })));
 
@@ -1666,6 +1740,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("exp".into(), builtin_exp());
     ctx.env.insert("angle".into(), builtin_angle());
     ctx.env.insert("distance".into(), builtin_distance());
+    ctx.env.insert("translation".into(), builtin_translation());
     ctx.env.insert("len".into(), builtin_len());
     ctx.env.insert("head".into(), builtin_head());
     ctx.env.insert("first".into(), builtin_head());
@@ -1796,11 +1871,11 @@ pub fn eval_to_sections_and_snapshots(program: &Program) -> Result<(Vec<OutputSe
 
 /// Re-evaluate a model snapshot with patched control values.
 /// `var_values` maps ExprId.0 → new constant value for controls.
-/// Returns (nodes, variables, controls, camera).
+/// Returns (nodes, variables, controls, camera, geometries).
 pub fn resolve_snapshot(
     snapshot: &GraphModelSnapshot,
     var_values: &HashMap<usize, f64>,
-) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>, Option<NodeTransform>), String> {
+) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>, Option<NodeTransform>, Vec<InlineGeometryOutput>), String> {
     use crate::graph::Op;
 
     // Clone graph and patch constants for changed controls
@@ -1840,10 +1915,10 @@ pub fn resolve_snapshot(
     // Rebuild controls with updated values
     let controls: Vec<ModelVariable> = snapshot.control_eids.iter().map(|eid| {
         let value = if eid.0 < values.len() { values[eid.0].as_scalar() } else { 0.0 };
-        // Try to find the name from the graph node
-        let name = match &graph.nodes[eid.0].op {
+        // Look up name from the *original* snapshot graph (before patching constants)
+        let name = match &snapshot.graph.nodes[eid.0].op {
             Op::Var { name: Some(n), .. } => n.clone(),
-            _ => graph.outputs.iter()
+            _ => snapshot.graph.outputs.iter()
                 .find(|(_, id)| id.0 == eid.0)
                 .map(|(n, _)| n.clone())
                 .unwrap_or_default(),
@@ -1856,7 +1931,13 @@ pub fn resolve_snapshot(
         }
     }).collect();
 
-    Ok((model_nodes, model_variables, controls, camera))
+    let geometries = resolve_inline_geometries(
+        &snapshot.inline_geometries,
+        &snapshot.pose_to_knode,
+        &values,
+    )?;
+
+    Ok((model_nodes, model_variables, controls, camera, geometries))
 }
 
 pub fn eval_program(ctx: &mut Ctx, prog: &Program) -> Result<(), String> {
@@ -1884,7 +1965,12 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
                     ctx.graph.name_output(name.clone(), *eid);
                     val
                 }
+                RtValue::Translation(eid) => {
+                    ctx.graph.name_output(name.clone(), *eid);
+                    val
+                }
                 RtValue::Scalar(eid, value, _) => {
+                    ctx.graph.name_output(name.clone(), *eid);
                     RtValue::Scalar(*eid, *value, Some(name.clone()))
                 }
                 _ => val,

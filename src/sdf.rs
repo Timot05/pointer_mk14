@@ -3,42 +3,45 @@ use fidget::mesh::{Octree, Settings};
 use fidget::vm::VmShape;
 
 use crate::evaluator::{Ctx, RtValue, RtFunc, SdfTree, InlineGeometryData, as_pose_auto};
+use crate::graph::Value;
 
 // ---------------------------------------------------------------------------
-// SdfTree → fidget Tree conversion
+// SdfTree → fidget Tree conversion (reads concrete values from evaluated graph)
 // ---------------------------------------------------------------------------
 
-fn to_fidget_tree(sdf: &SdfTree) -> Tree {
+fn to_fidget_tree(sdf: &SdfTree, values: &[Value]) -> Tree {
     match sdf {
-        SdfTree::Sphere(r) => {
+        SdfTree::Sphere(r_eid) => {
+            let r = values[r_eid.0].as_scalar();
             let (x, y, z) = Tree::axes();
-            (x.square() + y.square() + z.square()).sqrt() - *r
+            (x.square() + y.square() + z.square()).sqrt() - r
         }
-        SdfTree::Cylinder(r, h) => {
-            let half_h = *h / 2.0;
+        SdfTree::Cylinder(r_eid, h_eid) => {
+            let r = values[r_eid.0].as_scalar();
+            let half_h = values[h_eid.0].as_scalar() / 2.0;
             let (x, y, z) = Tree::axes();
-            let radial = (x.square() + y.square()).sqrt() - *r;
+            let radial = (x.square() + y.square()).sqrt() - r;
             let axial = z.abs() - half_h;
             radial.max(axial)
         }
-        SdfTree::Cube(s) => {
-            let half = *s / 2.0;
+        SdfTree::Cube(s_eid) => {
+            let half = values[s_eid.0].as_scalar() / 2.0;
             let (x, y, z) = Tree::axes();
             (x.abs() - half).max(y.abs() - half).max(z.abs() - half)
         }
         SdfTree::Union(a, b) => {
-            let a = to_fidget_tree(a);
-            let b = to_fidget_tree(b);
+            let a = to_fidget_tree(a, values);
+            let b = to_fidget_tree(b, values);
             a.min(b)
         }
         SdfTree::Intersection(a, b) => {
-            let a = to_fidget_tree(a);
-            let b = to_fidget_tree(b);
+            let a = to_fidget_tree(a, values);
+            let b = to_fidget_tree(b, values);
             a.max(b)
         }
         SdfTree::Difference(a, b) => {
-            let a = to_fidget_tree(a);
-            let b = to_fidget_tree(b);
+            let a = to_fidget_tree(a, values);
+            let b = to_fidget_tree(b, values);
             a.max(b.neg())
         }
     }
@@ -48,8 +51,8 @@ fn to_fidget_tree(sdf: &SdfTree) -> Tree {
 // Meshing
 // ---------------------------------------------------------------------------
 
-fn mesh_sdf(sdf: &SdfTree, depth: u8) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>), String> {
-    let tree = to_fidget_tree(sdf);
+fn mesh_sdf(sdf: &SdfTree, values: &[Value], depth: u8) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>), String> {
+    let tree = to_fidget_tree(sdf, values);
     let shape = VmShape::from(tree);
     #[allow(unused_mut)]
     let mut settings = Settings {
@@ -75,7 +78,19 @@ fn mesh_sdf(sdf: &SdfTree, depth: u8) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>), 
 }
 
 // ---------------------------------------------------------------------------
-// Register `geometry` builtin (server-only, needs fidget for meshing)
+// Public API: resolve SdfTree parameters from evaluated graph and mesh
+// ---------------------------------------------------------------------------
+
+pub fn resolve_and_mesh(
+    sdf: &SdfTree,
+    values: &[Value],
+    depth: u8,
+) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>), String> {
+    mesh_sdf(sdf, values, depth)
+}
+
+// ---------------------------------------------------------------------------
+// Register `geometry` builtin — stores SdfTree, defers meshing to render time
 // ---------------------------------------------------------------------------
 
 pub fn register_geometry_builtin(ctx: &mut Ctx) {
@@ -85,10 +100,8 @@ pub fn register_geometry_builtin(ctx: &mut Ctx) {
         };
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, pose_arg| {
             let pose_id = as_pose_auto(ctx, pose_arg, "geometry pose")?;
-            let (vertices, triangles) = mesh_sdf(&sdf, 8)?;
             ctx.inline_geometries.push(InlineGeometryData {
-                vertices,
-                triangles,
+                sdf: sdf.clone(),
                 pose_id,
             });
             Ok(RtValue::Pose(pose_id))

@@ -141,6 +141,7 @@
                     section.variables = data.variables;
                     if (data.controls) section.controls = data.controls;
                     if (data.meshes) section.meshes = data.meshes;
+                    if (data.geometries) section.geometries = data.geometries;
                 }
             }
             sections = sections; // trigger reactivity
@@ -313,6 +314,13 @@
             }
         } catch (error) {
             console.error('Error fetching examples:', error);
+        }
+
+        // File watcher: Vite plugin sends HMR events when WATCH env var is set
+        if (import.meta.hot) {
+            import.meta.hot.on('dek-update', (data: { content: string }) => {
+                if (editorRef) editorRef.setCode(data.content);
+            });
         }
     });
 

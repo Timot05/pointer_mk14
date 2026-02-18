@@ -119,7 +119,7 @@
         clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
             onEval(code);
-        }, 500);
+        }, 1000);
     }
 
     onMount(() => {
