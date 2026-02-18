@@ -85,7 +85,7 @@
 
     let container: HTMLDivElement;
     let view: EditorView;
-    let debounceTimer: ReturnType<typeof setTimeout>;
+    let dirty = false;
 
     const theme = EditorView.theme({
         '&': {
@@ -115,11 +115,14 @@
         },
     });
 
-    function handleChange(code: string) {
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-            onEval(code);
-        }, 1000);
+    function runEval() {
+        if (!view) return;
+        dirty = false;
+        onEval(view.state.doc.toString());
+    }
+
+    export function triggerEval() {
+        runEval();
     }
 
     onMount(() => {
@@ -136,13 +139,17 @@
                 indentUnit.of("    "),
                 EditorState.tabSize.of(4),
                 keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
-                Prec.high(keymap.of([{ key: "Mod-/", run: toggleComment }])),
+                Prec.high(keymap.of([
+                    { key: "Mod-/", run: toggleComment },
+                    { key: "Shift-Enter", run: () => { runEval(); return true; } },
+                    { key: "Mod-s", run: () => { runEval(); return true; } },
+                ])),
                 highlightField,
                 commentHighlighter,
                 theme,
                 EditorView.updateListener.of((update) => {
                     if (update.docChanged) {
-                        handleChange(update.state.doc.toString());
+                        dirty = true;
                     }
                 }),
             ],
@@ -176,14 +183,33 @@
     }
 
     onDestroy(() => {
-        clearTimeout(debounceTimer);
         if (view) view.destroy();
     });
 </script>
 
-<div class="editor-container" bind:this={container}></div>
+<div class="editor-wrap">
+    {#if dirty}
+        <div class="dirty-indicator" title="Unsaved changes — Shift+Enter or Cmd+S to run">●</div>
+    {/if}
+    <div class="editor-container" bind:this={container}></div>
+</div>
 
 <style>
+    .editor-wrap {
+        height: 100%;
+        position: relative;
+    }
+
+    .dirty-indicator {
+        position: absolute;
+        top: 6px;
+        right: 10px;
+        z-index: 10;
+        color: #c49b2a;
+        font-size: 12px;
+        pointer-events: none;
+    }
+
     .editor-container {
         height: 100%;
         overflow: auto;
