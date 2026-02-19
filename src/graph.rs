@@ -288,8 +288,13 @@ pub struct Graph {
     /// `nodes[i]` has `ExprId(i)` and may only reference `ExprId(j)` where `j < i`.
     pub nodes: Vec<Expr>,
 
-    /// Free variables the solver controls. Each points to an `Op::Var` node.
+    /// Free variables the solver controls (persist across solves).
+    /// Each points to an `Op::Var` node.
     pub free_vars: Vec<ExprId>,
+
+    /// Unknown variables (solved once, then frozen as constants).
+    /// Each points to an `Op::Var` node.
+    pub unknown_vars: Vec<ExprId>,
 
     /// Constraint residuals to minimize. Each points to a `Scalar` node.
     /// The solver drives these toward zero.
@@ -311,11 +316,12 @@ pub struct Graph {
 /// Builder for constructing a `Graph` incrementally during tracing.
 #[derive(Clone)]
 pub struct GraphBuilder {
-    nodes: Vec<Expr>,
-    free_vars: Vec<ExprId>,
-    residuals: Vec<ExprId>,
-    soft_residuals: Vec<ExprId>,
-    outputs: HashMap<String, ExprId>,
+    pub nodes: Vec<Expr>,
+    pub free_vars: Vec<ExprId>,
+    pub unknown_vars: Vec<ExprId>,
+    pub residuals: Vec<ExprId>,
+    pub soft_residuals: Vec<ExprId>,
+    pub outputs: HashMap<String, ExprId>,
 }
 
 impl GraphBuilder {
@@ -323,6 +329,7 @@ impl GraphBuilder {
         Self {
             nodes: Vec::new(),
             free_vars: Vec::new(),
+            unknown_vars: Vec::new(),
             residuals: Vec::new(),
             soft_residuals: Vec::new(),
             outputs: HashMap::new(),
@@ -349,6 +356,12 @@ impl GraphBuilder {
     pub fn free_var(&mut self, id: usize, name: Option<String>, initial: f64) -> ExprId {
         let expr = self.push(Op::Var { id, name, initial }, vec![], DType::Scalar);
         self.free_vars.push(expr);
+        expr
+    }
+
+    pub fn unknown_var(&mut self, id: usize, name: Option<String>, initial: f64) -> ExprId {
+        let expr = self.push(Op::Var { id, name, initial }, vec![], DType::Scalar);
+        self.unknown_vars.push(expr);
         expr
     }
 
@@ -568,12 +581,46 @@ impl GraphBuilder {
         self.outputs.insert(name, expr);
     }
 
+    /// Renumber var ids on the builder: free vars get 0..n_free,
+    /// unknowns get n_free..n_free+n_unknown.
+    pub fn assign_var_ids(&mut self) {
+        for (i, &eid) in self.free_vars.iter().enumerate() {
+            if let Op::Var { id, .. } = &mut self.nodes[eid.0].op {
+                *id = i;
+            }
+        }
+        let n_free = self.free_vars.len();
+        for (i, &eid) in self.unknown_vars.iter().enumerate() {
+            if let Op::Var { id, .. } = &mut self.nodes[eid.0].op {
+                *id = n_free + i;
+            }
+        }
+    }
+
+    /// Replace each unknown var with a constant and clear the list.
+    pub fn freeze_unknowns(&mut self, solved_values: &[f64]) {
+        let n_free = self.free_vars.len();
+        for (i, &eid) in self.unknown_vars.iter().enumerate() {
+            let val = solved_values[n_free + i];
+            self.nodes[eid.0].op = Op::Constant(val);
+        }
+        self.unknown_vars.clear();
+    }
+
+    /// Update the initial value of a Var node.
+    pub fn update_var_initial(&mut self, expr_id: ExprId, value: f64) {
+        if let Op::Var { initial, .. } = &mut self.nodes[expr_id.0].op {
+            *initial = value;
+        }
+    }
+
     // === Build ===
 
     pub fn build(self) -> Graph {
         Graph {
             nodes: self.nodes,
             free_vars: self.free_vars,
+            unknown_vars: self.unknown_vars,
             residuals: self.residuals,
             soft_residuals: self.soft_residuals,
             outputs: self.outputs,
@@ -689,6 +736,49 @@ fn vr(values: &[Value], id: ExprId) -> na::UnitQuaternion<f64> { values[id.0].as
 fn vt(values: &[Value], id: ExprId) -> (na::UnitQuaternion<f64>, na::Vector3<f64>) { values[id.0].rot_and_trans() }
 
 impl Graph {
+    /// All solver variables: free vars (re-solved each time) followed by
+    /// unknown vars (solved once then frozen).
+    pub fn all_vars(&self) -> Vec<ExprId> {
+        let mut all = self.free_vars.clone();
+        all.extend_from_slice(&self.unknown_vars);
+        all
+    }
+
+    /// Renumber var ids so that free vars get 0..n_free and unknowns get
+    /// n_free..n_free+n_unknown. This ensures free var ids are stable after
+    /// unknowns are frozen.
+    pub fn assign_var_ids(&mut self) {
+        for (i, &eid) in self.free_vars.iter().enumerate() {
+            if let Op::Var { id, .. } = &mut self.nodes[eid.0].op {
+                *id = i;
+            }
+        }
+        let n_free = self.free_vars.len();
+        for (i, &eid) in self.unknown_vars.iter().enumerate() {
+            if let Op::Var { id, .. } = &mut self.nodes[eid.0].op {
+                *id = n_free + i;
+            }
+        }
+    }
+
+    /// Replace each unknown var with a constant (its solved value) and clear
+    /// the unknown_vars list.
+    pub fn freeze_unknowns(&mut self, solved_values: &[f64]) {
+        let n_free = self.free_vars.len();
+        for (i, &eid) in self.unknown_vars.iter().enumerate() {
+            let val = solved_values[n_free + i];
+            self.nodes[eid.0].op = Op::Constant(val);
+        }
+        self.unknown_vars.clear();
+    }
+
+    /// Update the initial value of a Var node (used to seed the next solve).
+    pub fn update_var_initial(&mut self, expr_id: ExprId, value: f64) {
+        if let Op::Var { initial, .. } = &mut self.nodes[expr_id.0].op {
+            *initial = value;
+        }
+    }
+
     /// All residuals (hard followed by soft) for the solver to minimize.
     pub fn all_residuals(&self) -> Vec<ExprId> {
         let mut all = self.residuals.clone();
@@ -829,24 +919,25 @@ impl Graph {
         vals
     }
 
-    /// Compute the Jacobian ∂residuals/∂free_vars via reverse-mode AD.
+    /// Compute the Jacobian ∂residuals/∂vars via reverse-mode AD.
     ///
-    /// Returns an m×n matrix where m = number of residuals, n = number of free vars.
-    /// Uses left-perturbation convention for Lie groups:
+    /// Returns an m×n matrix where m = number of residuals, n = number of all vars
+    /// (free + unknown). Uses left-perturbation convention for Lie groups:
     ///   Rotation R perturbed as exp([δω]×) · R
     ///   Transform T perturbed as exp(δξ̂) · T
     /// Tangent layout for se(3): [ω₁,ω₂,ω₃, v₁,v₂,v₃] (rotation then translation).
     pub fn jacobian(&self, vars: &[f64]) -> na::DMatrix<f64> {
         let values = self.eval(vars);
         let all_res = self.all_residuals();
+        let all_v = self.all_vars();
         let n_res = all_res.len();
-        let n_vars = self.free_vars.len();
+        let n_vars = all_v.len();
         let mut jac = na::DMatrix::zeros(n_res, n_vars);
 
         for (i, &res_id) in all_res.iter().enumerate() {
             let adj = reverse_pass(&self.nodes, &values, res_id);
-            for (j, &var_id) in self.free_vars.iter().enumerate() {
-                jac[(i, j)] = adj[var_id.0][0]; // free vars are Scalar (tangent dim 1)
+            for (j, &var_id) in all_v.iter().enumerate() {
+                jac[(i, j)] = adj[var_id.0][0]; // vars are Scalar (tangent dim 1)
             }
         }
         jac
@@ -855,8 +946,9 @@ impl Graph {
     /// Compute the Jacobian numerically via central differences (for testing).
     pub fn jacobian_numerical(&self, vars: &[f64], eps: f64) -> na::DMatrix<f64> {
         let all_res = self.all_residuals();
+        let all_v = self.all_vars();
         let n_res = all_res.len();
-        let n_vars = self.free_vars.len();
+        let n_vars = all_v.len();
         let mut jac = na::DMatrix::zeros(n_res, n_vars);
         let mut vars_p = vars.to_vec();
         let mut vars_m = vars.to_vec();

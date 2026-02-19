@@ -28,6 +28,8 @@ struct ResolveResult {
     camera: Option<NodeTransform>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     geometries: Vec<crate::output::InlineGeometryOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -63,10 +65,17 @@ pub fn resolve_model(model_id: usize, config_json: &str) -> Result<JsValue, JsVa
         let snapshot = snapshots.get(&model_id)
             .ok_or_else(|| JsValue::from_str(&format!("No snapshot for model {}", model_id)))?;
 
-        let (nodes, variables, controls, camera, geometries) = resolve_snapshot(snapshot, &config.var_values)
+        let resolved = resolve_snapshot(snapshot, &config.var_values)
             .map_err(|e| JsValue::from_str(&format!("Resolve error: {}", e)))?;
 
-        let result = ResolveResult { nodes, variables, controls, camera, geometries };
+        let result = ResolveResult {
+            nodes: resolved.nodes,
+            variables: resolved.variables,
+            controls: resolved.controls,
+            camera: resolved.camera,
+            geometries: resolved.geometries,
+            warning: resolved.warning,
+        };
         serde_wasm_bindgen::to_value(&result).map_err(|e| JsValue::from_str(&e.to_string()))
     })
 }

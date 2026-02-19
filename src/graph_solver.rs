@@ -79,11 +79,11 @@ pub struct SolverResult {
 /// `initial_vars` must have one entry per free variable in the graph
 /// (indexed by `Var { id, .. }`).
 pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> SolverResult {
-    let n = graph.free_vars.len();
+    let n = graph.all_vars().len();
     let all_res = graph.all_residuals();
     let m = all_res.len();
     let n_hard = graph.n_hard_residuals();
-    assert_eq!(initial_vars.len(), n, "initial_vars length must match free_vars count");
+    assert_eq!(initial_vars.len(), n, "initial_vars length must match all_vars count");
 
     let mut x = na::DVector::from_column_slice(initial_vars);
     let mut lambda = config.lambda_init;

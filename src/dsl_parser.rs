@@ -401,23 +401,23 @@ impl Parser {
                 ))
             }
             Token::Bang => {
-                // ! is syntactic sugar for unknown ()
+                // ! is syntactic sugar for free ()
                 self.next(); // consume '!'
                 let span = self.get_current_span();
-                let unknown_ident = Ident { name: "unknown".to_string(), span };
+                let free_ident = Ident { name: "free".to_string(), span };
                 Some(Expr::Apply(
-                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
+                    Box::new(S { node: Expr::Variable(free_ident.clone()), span: free_ident.span }),
                     Box::new(S { node: Expr::Literal(Literal::Unit), span }),
                 ))
             }
             Token::BangVal(val) => {
-                // !3.3 is syntactic sugar for unknown 3.3
+                // !3.3 is syntactic sugar for free 3.3
                 let val = val;
                 self.next(); // consume '!N'
                 let span = self.get_current_span();
-                let unknown_ident = Ident { name: "unknown".to_string(), span };
+                let free_ident = Ident { name: "free".to_string(), span };
                 Some(Expr::Apply(
-                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
+                    Box::new(S { node: Expr::Variable(free_ident.clone()), span: free_ident.span }),
                     Box::new(S { node: Expr::Literal(Literal::Number(val)), span }),
                 ))
             }

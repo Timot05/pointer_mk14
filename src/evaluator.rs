@@ -56,7 +56,7 @@ pub type Block = Program;
 
 use crate::graph::{ExprId, GraphBuilder, Graph, Value};
 use crate::graph_solver;
-use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable, MeshAttachmentOutput, InlineGeometryOutput};
+use crate::output::{OutputSection, ModelNode, ModelVariable, NodeTransform, NodeVariable, MeshAttachmentOutput, InlineGeometryOutput, AnimationFrame};
 use std::{collections::HashMap, rc::Rc, fmt};
 
 // Runtime value types
@@ -153,6 +153,7 @@ pub struct KinematicVarMeta {
     pub is_free: bool,
 }
 
+#[derive(Clone)]
 pub struct SolvedState {
     pub graph: Graph,
     pub solved_vars: Vec<f64>,
@@ -227,6 +228,12 @@ impl Ctx {
         self.next_free_var += 1;
         self.graph.free_var(id, name, initial)
     }
+
+    pub fn fresh_unknown_var(&mut self, name: Option<String>, initial: f64) -> ExprId {
+        let id = self.next_free_var;
+        self.next_free_var += 1;
+        self.graph.unknown_var(id, name, initial)
+    }
 }
 
 fn register_kinematic_node(
@@ -295,6 +302,17 @@ fn as_rotation(v: RtValue, what: &str) -> Result<ExprId, String> {
 // =========================================================================
 
 fn builtin_unknown() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, arg: RtValue| {
+        let initial = match &arg {
+            RtValue::Scalar(_, Some(v), _) => *v,
+            _ => 0.0,
+        };
+        let expr = ctx.fresh_unknown_var(None, initial);
+        Ok(RtValue::Scalar(expr, None, None))
+    }))
+}
+
+fn builtin_free() -> RtValue {
     RtValue::Func(RtFunc::new(|ctx: &mut Ctx, arg: RtValue| {
         let initial = match &arg {
             RtValue::Scalar(_, Some(v), _) => *v,
@@ -1379,7 +1397,7 @@ fn resolve_for_display(ctx: &Ctx, value: &RtValue) -> RtValue {
     let vars = if let Some(solved) = &ctx.solved {
         solved.solved_vars.clone()
     } else {
-        vec![0.0; graph.free_vars.len()]
+        vec![0.0; graph.all_vars().len()]
     };
     let values = graph.eval(&vars);
     resolve_with_values(value, &values)
@@ -1526,6 +1544,102 @@ fn builtin_range() -> RtValue {
 }
 
 // =========================================================================
+// animate builtin
+// =========================================================================
+
+fn builtin_animate() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, func: RtValue| {
+        let RtValue::Func(f) = func else {
+            return Err("animate expects a function as first argument".into());
+        };
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, steps_val: RtValue| {
+            let steps = as_const(steps_val, "animate steps")? as usize;
+            if steps == 0 { return Err("animate: steps must be > 0".into()); }
+
+            // Save all Ctx fields that the lambda will mutate
+            let saved_graph = ctx.graph.clone();
+            let saved_next_free_var = ctx.next_free_var;
+            let saved_kinematic_nodes = ctx.kinematic_nodes.clone();
+            let saved_pose_to_knode = ctx.pose_to_knode.clone();
+            let saved_solved = ctx.solved.clone();
+            let saved_next_model_id = ctx.next_model_id;
+            let saved_snapshot_keys: Vec<usize> = ctx.model_snapshots.keys().copied().collect();
+            let saved_mesh_attachments = ctx.mesh_attachments.clone();
+            let saved_inline_geometries = ctx.inline_geometries.clone();
+            let saved_last_op_axis = ctx.last_op_axis.clone();
+            let saved_sections_len = ctx.sections.len();
+            let saved_env = ctx.env.clone();
+            let saved_stack = ctx.stack.clone();
+
+            let mut frames = Vec::with_capacity(steps);
+
+            for i in 0..steps {
+                // Restore Ctx to pre-animation state
+                ctx.graph = saved_graph.clone();
+                ctx.next_free_var = saved_next_free_var;
+                ctx.kinematic_nodes = saved_kinematic_nodes.clone();
+                ctx.pose_to_knode = saved_pose_to_knode.clone();
+                ctx.solved = saved_solved.clone();
+                ctx.next_model_id = saved_next_model_id;
+                ctx.model_snapshots.retain(|k, _| saved_snapshot_keys.contains(k));
+                ctx.mesh_attachments = saved_mesh_attachments.clone();
+                ctx.inline_geometries = saved_inline_geometries.clone();
+                ctx.last_op_axis = saved_last_op_axis.clone();
+                ctx.sections.truncate(saved_sections_len);
+                ctx.env = saved_env.clone();
+                ctx.stack = saved_stack.clone();
+
+                let t = if steps == 1 { 0.0 } else { i as f64 / (steps - 1) as f64 };
+                let t_id = ctx.graph.constant(t);
+                let t_val = RtValue::Scalar(t_id, Some(t), None);
+
+                f.call(ctx, t_val)?;
+
+                // Drain Model sections produced by this frame
+                let new_sections: Vec<OutputSection> = ctx.sections.drain(saved_sections_len..).collect();
+                let mut frame_nodes = Vec::new();
+                let mut frame_meshes = Vec::new();
+                let mut frame_camera = None;
+
+                for section in new_sections {
+                    if let OutputSection::Model { nodes, meshes, camera, .. } = section {
+                        frame_nodes.extend(nodes);
+                        frame_meshes.extend(meshes);
+                        if frame_camera.is_none() {
+                            frame_camera = camera;
+                        }
+                    }
+                }
+
+                frames.push(AnimationFrame {
+                    nodes: frame_nodes,
+                    meshes: frame_meshes,
+                    camera: frame_camera,
+                });
+            }
+
+            // Final restore
+            ctx.graph = saved_graph;
+            ctx.next_free_var = saved_next_free_var;
+            ctx.kinematic_nodes = saved_kinematic_nodes;
+            ctx.pose_to_knode = saved_pose_to_knode;
+            ctx.solved = saved_solved;
+            ctx.next_model_id = saved_next_model_id;
+            ctx.model_snapshots.retain(|k, _| saved_snapshot_keys.contains(k));
+            ctx.mesh_attachments = saved_mesh_attachments;
+            ctx.inline_geometries = saved_inline_geometries;
+            ctx.last_op_axis = saved_last_op_axis;
+            ctx.sections.truncate(saved_sections_len);
+            ctx.env = saved_env;
+            ctx.stack = saved_stack;
+
+            ctx.sections.push(OutputSection::Animation { frames });
+            Ok(RtValue::Unit)
+        })))
+    }))
+}
+
+// =========================================================================
 // Stubbed builtins (not yet implemented)
 // =========================================================================
 
@@ -1540,8 +1654,14 @@ fn builtin_stub(name: &'static str) -> RtValue {
 // =========================================================================
 
 fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
-    let graph = ctx.graph.clone().build();
-    let initial: Vec<f64> = graph.free_vars.iter()
+    // Renumber var ids: free vars 0..n_free, unknowns n_free..n_total
+    ctx.graph.assign_var_ids();
+
+    let mut graph = ctx.graph.clone().build();
+
+    // Collect initial values for all vars (free + unknown)
+    let all_v = graph.all_vars();
+    let initial: Vec<f64> = all_v.iter()
         .map(|&eid| match &graph.nodes[eid.0].op {
             crate::graph::Op::Var { initial, .. } => *initial,
             _ => 0.0,
@@ -1568,7 +1688,30 @@ fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
         }
     }
 
-    ctx.solved = Some(SolvedState { graph, solved_vars: result.variables });
+    // Freeze unknowns: replace with constants in ctx.graph, clear unknown_vars
+    let n_free = ctx.graph.free_vars.len();
+    ctx.graph.freeze_unknowns(&result.variables);
+
+    // Update free var initials to solved values (seed for next solve)
+    let free_eids: Vec<ExprId> = ctx.graph.free_vars.clone();
+    for (i, eid) in free_eids.iter().enumerate() {
+        ctx.graph.update_var_initial(*eid, result.variables[i]);
+    }
+
+    // Reset next_free_var to n_free (only free vars remain)
+    ctx.next_free_var = n_free;
+
+    // Also freeze unknowns on the built graph for the snapshot
+    graph.freeze_unknowns(&result.variables);
+    // Update free var initials on snapshot graph too
+    let graph_free_eids: Vec<ExprId> = graph.free_vars.clone();
+    for (i, eid) in graph_free_eids.iter().enumerate() {
+        graph.update_var_initial(*eid, result.variables[i]);
+    }
+    // The snapshot's solved_vars should only contain free var values
+    let free_solved: Vec<f64> = result.variables[..n_free].to_vec();
+
+    ctx.solved = Some(SolvedState { graph, solved_vars: free_solved });
     Ok(())
 }
 
@@ -1940,6 +2083,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("/".into(), builtin_binop(InfixOp::Div));
 
     ctx.env.insert("unknown".into(), builtin_unknown());
+    ctx.env.insert("free".into(), builtin_free());
     ctx.env.insert("linear_translation".into(), builtin_linear_translation());
     ctx.env.insert("one_dof_rotation".into(), builtin_one_dof_rotation());
     ctx.env.insert("two_dof_rotation".into(), builtin_two_dof_rotation());
@@ -2076,7 +2220,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
     ctx.env.insert("solve_load".into(), builtin_stub("solve_load"));
-    ctx.env.insert("animate".into(), builtin_stub("animate"));
+    ctx.env.insert("animate".into(), builtin_animate());
     ctx.env.insert("plot".into(), builtin_plot());
     ctx.env.insert("range".into(), builtin_range());
 
@@ -2105,13 +2249,22 @@ pub fn eval_to_sections_and_snapshots(program: &Program) -> Result<(Vec<OutputSe
     Ok((ctx.sections, ctx.model_snapshots))
 }
 
+/// Result of re-evaluating a model snapshot.
+pub struct ResolveSnapshotResult {
+    pub nodes: Vec<ModelNode>,
+    pub variables: Vec<ModelVariable>,
+    pub controls: Vec<ModelVariable>,
+    pub camera: Option<NodeTransform>,
+    pub geometries: Vec<InlineGeometryOutput>,
+    pub warning: Option<String>,
+}
+
 /// Re-evaluate a model snapshot with patched control values.
 /// `var_values` maps ExprId.0 → new constant value for controls.
-/// Returns (nodes, variables, controls, camera, geometries).
 pub fn resolve_snapshot(
     snapshot: &GraphModelSnapshot,
     var_values: &HashMap<usize, f64>,
-) -> Result<(Vec<ModelNode>, Vec<ModelVariable>, Vec<ModelVariable>, Option<NodeTransform>, Vec<InlineGeometryOutput>), String> {
+) -> Result<ResolveSnapshotResult, String> {
     use crate::graph::Op;
 
     // Clone graph and patch constants for changed controls
@@ -2123,15 +2276,31 @@ pub fn resolve_snapshot(
     }
 
     // Re-solve if there are free vars and residuals (hard or soft)
+    let mut warning = None;
     let solved_vars = if !graph.free_vars.is_empty() && (!graph.residuals.is_empty() || !graph.soft_residuals.is_empty()) {
         let initial = snapshot.solved_vars.clone();
         let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
+        if !result.converged {
+            warning = Some(format!("Solver did not converge (residual: {:.2e})", result.residual_norm));
+        }
         result.variables
     } else {
         snapshot.solved_vars.clone()
     };
 
     let values = graph.eval(&solved_vars);
+
+    // Check hard residuals even when there are no free vars — controls may
+    // have moved the mechanism into an infeasible configuration.
+    if warning.is_none() && !graph.residuals.is_empty() {
+        let residual_norm: f64 = graph.residuals.iter()
+            .map(|&rid| { let v = values[rid.0].as_scalar(); v * v })
+            .sum::<f64>()
+            .sqrt();
+        if residual_norm > 1e-6 {
+            warning = Some(format!("Constraints violated (residual: {:.2e})", residual_norm));
+        }
+    }
 
     let (model_nodes, model_variables) = build_model_nodes(
         &snapshot.kinematic_nodes,
@@ -2173,7 +2342,14 @@ pub fn resolve_snapshot(
         &values,
     )?;
 
-    Ok((model_nodes, model_variables, controls, camera, geometries))
+    Ok(ResolveSnapshotResult {
+        nodes: model_nodes,
+        variables: model_variables,
+        controls,
+        camera,
+        geometries,
+        warning,
+    })
 }
 
 pub fn eval_program(ctx: &mut Ctx, prog: &Program) -> Result<(), String> {
@@ -2518,13 +2694,15 @@ map row xs |> plot
         // Previously this would fail because +/-/*// required constants
         let program = crate::dsl_parser::parse("let x = unknown ()\nlet y = x + 1.0").unwrap();
         let graph = eval_to_graph(&program).unwrap();
-        assert_eq!(graph.free_vars.len(), 1);
+        assert_eq!(graph.unknown_vars.len(), 1);
+        assert_eq!(graph.free_vars.len(), 0);
     }
 
     #[test]
     fn sin_cos_on_unknowns() {
         let program = crate::dsl_parser::parse("let x = unknown ()\nlet y = sin x").unwrap();
         let graph = eval_to_graph(&program).unwrap();
-        assert_eq!(graph.free_vars.len(), 1);
+        assert_eq!(graph.unknown_vars.len(), 1);
+        assert_eq!(graph.free_vars.len(), 0);
     }
 }

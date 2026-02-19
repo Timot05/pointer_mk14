@@ -75,6 +75,7 @@
     let configVersion = 0;
     let updateInFlight: Record<number, boolean> = {};
     let updateDirty: Record<number, boolean> = {};
+    let modelWarnings: Record<number, string | null> = {};
 
     // Animation playback state (keyed by section index)
     let animationPlaying: Record<number, boolean> = {};
@@ -146,6 +147,8 @@
                     if (data.geometries) section.geometries = data.geometries;
                 }
             }
+            modelWarnings[modelId] = data.warning || null;
+            modelWarnings = modelWarnings; // trigger reactivity
             sections = sections; // trigger reactivity
         } catch (error) {
             console.error('Error updating model:', error);
@@ -442,6 +445,9 @@
                                 highlightSpans = null;
                             }}
                         />
+                        {#if modelWarnings[section.id]}
+                            <div class="viewer-warning">{modelWarnings[section.id]}</div>
+                        {/if}
                     </div>
                 {/if}
                 {/if}
@@ -845,5 +851,22 @@
         flex-direction: column;
         gap: 2px;
         white-space: nowrap;
+    }
+
+    .viewer-warning {
+        position: absolute;
+        bottom: 8px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #8B4513;
+        color: #fff;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        padding: 4px 12px;
+        border-radius: 4px;
+        opacity: 0.9;
+        pointer-events: none;
+        white-space: nowrap;
+        z-index: 10;
     }
 </style>
