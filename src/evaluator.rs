@@ -157,6 +157,8 @@ pub struct KinematicVarMeta {
 pub struct SolvedState {
     pub graph: Graph,
     pub solved_vars: Vec<f64>,
+    /// ExprIds that were unknown vars before freezing (now Op::Constant).
+    pub frozen_unknown_eids: Vec<ExprId>,
 }
 
 /// Snapshot of everything needed to re-evaluate a model with changed control values.
@@ -1355,7 +1357,7 @@ fn format_value(value: &RtValue) -> String {
         RtValue::Pose(id) => format!("pose({:?})", id),
         RtValue::Rotation(id) => format!("rotation({:?})", id),
         RtValue::Translation(id) => format!("translation({:?})", id),
-        RtValue::Func(_) => "<function>".into(),
+        RtValue::Func(_) => "[function]".into(),
         RtValue::List(items) => {
             let inner: Vec<String> = items.iter().map(|v| format_value(v)).collect();
             format!("[{}]", inner.join(", "))
@@ -1366,7 +1368,7 @@ fn format_value(value: &RtValue) -> String {
         }
         RtValue::Str(s) => s.clone(),
         RtValue::Unit => "()".into(),
-        RtValue::Shape(_) => "<shape>".into(),
+        RtValue::Shape(_) => "[shape]".into(),
     }
 }
 
@@ -1640,12 +1642,148 @@ fn builtin_animate() -> RtValue {
 }
 
 // =========================================================================
-// Stubbed builtins (not yet implemented)
+// Load solver builtins
 // =========================================================================
 
-fn builtin_stub(name: &'static str) -> RtValue {
-    RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, _value: RtValue| {
-        Err(format!("{} is not yet implemented", name))
+/// `active force dof` — annotates a DOF with an applied force.
+/// Returns the DOF value (passthrough).
+fn builtin_active() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, force_arg: RtValue| {
+        let (force_eid, _) = as_graph_scalar(force_arg, "active: force")?;
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, dof_arg: RtValue| {
+            let (dof_eid, dof_val, dof_name) = match dof_arg {
+                RtValue::Scalar(eid, val, name) => (eid, val, name),
+                _ => return Err("active: dof must be a scalar".into()),
+            };
+            let active_eid = ctx.graph.active(dof_eid, force_eid);
+            Ok(RtValue::Scalar(active_eid, dof_val, dof_name))
+        })))
+    }))
+}
+
+/// `solve_load [extra1; extra2; ...]` — run the load solver.
+///
+/// All existing free vars (`!`) are automatically included as DOFs.
+/// The list adds extra frozen vars (typically `?` unknowns) to promote
+/// back to Op::Var for the load analysis.
+///
+/// Classification via Op::Active annotations:
+///   - Active with known force → free DOF, Q = force
+///   - Active with unknown force (was `?`) → constrained, reaction written back
+///   - No Active annotation → passive, Q = 0
+fn do_solve_loads(ctx: &mut Ctx, extra_eids: &[ExprId]) -> Result<(), String> {
+    use crate::graph::{Op, ExprId as EId, DType};
+    use crate::loads::{self, VarClass};
+
+    let solved = ctx.solved.as_ref()
+        .ok_or("solve_load: must call solve() first")?;
+
+    // Clone the solved graph to build the load graph
+    let mut load_graph = solved.graph.clone();
+
+    // Track which ExprIds were originally unknown vars (now frozen to constants)
+    let frozen_unknown_set: std::collections::HashSet<usize> =
+        solved.frozen_unknown_eids.iter().map(|e| e.0).collect();
+
+    // Existing free vars are already Op::Var — just collect the set to avoid duplicates
+    let existing_free: std::collections::HashSet<usize> =
+        load_graph.free_vars.iter().map(|e| e.0).collect();
+
+    // Promote each extra DOF back to Op::Var and append to free_vars
+    let n_existing = load_graph.free_vars.len();
+    for (i, &eid) in extra_eids.iter().enumerate() {
+        if existing_free.contains(&eid.0) { continue; }
+        let current_val = match &load_graph.nodes[eid.0].op {
+            Op::Var { initial, .. } => *initial,
+            Op::Constant(v) => *v,
+            Op::NameRef { value, .. } => *value,
+            other => return Err(format!("solve_load: DOF node is {:?}, expected a variable", other)),
+        };
+        load_graph.nodes[eid.0].op = Op::Var { id: n_existing + i, name: None, initial: current_val };
+        load_graph.nodes[eid.0].dtype = DType::Scalar;
+        load_graph.free_vars.push(eid);
+    }
+
+    // Reassign var ids to be contiguous
+    load_graph.assign_var_ids();
+
+    // Collect initial values for all vars
+    let var_values: Vec<f64> = load_graph.free_vars.iter()
+        .map(|&eid| match &load_graph.nodes[eid.0].op {
+            Op::Var { initial, .. } => *initial,
+            _ => 0.0,
+        })
+        .collect();
+
+    // Scan for Op::Active nodes → build map: dof_eid.0 → force_eid
+    let mut active_map: HashMap<usize, EId> = HashMap::new();
+    for node in &load_graph.nodes {
+        if let Op::Active = &node.op {
+            let dof_eid = node.inputs[0];
+            let force_eid = node.inputs[1];
+            active_map.insert(dof_eid.0, force_eid);
+        }
+    }
+
+    // Evaluate graph to get concrete force values
+    let values = load_graph.eval(&var_values);
+
+    // Build var classification for each DOF
+    let mut var_classes: Vec<VarClass> = Vec::new();
+    let mut reaction_writebacks: Vec<(EId, usize)> = Vec::new(); // (force_eid, var_index)
+
+    for (var_idx, &var_eid) in load_graph.free_vars.iter().enumerate() {
+        if let Some(&force_eid) = active_map.get(&var_eid.0) {
+            if frozen_unknown_set.contains(&force_eid.0) {
+                // Force was an unknown var (now frozen) → reaction query
+                var_classes.push(VarClass::Constrained);
+                reaction_writebacks.push((force_eid, var_idx));
+            } else {
+                // Force is a known value
+                let force_val = values[force_eid.0].as_scalar();
+                var_classes.push(VarClass::Active(force_val));
+            }
+        } else {
+            // No Active annotation → passive (free DOF, Q=0)
+            var_classes.push(VarClass::Passive);
+        }
+    }
+
+    let result = loads::solve_loads(&load_graph, &var_values, &var_classes)?;
+
+    // Write reaction values back to env
+    for &(force_eid, var_idx) in &reaction_writebacks {
+        if let Some(&(_, reaction_val)) = result.constrained_reactions.iter()
+            .find(|&&(idx, _)| idx == var_idx)
+        {
+            for v in ctx.env.values_mut() {
+                if let RtValue::Scalar(eid, cached, _) = v {
+                    if eid.0 == force_eid.0 {
+                        *cached = Some(reaction_val);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn builtin_solve_load() -> RtValue {
+    RtValue::Func(RtFunc::new(|ctx: &mut Ctx, list_arg: RtValue| {
+        let dofs = match list_arg {
+            RtValue::List(items) => items,
+            _ => return Err("solve_load expects a list of DOF variables".into()),
+        };
+        let mut dof_eids = Vec::with_capacity(dofs.len());
+        for (i, dof) in dofs.iter().enumerate() {
+            match dof {
+                RtValue::Scalar(eid, _, _) => dof_eids.push(*eid),
+                _ => return Err(format!("solve_load: element {} must be a scalar", i)),
+            }
+        }
+        do_solve_loads(ctx, &dof_eids)?;
+        Ok(RtValue::Unit)
     }))
 }
 
@@ -1701,6 +1839,9 @@ fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
     // Reset next_free_var to n_free (only free vars remain)
     ctx.next_free_var = n_free;
 
+    // Save unknown var ExprIds before freezing (for load solver)
+    let frozen_unknown_eids = graph.unknown_vars.clone();
+
     // Also freeze unknowns on the built graph for the snapshot
     graph.freeze_unknowns(&result.variables);
     // Update free var initials on snapshot graph too
@@ -1711,7 +1852,7 @@ fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
     // The snapshot's solved_vars should only contain free var values
     let free_solved: Vec<f64> = result.variables[..n_free].to_vec();
 
-    ctx.solved = Some(SolvedState { graph, solved_vars: free_solved });
+    ctx.solved = Some(SolvedState { graph, solved_vars: free_solved, frozen_unknown_eids });
     Ok(())
 }
 
@@ -2108,8 +2249,6 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("rx".into(), builtin_rx());
     ctx.env.insert("ry".into(), builtin_ry());
     ctx.env.insert("rz".into(), builtin_rz());
-    ctx.env.insert("passive".into(), builtin_stub("passive"));
-    ctx.env.insert("active".into(), builtin_stub("active"));
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("try_collapse".into(), builtin_try_collapse());
     ctx.env.insert("mesh".into(), builtin_mesh());
@@ -2219,7 +2358,8 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("zip_with".into(), builtin_zip_with());
     ctx.env.insert("printfn".into(), builtin_printfn());
     ctx.env.insert("solve".into(), builtin_solve());
-    ctx.env.insert("solve_load".into(), builtin_stub("solve_load"));
+    ctx.env.insert("active".into(), builtin_active());
+    ctx.env.insert("solve_load".into(), builtin_solve_load());
     ctx.env.insert("animate".into(), builtin_animate());
     ctx.env.insert("plot".into(), builtin_plot());
     ctx.env.insert("range".into(), builtin_range());

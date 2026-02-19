@@ -571,3 +571,139 @@ show newOrigin cam2 [angle1; angle2]
     let result = evaluator::eval_to_sections(&program);
     assert!(result.is_ok(), "eval failed: {:?}", result.err());
 }
+
+/// Two free-var joints with active annotations. Joint1 has applied torque 1.0,
+/// joint2 has a reaction query. Free vars are auto-included, list is empty.
+#[test]
+fn load_solver_reaction_on_constrained_dof() {
+    let src = "\
+let a = origin
+let reaction = ?
+let b = rz (active 1.0 !) a
+let c = tx 1.0 b
+let d = rz (active reaction !) c
+let e = tx 1.0 d
+let target = ty 1.0 (tx 1.0 a)
+collapse e target
+solve ()
+solve_load []
+printfn reaction";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    // With applied torque on one joint, the reaction on the other should be non-zero
+    assert!(val.abs() > 1e-6, "expected non-zero reaction, got {}", val);
+}
+
+/// Single free-var joint with reaction query, no applied forces → zero reaction.
+#[test]
+fn load_solver_zero_reaction_no_applied_force() {
+    let src = "\
+let a = origin
+let reaction = ?
+let b = rz (active reaction !) a
+let c = tx 1.0 b
+let target = tx 1.0 a
+collapse c target
+solve ()
+solve_load []
+printfn reaction";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    // No applied forces anywhere → reaction should be zero
+    assert!(val.abs() < 1e-6, "expected ~0 reaction, got {}", val);
+}
+
+/// Mix of ! and ? vars: angle uses ?, promoted via list. Reaction query on it.
+#[test]
+fn load_solver_promoted_unknown_var() {
+    let src = "\
+let angle = ?
+let reaction = ?
+let a = rz (active reaction angle) origin
+let b = rz (active 1.0 !) origin
+collapse a b
+solve ()
+solve_load [angle]
+printfn reaction";
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let text = sections.iter().find_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    });
+    assert!(text.is_some(), "expected printfn output");
+    let val: f64 = text.unwrap().parse().expect("expected a number");
+    assert!((val - 1.0).abs() < 1e-6, "expected reaction ≈ 1.0, got {}", val);
+}
+
+/// Rebinding a NameRef inside a function should update the graph node,
+/// so solve_load sees different values on each call.
+#[test]
+fn load_solver_varies_with_rebinding() {
+    let src = r#"
+let x = 0
+tx (active 0 x) origin
+ty (active 1 !) origin
+collapse pop pop
+let f = fun a ->
+    let x = a
+    solve ()
+    solve_load []
+    x
+end
+printfn (f 0.0)
+printfn (f 0.5)
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    assert_eq!(texts.len(), 2, "expected 2 printfn outputs, got {:?}", texts);
+    let v1: f64 = texts[0].parse().expect("expected number");
+    let v2: f64 = texts[1].parse().expect("expected number");
+    // The two calls should produce different x values
+    assert!((v1 - v2).abs() > 1e-6,
+        "expected different values for different inputs, got {} and {}", v1, v2);
+}
+
+/// Calling solve() + solve_load inside a mapped function should vary with input.
+/// The function rebinds x (updating the NameRef) and reads the outer reaction.
+#[test]
+fn load_solver_in_map_varies() {
+    let src = r#"
+let x = 0
+let reaction = ?
+tx (active reaction x) origin
+ty (active 1 !) origin
+collapse pop pop
+
+let f = fun a ->
+    let x = a
+    solve ()
+    solve_load [x]
+    (a, reaction)
+end
+
+printfn (f 0.0)
+printfn (f 0.5)
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    assert_eq!(texts.len(), 2, "expected 2 printfn outputs, got {:?}", texts);
+    // The reaction values should differ for different x inputs
+    assert_ne!(texts[0], texts[1],
+        "expected different outputs, got same: {:?}", texts[0]);
+}

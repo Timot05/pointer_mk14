@@ -261,6 +261,11 @@ pub enum Op {
     /// Full 6-DOF pose error (translation + rotation).
     /// `(Transform, Transform) → Scalar`
     PoseError,
+
+    /// Load annotation: marks a kinematic DOF as having an associated force.
+    /// `(Scalar, Scalar) → Scalar`  — inputs: [dof_eid, force_eid]
+    /// Eval: passthrough (returns value of dof_eid).
+    Active,
 }
 
 // ---------------------------------------------------------------------------
@@ -599,6 +604,12 @@ impl GraphBuilder {
     /// Add a scalar expression as a soft residual (minimized but not required for convergence).
     pub fn add_soft_residual(&mut self, expr: ExprId) {
         self.soft_residuals.push(expr);
+    }
+
+    /// Mark a DOF as having an associated force (load annotation).
+    /// Returns a passthrough node that evaluates to the DOF's value.
+    pub fn active(&mut self, dof: ExprId, force: ExprId) -> ExprId {
+        self.push(Op::Active, vec![dof, force], DType::Scalar)
     }
 
     // === Outputs ===
@@ -940,6 +951,9 @@ impl Graph {
                     let trans_err = (t1 - t2).norm_squared();
                     Value::Scalar(rot_err + trans_err)
                 }
+
+                // -- Load annotation (passthrough) --
+                Op::Active => vals[inp[0].0].clone(),
             };
             vals.push(v);
         }
@@ -1355,6 +1369,13 @@ fn reverse_pass(nodes: &[Expr], values: &[Value], seed_id: ExprId) -> Vec<Vec<f6
                 for k in 0..3 { adj[inp[0].0][3 + k] += dv1[k]; }
                 for k in 0..3 { adj[inp[1].0][k] += dw2_t[k] + dw2_r[k]; }
                 for k in 0..3 { adj[inp[1].0][3 + k] += dv2[k]; }
+            }
+
+            // =================================================================
+            // Load annotation (passthrough)
+            // =================================================================
+            Op::Active => {
+                adj[inp[0].0][0] += a[0];
             }
         }
     }
