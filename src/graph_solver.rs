@@ -80,7 +80,9 @@ pub struct SolverResult {
 /// (indexed by `Var { id, .. }`).
 pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> SolverResult {
     let n = graph.free_vars.len();
-    let m = graph.residuals.len();
+    let all_res = graph.all_residuals();
+    let m = all_res.len();
+    let n_hard = graph.n_hard_residuals();
     assert_eq!(initial_vars.len(), n, "initial_vars length must match free_vars count");
 
     let mut x = na::DVector::from_column_slice(initial_vars);
@@ -90,18 +92,19 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
         let vars = x.as_slice();
         let values = graph.eval(vars);
 
-        // Residual vector r
+        // Full residual vector (hard + soft)
         let r = na::DVector::from_iterator(
             m,
-            graph.residuals.iter().map(|&id| values[id.0].as_scalar()),
+            all_res.iter().map(|&id| values[id.0].as_scalar()),
         );
         let cost = r.dot(&r);
+        let r_hard_norm = r.rows(0, n_hard).norm();
 
-        // Check residual convergence
-        if r.norm() < config.residual_tol {
+        // Check residual convergence (hard only — skip when there are none)
+        if n_hard > 0 && r_hard_norm < config.residual_tol {
             return SolverResult {
                 variables: x.as_slice().to_vec(),
-                residual_norm: r.norm(),
+                residual_norm: r_hard_norm,
                 iterations: iter,
                 converged: true,
             };
@@ -116,9 +119,9 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
         if jtr.norm() < config.gradient_tol {
             return SolverResult {
                 variables: x.as_slice().to_vec(),
-                residual_norm: r.norm(),
+                residual_norm: r_hard_norm,
                 iterations: iter,
-                converged: r.norm() < config.residual_tol.sqrt(),
+                converged: r_hard_norm < config.residual_tol.sqrt(),
             };
         }
 
@@ -139,7 +142,7 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
                 let values_new = graph.eval(x_new.as_slice());
                 let r_new = na::DVector::from_iterator(
                     m,
-                    graph.residuals.iter().map(|&id| values_new[id.0].as_scalar()),
+                    all_res.iter().map(|&id| values_new[id.0].as_scalar()),
                 );
                 let cost_new = r_new.dot(&r_new);
 
@@ -147,14 +150,15 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
                     // Accept step, decrease damping
                     x = x_new;
                     lambda = (lambda * config.lambda_down).max(1e-15);
+                    let r_new_hard_norm = r_new.rows(0, n_hard).norm();
 
                     // Check step convergence (relative to state)
                     if delta.norm() < config.step_tol * (1.0 + x.norm()) {
                         return SolverResult {
                             variables: x.as_slice().to_vec(),
-                            residual_norm: r_new.norm(),
+                            residual_norm: r_new_hard_norm,
                             iterations: iter + 1,
-                            converged: r_new.norm() < config.residual_tol.sqrt(),
+                            converged: r_new_hard_norm < config.residual_tol.sqrt(),
                         };
                     }
                     break;
@@ -166,7 +170,7 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
             if lambda > 1e16 {
                 return SolverResult {
                     variables: x.as_slice().to_vec(),
-                    residual_norm: r.norm(),
+                    residual_norm: r_hard_norm,
                     iterations: iter + 1,
                     converged: false,
                 };
@@ -176,15 +180,15 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
 
     // Max iterations reached
     let values = graph.eval(x.as_slice());
-    let r_norm = na::DVector::from_iterator(
-        m,
+    let r_hard_norm = na::DVector::from_iterator(
+        n_hard,
         graph.residuals.iter().map(|&id| values[id.0].as_scalar()),
     )
     .norm();
 
     SolverResult {
         variables: x.as_slice().to_vec(),
-        residual_norm: r_norm,
+        residual_norm: r_hard_norm,
         iterations: config.max_iterations,
         converged: false,
     }

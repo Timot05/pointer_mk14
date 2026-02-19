@@ -31,14 +31,14 @@ let yawLength = tx 0.004
 
 let makeFinger = fun atPos ->
     cons yawLength (repeat 2 sectionLength)
-    scan app pop atPos
+    scan app atPos pop
     firstBodyLast yaw (map section) tip pop
 end
 
 let makeThumb = fun atPos ->
     atPos |> rz (PI/2) |> trap
     [trapLength; sectionLength]
-    scan app pop atPos
+    scan app atPos pop
     // firstBodyLast trap (map section) tip pop
 end
 

@@ -839,107 +839,137 @@ fn builtin_three_dof_translation() -> RtValue {
     }))
 }
 
-fn builtin_collapse() -> RtValue {
-    RtValue::Func(RtFunc::new(|_ctx, op1| {
-        // Accept Scalar, Pose, Rotation, or Translation
-        enum CollapseArg { Scalar(ExprId), Rotation(ExprId), Pose(ExprId), Translation(ExprId) }
+/// Weight applied to soft (try_collapse) residuals.
+const SOFT_WEIGHT: f64 = 0.01;
+
+enum CollapseArg { Scalar(ExprId), Rotation(ExprId), Pose(ExprId), Translation(ExprId) }
+
+fn add_residual_maybe_soft(ctx: &mut Ctx, expr: ExprId, soft: bool) {
+    if soft {
+        let w = ctx.graph.constant(SOFT_WEIGHT);
+        let weighted = ctx.graph.mul(w, expr);
+        ctx.graph.add_soft_residual(weighted);
+    } else {
+        ctx.graph.add_residual(expr);
+    }
+}
+
+fn emit_collapse_residuals(ctx: &mut Ctx, arg1: &CollapseArg, op2: RtValue, soft: bool) -> Result<RtValue, String> {
+    let name = if soft { "try_collapse" } else { "collapse" };
+
+    // Scalar + Scalar: single residual (a - b)
+    if let CollapseArg::Scalar(a_id) = arg1 {
+        let (b_id, _) = as_graph_scalar(op2, &format!("{name} second argument (scalar)"))?;
+        let diff = ctx.graph.sub(*a_id, b_id);
+        add_residual_maybe_soft(ctx, diff, soft);
+        return Ok(RtValue::Scalar(*a_id, None, None));
+    }
+
+    // Translation + Translation: 3 translation residuals only
+    if let CollapseArg::Translation(t1) = arg1 {
+        let t2 = match &op2 {
+            RtValue::Translation(id) => *id,
+            RtValue::Pose(id) => ctx.graph.get_translation(*id),
+            _ => return Err(format!("{name} second argument must be a translation or pose")),
+        };
+        let tdiff = ctx.graph.vec3_sub(*t1, t2);
+        let tx = ctx.graph.vec3_x(tdiff);
+        let ty = ctx.graph.vec3_y(tdiff);
+        let tz = ctx.graph.vec3_z(tdiff);
+        add_residual_maybe_soft(ctx, tx, soft);
+        add_residual_maybe_soft(ctx, ty, soft);
+        add_residual_maybe_soft(ctx, tz, soft);
+        return Ok(RtValue::Translation(*t1));
+    }
+
+    let (op1_expr, op1_is_rot) = match arg1 {
+        CollapseArg::Rotation(id) => (*id, true),
+        CollapseArg::Pose(id) => (*id, false),
+        CollapseArg::Scalar(_) | CollapseArg::Translation(_) => unreachable!(),
+    };
+    let (op2_expr, op2_is_rot, op2_is_trans) = match &op2 {
+        RtValue::Pose(id) => (*id, false, false),
+        RtValue::Rotation(id) => (*id, true, false),
+        RtValue::Translation(id) => (*id, false, true),
+        _ => return Err(format!("{name} second argument must be a pose, rotation, or translation")),
+    };
+
+    if op1_is_rot && op2_is_rot {
+        // Rotation-only collapse: 3 rotation residuals
+        let r1_inv = ctx.graph.rot_invert(op1_expr);
+        let rrel = ctx.graph.rot_compose(r1_inv, op2_expr);
+        let rv = ctx.graph.rot_log(rrel);
+        let rx = ctx.graph.vec3_x(rv);
+        let ry = ctx.graph.vec3_y(rv);
+        let rz = ctx.graph.vec3_z(rv);
+        add_residual_maybe_soft(ctx, rx, soft);
+        add_residual_maybe_soft(ctx, ry, soft);
+        add_residual_maybe_soft(ctx, rz, soft);
+        Ok(RtValue::Rotation(op1_expr))
+    } else {
+        // Full 6-DOF collapse: auto-promote rotations/translations to transforms
+        let pose1 = if op1_is_rot { ctx.graph.rot_to_transform(op1_expr) } else { op1_expr };
+        let pose2 = if op2_is_rot {
+            ctx.graph.rot_to_transform(op2_expr)
+        } else if op2_is_trans {
+            ctx.graph.trans_from_vec(op2_expr)
+        } else {
+            op2_expr
+        };
+
+        // Translation residuals: 3 components of (t1 - t2)
+        let t1 = ctx.graph.get_translation(pose1);
+        let t2 = ctx.graph.get_translation(pose2);
+        let tdiff = ctx.graph.vec3_sub(t1, t2);
+        let tx = ctx.graph.vec3_x(tdiff);
+        let ty = ctx.graph.vec3_y(tdiff);
+        let tz = ctx.graph.vec3_z(tdiff);
+        add_residual_maybe_soft(ctx, tx, soft);
+        add_residual_maybe_soft(ctx, ty, soft);
+        add_residual_maybe_soft(ctx, tz, soft);
+
+        // Rotation residuals: 3 components of log(R1^-1 * R2)
+        let r1 = ctx.graph.get_rotation(pose1);
+        let r2 = ctx.graph.get_rotation(pose2);
+        let r1_inv = ctx.graph.rot_invert(r1);
+        let rrel = ctx.graph.rot_compose(r1_inv, r2);
+        let rv = ctx.graph.rot_log(rrel);
+        let rx = ctx.graph.vec3_x(rv);
+        let ry = ctx.graph.vec3_y(rv);
+        let rz = ctx.graph.vec3_z(rv);
+        add_residual_maybe_soft(ctx, rx, soft);
+        add_residual_maybe_soft(ctx, ry, soft);
+        add_residual_maybe_soft(ctx, rz, soft);
+
+        Ok(RtValue::Pose(pose1))
+    }
+}
+
+fn builtin_collapse_impl(soft: bool) -> RtValue {
+    RtValue::Func(RtFunc::new(move |_ctx, op1| {
         let arg1 = match &op1 {
             RtValue::Scalar(id, _, _) => CollapseArg::Scalar(*id),
             RtValue::Rotation(id) => CollapseArg::Rotation(*id),
             RtValue::Pose(id) => CollapseArg::Pose(*id),
             RtValue::Translation(id) => CollapseArg::Translation(*id),
-            _ => return Err("collapse first argument must be a scalar, rotation, translation, or pose".into()),
+            _ => {
+                let name = if soft { "try_collapse" } else { "collapse" };
+                return Err(format!("{name} first argument must be a scalar, rotation, translation, or pose"));
+            }
         };
 
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, op2| {
-            // Scalar + Scalar: single residual (a - b)
-            if let CollapseArg::Scalar(a_id) = &arg1 {
-                let (b_id, _) = as_graph_scalar(op2, "collapse second argument (scalar)")?;
-                let diff = ctx.graph.sub(*a_id, b_id);
-                ctx.graph.add_residual(diff);
-                return Ok(RtValue::Scalar(*a_id, None, None));
-            }
-
-            // Translation + Translation: 3 translation residuals only
-            if let CollapseArg::Translation(t1) = &arg1 {
-                let t2 = match &op2 {
-                    RtValue::Translation(id) => *id,
-                    RtValue::Pose(id) => ctx.graph.get_translation(*id),
-                    _ => return Err("collapse second argument must be a translation or pose".into()),
-                };
-                let tdiff = ctx.graph.vec3_sub(*t1, t2);
-                let tx = ctx.graph.vec3_x(tdiff);
-                let ty = ctx.graph.vec3_y(tdiff);
-                let tz = ctx.graph.vec3_z(tdiff);
-                ctx.graph.add_residual(tx);
-                ctx.graph.add_residual(ty);
-                ctx.graph.add_residual(tz);
-                return Ok(RtValue::Translation(*t1));
-            }
-
-            let (op1_expr, op1_is_rot) = match &arg1 {
-                CollapseArg::Rotation(id) => (*id, true),
-                CollapseArg::Pose(id) => (*id, false),
-                CollapseArg::Scalar(_) | CollapseArg::Translation(_) => unreachable!(),
-            };
-            let (op2_expr, op2_is_rot, op2_is_trans) = match &op2 {
-                RtValue::Pose(id) => (*id, false, false),
-                RtValue::Rotation(id) => (*id, true, false),
-                RtValue::Translation(id) => (*id, false, true),
-                _ => return Err("collapse second argument must be a pose, rotation, or translation".into()),
-            };
-
-            if op1_is_rot && op2_is_rot {
-                // Rotation-only collapse: 3 rotation residuals
-                let r1_inv = ctx.graph.rot_invert(op1_expr);
-                let rrel = ctx.graph.rot_compose(r1_inv, op2_expr);
-                let rv = ctx.graph.rot_log(rrel);
-                let rx = ctx.graph.vec3_x(rv);
-                let ry = ctx.graph.vec3_y(rv);
-                let rz = ctx.graph.vec3_z(rv);
-                ctx.graph.add_residual(rx);
-                ctx.graph.add_residual(ry);
-                ctx.graph.add_residual(rz);
-                Ok(RtValue::Rotation(op1_expr))
-            } else {
-                // Full 6-DOF collapse: auto-promote rotations/translations to transforms
-                let pose1 = if op1_is_rot { ctx.graph.rot_to_transform(op1_expr) } else { op1_expr };
-                let pose2 = if op2_is_rot {
-                    ctx.graph.rot_to_transform(op2_expr)
-                } else if op2_is_trans {
-                    ctx.graph.trans_from_vec(op2_expr)
-                } else {
-                    op2_expr
-                };
-
-                // Translation residuals: 3 components of (t1 - t2)
-                let t1 = ctx.graph.get_translation(pose1);
-                let t2 = ctx.graph.get_translation(pose2);
-                let tdiff = ctx.graph.vec3_sub(t1, t2);
-                let tx = ctx.graph.vec3_x(tdiff);
-                let ty = ctx.graph.vec3_y(tdiff);
-                let tz = ctx.graph.vec3_z(tdiff);
-                ctx.graph.add_residual(tx);
-                ctx.graph.add_residual(ty);
-                ctx.graph.add_residual(tz);
-
-                // Rotation residuals: 3 components of log(R1^-1 * R2)
-                let r1 = ctx.graph.get_rotation(pose1);
-                let r2 = ctx.graph.get_rotation(pose2);
-                let r1_inv = ctx.graph.rot_invert(r1);
-                let rrel = ctx.graph.rot_compose(r1_inv, r2);
-                let rv = ctx.graph.rot_log(rrel);
-                let rx = ctx.graph.vec3_x(rv);
-                let ry = ctx.graph.vec3_y(rv);
-                let rz = ctx.graph.vec3_z(rv);
-                ctx.graph.add_residual(rx);
-                ctx.graph.add_residual(ry);
-                ctx.graph.add_residual(rz);
-
-                Ok(RtValue::Pose(pose1))
-            }
+            emit_collapse_residuals(ctx, &arg1, op2, soft)
         })))
     }))
+}
+
+fn builtin_collapse() -> RtValue {
+    builtin_collapse_impl(false)
+}
+
+fn builtin_try_collapse() -> RtValue {
+    builtin_collapse_impl(true)
 }
 
 // =========================================================================
@@ -1270,12 +1300,12 @@ fn builtin_scan() -> RtValue {
             return Err("scan expects a function as first argument".into());
         };
         let f_outer = f.clone();
-        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, list| {
-            let RtValue::List(items) = list else {
-                return Err("scan expects a list as second argument".into());
-            };
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, init| {
             let f_inner = f_outer.clone();
-            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, init| {
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, list| {
+                let RtValue::List(items) = list else {
+                    return Err("scan expects a list as third argument".into());
+                };
                 let mut acc = init.clone();
                 let mut results = vec![acc.clone()];
                 for item in items.iter() {
@@ -1937,6 +1967,7 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("passive".into(), builtin_stub("passive"));
     ctx.env.insert("active".into(), builtin_stub("active"));
     ctx.env.insert("collapse".into(), builtin_collapse());
+    ctx.env.insert("try_collapse".into(), builtin_try_collapse());
     ctx.env.insert("mesh".into(), builtin_mesh());
     ctx.env.insert("show".into(), builtin_show());
     ctx.env.insert("sin".into(), builtin_sin());
@@ -2091,8 +2122,8 @@ pub fn resolve_snapshot(
         }
     }
 
-    // Re-solve if there are free vars and residuals
-    let solved_vars = if !graph.free_vars.is_empty() && !graph.residuals.is_empty() {
+    // Re-solve if there are free vars and residuals (hard or soft)
+    let solved_vars = if !graph.free_vars.is_empty() && (!graph.residuals.is_empty() || !graph.soft_residuals.is_empty()) {
         let initial = snapshot.solved_vars.clone();
         let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
         result.variables

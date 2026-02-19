@@ -295,6 +295,10 @@ pub struct Graph {
     /// The solver drives these toward zero.
     pub residuals: Vec<ExprId>,
 
+    /// Soft constraint residuals. The solver minimizes these but convergence
+    /// is only checked against the hard `residuals`.
+    pub soft_residuals: Vec<ExprId>,
+
     /// Named transform outputs for visualization.
     /// Maps a user-visible name to the ExprId of a Transform node.
     pub outputs: HashMap<String, ExprId>,
@@ -310,6 +314,7 @@ pub struct GraphBuilder {
     nodes: Vec<Expr>,
     free_vars: Vec<ExprId>,
     residuals: Vec<ExprId>,
+    soft_residuals: Vec<ExprId>,
     outputs: HashMap<String, ExprId>,
 }
 
@@ -319,6 +324,7 @@ impl GraphBuilder {
             nodes: Vec::new(),
             free_vars: Vec::new(),
             residuals: Vec::new(),
+            soft_residuals: Vec::new(),
             outputs: HashMap::new(),
         }
     }
@@ -551,6 +557,11 @@ impl GraphBuilder {
         self.residuals.push(expr);
     }
 
+    /// Add a scalar expression as a soft residual (minimized but not required for convergence).
+    pub fn add_soft_residual(&mut self, expr: ExprId) {
+        self.soft_residuals.push(expr);
+    }
+
     // === Outputs ===
 
     pub fn name_output(&mut self, name: String, expr: ExprId) {
@@ -564,6 +575,7 @@ impl GraphBuilder {
             nodes: self.nodes,
             free_vars: self.free_vars,
             residuals: self.residuals,
+            soft_residuals: self.soft_residuals,
             outputs: self.outputs,
         }
     }
@@ -677,6 +689,18 @@ fn vr(values: &[Value], id: ExprId) -> na::UnitQuaternion<f64> { values[id.0].as
 fn vt(values: &[Value], id: ExprId) -> (na::UnitQuaternion<f64>, na::Vector3<f64>) { values[id.0].rot_and_trans() }
 
 impl Graph {
+    /// All residuals (hard followed by soft) for the solver to minimize.
+    pub fn all_residuals(&self) -> Vec<ExprId> {
+        let mut all = self.residuals.clone();
+        all.extend_from_slice(&self.soft_residuals);
+        all
+    }
+
+    /// Number of hard residuals (convergence is checked against these only).
+    pub fn n_hard_residuals(&self) -> usize {
+        self.residuals.len()
+    }
+
     /// Evaluate the graph with concrete variable values. Returns one Value per node.
     pub fn eval(&self, vars: &[f64]) -> Vec<Value> {
         let mut vals: Vec<Value> = Vec::with_capacity(self.nodes.len());
@@ -814,11 +838,12 @@ impl Graph {
     /// Tangent layout for se(3): [ω₁,ω₂,ω₃, v₁,v₂,v₃] (rotation then translation).
     pub fn jacobian(&self, vars: &[f64]) -> na::DMatrix<f64> {
         let values = self.eval(vars);
-        let n_res = self.residuals.len();
+        let all_res = self.all_residuals();
+        let n_res = all_res.len();
         let n_vars = self.free_vars.len();
         let mut jac = na::DMatrix::zeros(n_res, n_vars);
 
-        for (i, &res_id) in self.residuals.iter().enumerate() {
+        for (i, &res_id) in all_res.iter().enumerate() {
             let adj = reverse_pass(&self.nodes, &values, res_id);
             for (j, &var_id) in self.free_vars.iter().enumerate() {
                 jac[(i, j)] = adj[var_id.0][0]; // free vars are Scalar (tangent dim 1)
@@ -829,7 +854,8 @@ impl Graph {
 
     /// Compute the Jacobian numerically via central differences (for testing).
     pub fn jacobian_numerical(&self, vars: &[f64], eps: f64) -> na::DMatrix<f64> {
-        let n_res = self.residuals.len();
+        let all_res = self.all_residuals();
+        let n_res = all_res.len();
         let n_vars = self.free_vars.len();
         let mut jac = na::DMatrix::zeros(n_res, n_vars);
         let mut vars_p = vars.to_vec();
@@ -840,7 +866,7 @@ impl Graph {
             vars_m[j] = vars[j] - eps;
             let vals_p = self.eval(&vars_p);
             let vals_m = self.eval(&vars_m);
-            for (i, &res_id) in self.residuals.iter().enumerate() {
+            for (i, &res_id) in all_res.iter().enumerate() {
                 let fp = vals_p[res_id.0].as_scalar();
                 let fm = vals_m[res_id.0].as_scalar();
                 jac[(i, j)] = (fp - fm) / (2.0 * eps);
