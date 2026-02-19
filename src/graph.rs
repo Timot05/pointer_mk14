@@ -87,6 +87,13 @@ pub enum Op {
     /// `() → Scalar`
     Constant(f64),
 
+    /// A named parameter constant — like Constant but identified by name.
+    /// When a DSL `let name = <literal>` rebinds, the existing NameRef is
+    /// updated in-place (same ExprId, new value) so that downstream graph
+    /// references remain valid.
+    /// `() → Scalar`
+    NameRef { name: String, value: f64 },
+
     /// A constant 3D vector.
     /// `() → Vector3`
     ConstVec3([f64; 3]),
@@ -322,6 +329,8 @@ pub struct GraphBuilder {
     pub residuals: Vec<ExprId>,
     pub soft_residuals: Vec<ExprId>,
     pub outputs: HashMap<String, ExprId>,
+    /// Tracks named parameter nodes so rebindings update in-place.
+    pub named_params: HashMap<String, ExprId>,
 }
 
 impl GraphBuilder {
@@ -333,6 +342,7 @@ impl GraphBuilder {
             residuals: Vec::new(),
             soft_residuals: Vec::new(),
             outputs: HashMap::new(),
+            named_params: HashMap::new(),
         }
     }
 
@@ -347,6 +357,22 @@ impl GraphBuilder {
 
     pub fn constant(&mut self, value: f64) -> ExprId {
         self.push(Op::Constant(value), vec![], DType::Scalar)
+    }
+
+    /// Get or create a named parameter node. If a NameRef with this name
+    /// already exists, update its value in-place and return the same ExprId.
+    /// Otherwise create a new NameRef node.
+    pub fn named_param(&mut self, name: &str, value: f64) -> ExprId {
+        if let Some(&eid) = self.named_params.get(name) {
+            if let Op::NameRef { value: ref mut v, .. } = self.nodes[eid.0].op {
+                *v = value;
+            }
+            eid
+        } else {
+            let eid = self.push(Op::NameRef { name: name.to_string(), value }, vec![], DType::Scalar);
+            self.named_params.insert(name.to_string(), eid);
+            eid
+        }
     }
 
     pub fn const_vec3(&mut self, v: [f64; 3]) -> ExprId {
@@ -799,6 +825,7 @@ impl Graph {
             let v = match &node.op {
                 // -- Sources --
                 Op::Constant(c) => Value::Scalar(*c),
+                Op::NameRef { value, .. } => Value::Scalar(*value),
                 Op::ConstVec3(a) => Value::Vector3(na::Vector3::new(a[0], a[1], a[2])),
                 Op::Var { id, .. } => Value::Scalar(vars[*id]),
                 Op::IdentityR => Value::Rotation(na::UnitQuaternion::identity()),
@@ -993,7 +1020,7 @@ fn reverse_pass(nodes: &[Expr], values: &[Value], seed_id: ExprId) -> Vec<Vec<f6
 
         match &node.op {
             // -- Sources: no inputs to propagate to --
-            Op::Constant(_) | Op::ConstVec3(_) | Op::Var { .. }
+            Op::Constant(_) | Op::NameRef { .. } | Op::ConstVec3(_) | Op::Var { .. }
             | Op::IdentityR | Op::IdentityT => {}
 
             // =================================================================

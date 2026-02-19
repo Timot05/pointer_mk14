@@ -2271,7 +2271,10 @@ pub fn resolve_snapshot(
     let mut graph = snapshot.graph.clone();
     for (&expr_id, &new_val) in var_values {
         if expr_id < graph.nodes.len() {
-            graph.nodes[expr_id].op = Op::Constant(new_val);
+            match &mut graph.nodes[expr_id].op {
+                Op::NameRef { value, .. } => *value = new_val,
+                op => *op = Op::Constant(new_val),
+            }
         }
     }
 
@@ -2323,6 +2326,7 @@ pub fn resolve_snapshot(
         // Look up name from the *original* snapshot graph (before patching constants)
         let name = match &snapshot.graph.nodes[eid.0].op {
             Op::Var { name: Some(n), .. } => n.clone(),
+            Op::NameRef { name: n, .. } => n.clone(),
             _ => snapshot.graph.outputs.iter()
                 .find(|(_, id)| id.0 == eid.0)
                 .map(|(n, _)| n.clone())
@@ -2381,9 +2385,36 @@ fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
                     ctx.graph.name_output(name.clone(), *eid);
                     val
                 }
+                RtValue::Scalar(eid, Some(value), _) if {
+                    // Detect literal constants: the ExprId is the last-pushed
+                    // node and it's an Op::Constant (not Var, not computed).
+                    let is_literal = eid.0 + 1 == ctx.graph.nodes.len()
+                        && matches!(ctx.graph.nodes[eid.0].op, crate::graph::Op::Constant(_));
+                    is_literal
+                } => {
+                    let final_eid = ctx.graph.named_param(&name, *value);
+                    ctx.graph.name_output(name.clone(), final_eid);
+                    RtValue::Scalar(final_eid, Some(*value), Some(name.clone()))
+                }
                 RtValue::Scalar(eid, value, _) => {
-                    ctx.graph.name_output(name.clone(), *eid);
-                    RtValue::Scalar(*eid, *value, Some(name.clone()))
+                    // If this name already has a NameRef and we have a known
+                    // concrete value (e.g. computed from animation parameter),
+                    // update the existing NameRef in-place so the mechanism
+                    // graph stays connected.
+                    let final_eid = if let (Some(v), Some(&nameref_eid)) =
+                        (value, ctx.graph.named_params.get(&name))
+                    {
+                        if let crate::graph::Op::NameRef { value: ref mut nv, .. } =
+                            ctx.graph.nodes[nameref_eid.0].op
+                        {
+                            *nv = *v;
+                        }
+                        nameref_eid
+                    } else {
+                        *eid
+                    };
+                    ctx.graph.name_output(name.clone(), final_eid);
+                    RtValue::Scalar(final_eid, *value, Some(name.clone()))
                 }
                 _ => val,
             };
