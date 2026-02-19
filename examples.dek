@@ -16,26 +16,26 @@ let yaw_pulley_rad = 0.05
 let pitch_pulley_rad = 0.05
 
 let cylinder = fun rad atPos ->
-    tzfree atPos
-    rzfree pop
+    tz ! atPos
+    rz ! pop
     ty rad pop
 end
 
 let pulley = fun rad atHeight atPos ->
     tz atHeight atPos
-    rzfree pop
+    rz ! pop
     ty rad pop
 end 
 
 let rope = fun atPos ->
-    txfree atPos
-    rxfree pop
+    tx ! atPos
+    rx ! pop
 end
 
 ty 0.05 motor_axis
 tz 0.1 pop
-rzfree pop
-txfree pop
+rz ! pop
+tx ! pop
 
 cylinder yaw_pulley_rad yaw_rot
 
@@ -47,22 +47,22 @@ let pulley_rad = 0.06
 tz 0.2 before_pitch
 ty 0.05 pop
 tx -0.1 pop
-rxfree pop
+rx ! pop
 ty pulley_rad pop
 
 // start 2
 rz -2.0 yaw_rot
 pulley yaw_pulley_rad 0.1 pop
-txfree pop
-rxfree pop
+tx ! pop
+rx ! pop
 ty pulley_rad pop
-three_dof_rotation pop
+rxyz [!; !; !] pop
 
 collapse pop pop
 
 tz 0.075 origin
-two_dof_translation pop
-three_dof_rotation pop
+txy [!; !] pop
+rxyz [!; !; !] pop
 
 collapse pop pop
 
@@ -87,28 +87,28 @@ collapse pop pop
 
 //     // A line
 //     tz line_height aBase
-//     ryfree pop
+//     ry ! pop
 //     tx section pop
 
 //     // B line
-//     ryfree bBase
+//     ry ! bBase
 //     tz line_height pop
-//     ryfree pop
+//     ry ! pop
 //     collapse pop pop
-//     ryfree pop
+//     ry ! pop
 //     tx section pop
 
 //     // C line
-//     ryfree cBase
+//     ry ! cBase
 //     tz line_height pop
-//     ryfree pop
+//     ry ! pop
 //     collapse pop pop
-//     ryfree pop
+//     ry ! pop
 //     tx section pop
 
-//     ryfree brake
+//     ry ! brake
 //     tz line_height pop
-//     ryfree pop
+//     ry ! pop
 //     collapse pop pop
 // end
 
@@ -135,15 +135,15 @@ collapse pop pop
 //     tx outer1_length line_shop; tx outer2_length pop; tx outer3_length pop
 //     collapse outer pop
 
-//     ryfree attach
+//     ry ! attach
 //     tz outer1_length pop
-//     ryfree pop
+//     ry ! pop
 //     ry angle atPos
 //     tz outer2_length pop
 //     collapse pop pop
 //     ry angle atPos
 //     tz outer3_length pop
-//     ryfree pop
+//     ry ! pop
 //     collapse pop pop
 //     pop
 // end
@@ -159,9 +159,9 @@ collapse pop pop
 // let rotation = ry rot_amount origin
 // tx 0.1 rotation
 
-// txfree origin
+// tx ! origin
 // let translation = tz trans_amount pop
-// ryfree translation
+// ry ! translation
 
 // collapse pop pop
 
@@ -175,17 +175,17 @@ collapse pop pop
 // collapse pop pop
 
 // tz 1.0 origin
-// ryfree pop
-// let pull = tzfree pop
+// ry ! pop
+// let pull = tz ! pop
 
 // tx -0.2 origin
-// ryfree pop
+// ry ! pop
 // let l1 = tz length1 pop
-// ryfree l1
+// ry ! l1
 // collapse pop pull
 
 // tx 0.2 origin
-// ryfree pop
+// ry ! pop
 // let l2 = tz length2 pop
-// ryfree l2
+// ry ! l2
 // collapse pop pull

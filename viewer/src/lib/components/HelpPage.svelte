@@ -69,61 +69,43 @@ zip_with pop pop // use all the drills on all the holes</code></pre>
     <h3 class="text-sm font-bold text-gray-500 mt-6 mb-2 border-b border-[#D5D0C4] pb-1">Translation</h3>
     <dl>
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">tx &lt;distance&gt; &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along the X-axis by a fixed distance.</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along the X-axis. Use <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!0.5</code> for a free variable (with optional initial value).</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">ty &lt;distance&gt; &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along the Y-axis by a fixed distance.</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along the Y-axis. Use <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!0.5</code> for a free variable.</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">tz &lt;distance&gt; &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along the Z-axis by a fixed distance.</dd>
-
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txfree &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along X with an automatically created free variable for the distance.</dd>
-
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">tyfree &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along Y with an automatically created free variable for the distance.</dd>
-
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">tzfree &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along Z with an automatically created free variable for the distance.</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along the Z-axis. Use <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!0.5</code> for a free variable.</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">linear_translation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;distance&gt; &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Translate along a custom axis <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">[x, y, z]</code> by a given distance. Curried — can be partially applied.</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txy &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply two free-variable translations (2 degrees of freedom).</dd>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txy [a; b] &lt;pose&gt;</code></dt>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply two translations along X and Y (2 DOF). Each element can be a constant or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> for free.</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txyz &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply three free-variable translations (3 degrees of freedom).</dd>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">txyz [a; b; c] &lt;pose&gt;</code></dt>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply three translations along X, Y, and Z (3 DOF). Each element can be a constant or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> for free.</dd>
     </dl>
 
     <h3 class="text-sm font-bold text-gray-500 mt-6 mb-2 border-b border-[#D5D0C4] pb-1">Rotation</h3>
     <dl>
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rx &lt;angle&gt; &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around the X-axis by a fixed angle (radians).</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around the X-axis. Use <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!1.57</code> for a free variable (with optional initial value).</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">ry &lt;angle&gt; &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around the Y-axis by a fixed angle (radians).</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around the Y-axis. Use <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!1.57</code> for a free variable.</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rz &lt;angle&gt; &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around the Z-axis by a fixed angle (radians).</dd>
-
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxfree &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around X with an automatically created free variable for the angle.</dd>
-
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">ryfree &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around Y with an automatically created free variable for the angle.</dd>
-
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rzfree &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around Z with an automatically created free variable for the angle.</dd>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around the Z-axis. Use <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!1.57</code> for a free variable.</dd>
 
         <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">one_dof_rotation &lt;x&gt; &lt;y&gt; &lt;z&gt; &lt;pose&gt;</code></dt>
         <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Rotate around a custom axis <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">[x, y, z]</code> with a free angle variable. Curried.</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxy &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply two free-variable rotations (2 degrees of freedom).</dd>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxy [a; b] &lt;pose&gt;</code></dt>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply two rotations around X and Y (2 DOF). Each element can be a constant or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> for free.</dd>
 
-        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxyz &lt;pose&gt;</code></dt>
-        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply three free-variable rotations (full 3-DOF rotation).</dd>
+        <dt class="mt-2.5 font-bold"><code class="bg-[#F5F0E4] px-1.5 py-0.5 rounded text-sm font-['IBM_Plex_Mono',monospace]">rxyz [a; b; c] &lt;pose&gt;</code></dt>
+        <dd class="mt-0.5 ml-5 text-gray-500 text-sm leading-relaxed">Apply three rotations around X, Y, and Z (full 3-DOF rotation). Each element can be a constant or <code class="bg-[#F5F0E4] px-1 rounded text-xs font-['IBM_Plex_Mono',monospace]">!</code> for free.</dd>
     </dl>
 
     <h3 class="text-sm font-bold text-gray-500 mt-6 mb-2 border-b border-[#D5D0C4] pb-1">Constraints &amp; Solving</h3>

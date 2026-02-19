@@ -47,7 +47,8 @@
         | { type: 'plot'; points: [number, number][]; labels?: string[] }
         | { type: 'plot3d'; points: [number, number, number][]; labels?: string[] }
         | { type: 'surface3d'; rows: [number, number, number][][]; labels?: string[] }
-        | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[]; camera?: NodeTransform }[] };
+        | { type: 'animation'; frames: { nodes: ModelNode[]; meshes: { url: string; node_id: number }[]; camera?: NodeTransform }[] }
+        | { type: 'warning'; content: string };
 
     type ModelConfig = {
         free_vars: number[];
@@ -55,6 +56,7 @@
     };
 
     let sections: OutputSection[] = [];
+    $: warnings = sections.filter((s): s is { type: 'warning'; content: string } => s.type === 'warning');
     let mainEl: HTMLElement;
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
@@ -368,7 +370,9 @@
                 <pre class="empty">waiting for compiler output...</pre>
             {/if}
             {#each sections as section, i}
-                {#if section.type === 'text' && section.verbose === true && !showVerbose}
+                {#if section.type === 'warning'}
+                    <!-- rendered as toast -->
+                {:else if section.type === 'text' && section.verbose === true && !showVerbose}
                     <!-- hidden -->
                 {:else}
                 {#if i > 0}
@@ -446,6 +450,12 @@
         </main>
             {#if evaluating}
                 <div class="eval-toast">{spinnerChars[spinnerFrame]} Evaluating</div>
+            {:else if warnings.length > 0}
+                <div class="warning-toast">
+                    {#each warnings as w}
+                        <span>{w.content}</span>
+                    {/each}
+                </div>
             {/if}
         </div>
     </div>
@@ -816,5 +826,24 @@
         border-radius: 4px;
         opacity: 0.85;
         pointer-events: none;
+    }
+
+    .warning-toast {
+        position: absolute;
+        bottom: 12px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #8B4513;
+        color: #fff;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 12px;
+        padding: 6px 16px;
+        border-radius: 4px;
+        opacity: 0.9;
+        pointer-events: none;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        white-space: nowrap;
     }
 </style>

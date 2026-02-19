@@ -112,13 +112,13 @@ pub fn solve(graph: &Graph, initial_vars: &[f64], config: &SolverConfig) -> Solv
         let jt = j.transpose();
         let jtr = &jt * &r;
 
-        // Check gradient convergence
+        // Check gradient convergence (stationary point)
         if jtr.norm() < config.gradient_tol {
             return SolverResult {
                 variables: x.as_slice().to_vec(),
                 residual_norm: r.norm(),
                 iterations: iter,
-                converged: true,
+                converged: r.norm() < config.residual_tol.sqrt(),
             };
         }
 
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn single_link_ik() {
         let mut b = GraphBuilder::new();
-        let theta = b.free_var(0, Some("theta".into()));
+        let theta = b.free_var(0, Some("theta".into()), 0.0);
         let one = b.constant(1.0);
 
         // Kinematic chain: RotZ(θ) * TransX(1)
@@ -252,8 +252,8 @@ mod tests {
     #[test]
     fn two_link_ik() {
         let mut b = GraphBuilder::new();
-        let theta1 = b.free_var(0, Some("theta1".into()));
-        let theta2 = b.free_var(1, Some("theta2".into()));
+        let theta1 = b.free_var(0, Some("theta1".into()), 0.0);
+        let theta2 = b.free_var(1, Some("theta2".into()), 0.0);
         let l1 = b.constant(1.0);
         let l2 = b.constant(0.8);
 
@@ -310,8 +310,8 @@ mod tests {
     #[test]
     fn closed_loop() {
         let mut b = GraphBuilder::new();
-        let theta1 = b.free_var(0, Some("theta1".into()));
-        let theta2 = b.free_var(1, Some("theta2".into()));
+        let theta1 = b.free_var(0, Some("theta1".into()), 0.0);
+        let theta2 = b.free_var(1, Some("theta2".into()), 0.0);
         let one = b.constant(1.0);
 
         // Chain A: RotZ(θ1) * TransX(1)
@@ -361,8 +361,8 @@ mod tests {
     #[test]
     fn rotation_matching() {
         let mut b = GraphBuilder::new();
-        let alpha = b.free_var(0, Some("alpha".into()));
-        let beta = b.free_var(1, Some("beta".into()));
+        let alpha = b.free_var(0, Some("alpha".into()), 0.0);
+        let beta = b.free_var(1, Some("beta".into()), 0.0);
 
         let rx = b.rot_x(alpha);
         let ry = b.rot_y(beta);
@@ -412,12 +412,12 @@ mod tests {
     #[test]
     fn full_pose_solve() {
         let mut b = GraphBuilder::new();
-        let a = b.free_var(0, None);
-        let bv = b.free_var(1, None);
-        let c = b.free_var(2, None);
-        let alpha = b.free_var(3, None);
-        let beta = b.free_var(4, None);
-        let gamma = b.free_var(5, None);
+        let a = b.free_var(0, None, 0.0);
+        let bv = b.free_var(1, None, 0.0);
+        let c = b.free_var(2, None, 0.0);
+        let alpha = b.free_var(3, None, 0.0);
+        let beta = b.free_var(4, None, 0.0);
+        let gamma = b.free_var(5, None, 0.0);
 
         // Build transform from 6 DOFs
         let t_trans = {

@@ -233,7 +233,10 @@ impl Parser {
             Some(Token::LeftParen) |
             Some(Token::LeftBracket) |
             Some(Token::Pop) |
-            Some(Token::Question)
+            Some(Token::Question) |
+            Some(Token::QuestionVal(_)) |
+            Some(Token::Bang) |
+            Some(Token::BangVal(_))
         )
     }
     
@@ -384,6 +387,38 @@ impl Parser {
                 Some(Expr::Apply(
                     Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
                     Box::new(S { node: unit_literal, span: unit_span }),
+                ))
+            }
+            Token::QuestionVal(val) => {
+                // ?2.4 is syntactic sugar for unknown 2.4
+                let val = val;
+                self.next(); // consume '?N'
+                let span = self.get_current_span();
+                let unknown_ident = Ident { name: "unknown".to_string(), span };
+                Some(Expr::Apply(
+                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
+                    Box::new(S { node: Expr::Literal(Literal::Number(val)), span }),
+                ))
+            }
+            Token::Bang => {
+                // ! is syntactic sugar for unknown ()
+                self.next(); // consume '!'
+                let span = self.get_current_span();
+                let unknown_ident = Ident { name: "unknown".to_string(), span };
+                Some(Expr::Apply(
+                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
+                    Box::new(S { node: Expr::Literal(Literal::Unit), span }),
+                ))
+            }
+            Token::BangVal(val) => {
+                // !3.3 is syntactic sugar for unknown 3.3
+                let val = val;
+                self.next(); // consume '!N'
+                let span = self.get_current_span();
+                let unknown_ident = Ident { name: "unknown".to_string(), span };
+                Some(Expr::Apply(
+                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
+                    Box::new(S { node: Expr::Literal(Literal::Number(val)), span }),
                 ))
             }
             Token::LeftParen => {

@@ -13,10 +13,10 @@ printfn "![conventionnal](/assets/dek-solver.png)"
 printfn "Here is a the example from above, written in `dek`:
 ```
 // let's define a known translation in the x direction followed by an unknown translation in the Y direction
-let foo = tx 1.0 origin |> tyfree
+let foo = tx 1.0 origin |> ty !
 
 // Now the opposite: unknown in x and known in Y
-let bar = txfree origin |> ty 2.0
+let bar = tx ! origin |> ty 2.0
 
 // We can now define a point in 3D space by \"collapsing\" those two functions together
 collapse foo bar
@@ -28,8 +28,8 @@ collapse foo bar
 ```"
 
 let xyOrigin = tx 0.0 origin
-let foo = tx 0.1 xyOrigin |> tyfree
-let bar =  ty 0.2 xyOrigin |> txfree
+let foo = tx 0.1 xyOrigin |> ty !
+let bar =  ty 0.2 xyOrigin |> tx !
 collapse foo bar
 solve ()
 let xyCam = tx 0.3 origin |> tz 0.3 |> ty 0.1

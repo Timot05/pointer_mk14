@@ -9,13 +9,13 @@ printfn "Here is the code for it:
 let crank_angle = 0.9
 
 // define a free moving slider with a free rotation at the end
-crank_origin |> txfree |> rzfree
+crank_origin |> tx ! |> rz !
 
 // attach the connecting rod
-pop |> tx 1.1 |> rzfree
+pop |> tx 1.1 |> rz !
 
 // define the crank position, angle and length
-crank_origin |> tx 2.0 |> rz crank_angle |> ty 1.0 |> rzfree
+crank_origin |> tx 2.0 |> rz crank_angle |> ty 1.0 |> rz !
 
 // connect the crank and the connecting rod
 collapse pop pop
@@ -28,15 +28,15 @@ let crank_origin = tx 0.0 origin
 let crank_angle = 0.9
 let reaction = ?
 
-let slider_origin = txfree crank_origin |> active [1.0]
-let rod_origin = rzfree slider_origin
+let slider_origin = tx ! crank_origin |> active [1.0]
+let rod_origin = rz ! slider_origin
 
 tx 1.1 rod_origin
-rzfree pop
+rz ! pop
 
 let co = tx 2 crank_origin |> rz crank_angle |> active [reaction]
 ty 1 co
-rzfree pop
+rz ! pop
 
 collapse pop pop
 

@@ -63,12 +63,12 @@ let idler_width = ((distance (origin |> width)) + yaw_pulley_r) / 2
 origin |> ty (-idler_width)
 
 let pulley = fun radius ->
-    rzfree >> tx radius
+    rz ! >> tx radius
 end
 
-let rope = tyfree >> ryfree
+let rope = ty ! >> ry !
 
-origin |> width |> rx (PI/2) |> pulley pitch_pulley_r |> rope |> tz -0.03 |> rx (-0.1) |> rxfree |> tz 0.03 |> rzfree|> ty 0.05 |> ryfree |> rx (PI/2) |> ry (PI/2)
+origin |> width |> rx (PI/2) |> pulley pitch_pulley_r |> rope |> tz -0.03 |> rx (-0.1) |> rx ! |> tz 0.03 |> rz !|> ty 0.05 |> ry ! |> rx (PI/2) |> ry (PI/2)
 origin |> yaw_p |> height |> ty (-yaw_pulley_r)
 collapse pop pop
 

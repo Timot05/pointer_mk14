@@ -42,6 +42,8 @@ pub enum OutputSection {
     },
     #[serde(rename = "animation")]
     Animation { frames: Vec<AnimationFrame> },
+    #[serde(rename = "warning")]
+    Warning { content: String },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -63,6 +65,8 @@ pub struct ModelNode {
     pub spans: Vec<[usize; 2]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<NodeVariable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arc_points: Option<Vec<[f64; 3]>>,
 }
 
 #[derive(Clone, Debug, Serialize)]

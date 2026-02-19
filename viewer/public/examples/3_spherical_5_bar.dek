@@ -12,11 +12,11 @@ Play around with the X and Y values to see how it moves."
 let fiveBarOrigin = tx 0.0 origin
 
 let linkage_section = fun atPos ->
-    ty 1.0 atPos |> rzfree
+    ty 1.0 atPos |> rz !
 end
 
-let motor1 = tx -0.5 fiveBarOrigin |> rzfree |> rz 0.5
-let motor2 = tx 0.5 fiveBarOrigin |> rzfree |> rz -0.5
+let motor1 = tx -0.5 fiveBarOrigin |> rz ! |> rz 0.5
+let motor2 = tx 0.5 fiveBarOrigin |> rz ! |> rz -0.5
 
 motor1 |> linkage_section |> linkage_section
 motor2 |> linkage_section |> linkage_section
@@ -33,12 +33,12 @@ printfn "And the code that produced it:
 ```
 // A function for the linkage section
 let linkage_section = fun atPos ->
-    ty 1.0 atPos |> rzfree
+    ty 1.0 atPos |> rz !
 end
 
 // two rotating origins for each branch (additional rz 0.5 are for convergence stability)
-let motor1 = tx -0.5 origin |> rzfree |> rz 0.5
-let motor2 = tx 0.5 origin |> rzfree |> rz -0.5
+let motor1 = tx -0.5 origin |> rz ! |> rz 0.5
+let motor2 = tx 0.5 origin |> rz ! |> rz -0.5
 
 // create the branches
 motor1 |> linkage_section |> linkage_section
@@ -71,13 +71,13 @@ let m1 = ty -0.2 newOrigin |> ry angle1
 let m2 = tz -0.2 newOrigin |> rz angle2
 
 // m1 chain
-m1 |> ty 0.2 |> tz 0.1 |> rzfree |> tz -0.1 |> tx 0.1
+m1 |> ty 0.2 |> tz 0.1 |> rz ! |> tz -0.1 |> tx 0.1
 
-let endchain1 = pop |> rxfree |> tx -0.1
+let endchain1 = pop |> rx ! |> tx -0.1
 
 // m2 chain
 m2 |> tz 0.2 |> ty 0.1
-let endchain2 = pop |> ty -0.1 |> ryfree
+let endchain2 = pop |> ty -0.1 |> ry !
 
 collapse endchain1 endchain2
 
@@ -105,20 +105,20 @@ m1 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
 m2 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
 
 // m1 chain
-m1 |> ty diam1 |> tz diam2 |> rzfree |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
+m1 |> ty diam1 |> tz diam2 |> rz ! |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
 
-let endchain1 = pop |> rxfree |> tx (-diam2)
+let endchain1 = pop |> rx ! |> tx (-diam2)
 
 // m2 chain
 m2 |> tz diam1 |> ty diam1
-let endchain2 = pop |> ty (-diam1) |> ryfree
+let endchain2 = pop |> ty (-diam1) |> ry !
 
 collapse endchain1 endchain2
 
 // arm
 let arm_end = pop |> fork (rx (-PI/2) >> mesh "/assets/arm.gltf") (ry PI/4 >> tx 0.3)
 
-newOrigin |> txy |> tzfree |> fork (active [1.0]) (rxyz)
+newOrigin |> txy [!; !] |> tz ! |> fork (active [1.0]) (rxyz [!; !; !])
 
 collapse arm_end pop
 

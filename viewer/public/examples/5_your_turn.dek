@@ -7,13 +7,13 @@ printfn "**Simple linkage:**
 let base = tx 0.0 origin
 
 // A crank arm rotating freely
-let crank = rzfree base |> ty 0.5
+let crank = rz ! base |> ty 0.5
 
 // A connecting rod
-let rod = rzfree crank |> ty 0.5
+let rod = rz ! crank |> ty 0.5
 
 // Pin the end to a slider
-let slider = txfree base |> ty 1.0
+let slider = tx ! base |> ty 1.0
 collapse rod slider
 
 solve ()

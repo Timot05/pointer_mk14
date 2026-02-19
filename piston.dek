@@ -1,9 +1,9 @@
 let piston_l = 1.0
 
-let push = txfree origin
-rzfree push
+let push = tx ! origin
+rz ! push
 tx 1.0 pop
-rzfree pop
+rz ! pop
 ty -1.0 pop
 
 

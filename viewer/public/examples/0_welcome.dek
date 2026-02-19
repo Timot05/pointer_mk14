@@ -24,7 +24,7 @@ let pairSpread = 0.5
 
 // A leg connects a base point to a top point
 let leg = fun base top ->
-    rxyz base |> tzfree |> rxy
+    rxyz [!; !; !] base |> tz ! |> rxy [!; !]
     collapse top pop
 end
 
@@ -74,14 +74,14 @@ to see the structure react."
 
 let five_bar_origin = tx 0.0 origin
 let linkage_section = fun atPos ->
-    ty 1.0 atPos |> rzfree
+    ty 1.0 atPos |> rz !
 end
 
 let reaction1 = ?
 let reaction2 = ?
 
-let motor1 = tx -0.5 five_bar_origin |> rzfree |> active [reaction1] |> rz 0.5
-let motor2 = tx 0.5 five_bar_origin |> rzfree |> active [reaction2] |> rz -0.5
+let motor1 = tx -0.5 five_bar_origin |> rz ! |> active [reaction1] |> rz 0.5
+let motor2 = tx 0.5 five_bar_origin |> rz ! |> active [reaction2] |> rz -0.5
 
 motor1 |> linkage_section |> linkage_section
 motor2 |> linkage_section |> linkage_section

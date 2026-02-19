@@ -975,7 +975,23 @@
     {@const emissiveIntensity = isSelected ? 0.5 : isHovered ? 0.5 : 0.2}
     {@const isRotation = node.node_type.includes('rot')}
 
-    {#if prevNode}
+    {#if node.arc_points && node.arc_points.length > 1}
+        {#each node.arc_points as pt, i}
+            {#if i > 0}
+                {@const seg = cylinderBetween(cadToThreePos(node.arc_points[i-1]), cadToThreePos(pt))}
+                {#if seg}
+                    <T.Mesh
+                        position={seg.position}
+                        quaternion={seg.quaternion}
+                        scale={[dist, seg.height, dist]}
+                        geometry={sharedLinkCylGeo}
+                    >
+                        <T.MeshBasicMaterial color={baseColor} />
+                    </T.Mesh>
+                {/if}
+            {/if}
+        {/each}
+    {:else if prevNode}
         {@const prevPos = cadToThreePos(prevNode.transform.pos)}
         {@const cyl = cylinderBetween(prevPos, currentPos)}
         {#if cyl}

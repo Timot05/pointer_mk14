@@ -93,7 +93,7 @@ pub enum Op {
 
     /// A free variable controlled by the solver.
     /// `() → Scalar`
-    Var { id: usize, name: Option<String> },
+    Var { id: usize, name: Option<String>, initial: f64 },
 
     /// The identity rotation.
     /// `() → Rotation`
@@ -340,8 +340,8 @@ impl GraphBuilder {
         self.push(Op::ConstVec3(v), vec![], DType::Vector3)
     }
 
-    pub fn free_var(&mut self, id: usize, name: Option<String>) -> ExprId {
-        let expr = self.push(Op::Var { id, name }, vec![], DType::Scalar);
+    pub fn free_var(&mut self, id: usize, name: Option<String>, initial: f64) -> ExprId {
+        let expr = self.push(Op::Var { id, name, initial }, vec![], DType::Scalar);
         self.free_vars.push(expr);
         expr
     }
@@ -1246,7 +1246,7 @@ mod tests {
     #[test]
     fn scalar_arithmetic() {
         let mut b = GraphBuilder::new();
-        let x = b.free_var(0, Some("x".into()));
+        let x = b.free_var(0, Some("x".into()), 0.0);
         let x2 = b.mul(x, x);
         let sx = b.sin(x);
         let fx = b.add(x2, sx);
@@ -1275,7 +1275,7 @@ mod tests {
     #[test]
     fn single_link_ik() {
         let mut b = GraphBuilder::new();
-        let theta = b.free_var(0, Some("theta".into()));
+        let theta = b.free_var(0, Some("theta".into()), 0.0);
         let one = b.constant(1.0);
         let half = b.constant(0.5);
         let zero = b.constant(0.0);
@@ -1320,8 +1320,8 @@ mod tests {
     #[test]
     fn two_link_ik() {
         let mut b = GraphBuilder::new();
-        let theta1 = b.free_var(0, Some("theta1".into()));
-        let theta2 = b.free_var(1, Some("theta2".into()));
+        let theta1 = b.free_var(0, Some("theta1".into()), 0.0);
+        let theta2 = b.free_var(1, Some("theta2".into()), 0.0);
         let l1 = b.constant(1.0);
         let l2 = b.constant(0.8);
         let zero = b.constant(0.0);
@@ -1363,8 +1363,8 @@ mod tests {
     #[test]
     fn rotation_ops() {
         let mut b = GraphBuilder::new();
-        let alpha = b.free_var(0, Some("alpha".into()));
-        let beta = b.free_var(1, Some("beta".into()));
+        let alpha = b.free_var(0, Some("alpha".into()), 0.0);
+        let beta = b.free_var(1, Some("beta".into()), 0.0);
 
         let rx = b.rot_x(alpha);
         let ry = b.rot_y(beta);
@@ -1383,7 +1383,7 @@ mod tests {
     #[test]
     fn translation_error_residual() {
         let mut b = GraphBuilder::new();
-        let theta = b.free_var(0, Some("theta".into()));
+        let theta = b.free_var(0, Some("theta".into()), 0.0);
         let one = b.constant(1.0);
 
         let r = b.rot_z(theta);
@@ -1403,7 +1403,7 @@ mod tests {
     #[test]
     fn rotation_error_residual() {
         let mut b = GraphBuilder::new();
-        let alpha = b.free_var(0, Some("alpha".into()));
+        let alpha = b.free_var(0, Some("alpha".into()), 0.0);
 
         let rx = b.rot_x(alpha);
         let t1 = b.rot_to_transform(rx);
@@ -1420,8 +1420,8 @@ mod tests {
     #[test]
     fn pose_error_residual() {
         let mut b = GraphBuilder::new();
-        let theta = b.free_var(0, Some("theta".into()));
-        let d = b.free_var(1, Some("d".into()));
+        let theta = b.free_var(0, Some("theta".into()), 0.0);
+        let d = b.free_var(1, Some("d".into()), 0.0);
 
         let r = b.rot_z(theta);
         let t_rot = b.rot_to_transform(r);
@@ -1440,8 +1440,8 @@ mod tests {
     #[test]
     fn transform_invert() {
         let mut b = GraphBuilder::new();
-        let theta = b.free_var(0, Some("theta".into()));
-        let d = b.free_var(1, Some("d".into()));
+        let theta = b.free_var(0, Some("theta".into()), 0.0);
+        let d = b.free_var(1, Some("d".into()), 0.0);
 
         let r = b.rot_z(theta);
         let t_rot = b.rot_to_transform(r);

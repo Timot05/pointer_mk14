@@ -29,14 +29,14 @@ tz -0.1 pop; dup
 let pistonRefRight = ty -0.02 pop
 let pistonRefLeft = ty 0.02 pop
 
-three_dof_rotation pistonRefRight
-let pistonRightOp = tzfree pop
-two_dof_rotation pistonRightOp
+rxyz [!; !; !] pistonRefRight
+let pistonRightOp = tz ! pop
+rxy [!; !] pistonRightOp
 collapse calfPistonArrivalRight pop
 
-three_dof_rotation pistonRefLeft
-let pistonleftOp = tzfree pop
-two_dof_rotation pistonleftOp
+rxyz [!; !; !] pistonRefLeft
+let pistonleftOp = tz ! pop
+rxy [!; !] pistonleftOp
 collapse calfPistonArrivalLeft pop
 
 // patella tibia attach point
@@ -47,12 +47,12 @@ let patellaAttachPoint = tx 0.08 pop
 ry kneePitch knee
 ry -0.1745329252 pop
 tz 0.05 pop
-let transferOrigin = ryfree pop
+let transferOrigin = ry ! pop
 
 // patella origin
 tx 0.1 transferOrigin
-let patellaOrigin = ryfree pop
-ryfree (tz -0.12 patellaOrigin)
+let patellaOrigin = ry ! pop
+ry ! (tz -0.12 patellaOrigin)
 let patellaEnd = collapse patellaAttachPoint pop
 
 // thigh origin
@@ -63,9 +63,9 @@ let thighOrigin = tz 0.5 pop
 // Thigh piston
 ry -0.3 thighOrigin
 tz -0.08 pop
-ryfree pop
-let thighPistonRod = tzfree pop
-ryfree thighPistonRod
+ry ! pop
+let thighPistonRod = tz ! pop
+ry ! thighPistonRod
 let thighPiston = collapse patellaOrigin pop
 
 // Simple plot example

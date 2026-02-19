@@ -3,22 +3,27 @@ use pointer_mk14::{dsl_parser, evaluator, graph_solver, output::OutputSection};
 fn solve_dsl(src: &str) -> (pointer_mk14::graph::Graph, graph_solver::SolverResult) {
     let program = dsl_parser::parse(src).unwrap();
     let graph = evaluator::eval_to_graph(&program).unwrap();
-    let initial = vec![0.0; graph.free_vars.len()];
+    let initial: Vec<f64> = graph.free_vars.iter()
+        .map(|&eid| match &graph.nodes[eid.0].op {
+            pointer_mk14::graph::Op::Var { initial, .. } => *initial,
+            _ => 0.0,
+        })
+        .collect();
     let result = graph_solver::solve(&graph, &initial, &graph_solver::SolverConfig::default());
     (graph, result)
 }
 
 /// Two links of length 1 reaching a target at (1, 1):
-///   chain A: rxfree origin → tx 1 → rxfree → tx 1
+///   chain A: rx ! origin → tx 1 → rx ! → tx 1
 ///   chain B: tx 1 origin → ty 1
 /// Collapse A to B so the two-link arm tip meets (1, 1).
 #[test]
 fn two_link_collapse() {
     let src = "\
 let a = origin
-let b = rzfree a
+let b = rz ! a
 let c = tx 1.0 b
-let d = rzfree c
+let d = rz ! c
 let e = tx 1.0 d
 let target = ty 1.0 (tx 1.0 a)
 collapse e target";
@@ -36,9 +41,9 @@ collapse e target";
 fn show_produces_3d_section() {
     let src = "\
 let a = origin
-let b = rzfree a
+let b = rz ! a
 let c = tx 1.0 b
-let d = rzfree c
+let d = rz ! c
 let e = tx 1.0 d
 let target = ty 1.0 (tx 1.0 a)
 collapse e target
@@ -50,7 +55,7 @@ show a []";
     assert!(model.is_some(), "expected a 3d section, got: {:?}", sections);
     if let Some(OutputSection::Model { nodes, variables, .. }) = model {
         assert!(!nodes.is_empty(), "model should have nodes");
-        // Should have at least: origin, rzfree, tx, rzfree, tx, ty(target), tx(target)
+        // Should have at least: origin, rz !, tx, rz !, tx, ty(target), tx(target)
         assert!(nodes.len() >= 5, "expected at least 5 nodes, got {}", nodes.len());
         // Should have at least two solved variables (the two free rotation angles)
         assert!(variables.len() >= 2, "expected at least 2 variables, got {}", variables.len());
@@ -62,9 +67,9 @@ show a []";
 fn show_auto_solves() {
     let src = "\
 let a = origin
-let b = rzfree a
+let b = rz ! a
 let c = tx 1.0 b
-let d = rzfree c
+let d = rz ! c
 let e = tx 1.0 d
 let target = ty 1.0 (tx 1.0 a)
 collapse e target
@@ -80,9 +85,9 @@ show a []";
 fn show_with_camera() {
     let src = "\
 let a = origin
-let b = rzfree a
+let b = rz ! a
 let c = tx 1.0 b
-let d = rzfree c
+let d = rz ! c
 let e = tx 1.0 d
 let target = ty 1.0 (tx 1.0 a)
 collapse e target
@@ -269,7 +274,7 @@ printfn pop";
 #[test]
 fn collapse_rotation_rotation() {
     let src = "\
-let r1 = rzfree rot
+let r1 = rz ! rot
 let r2 = rz 0.7 rot
 collapse r1 r2
 solve ()
@@ -512,11 +517,11 @@ fn repro_unreachable() {
 let fiveBarOrigin = tx 0.0 origin
 
 let linkage_section = fun atPos ->
-    ty 1.0 atPos |> rzfree
+    ty 1.0 atPos |> rz !
 end
 
-let motor1 = tx -0.5 fiveBarOrigin |> rzfree |> rz 0.5
-let motor2 = tx 0.5 fiveBarOrigin |> rzfree |> rz -0.5
+let motor1 = tx -0.5 fiveBarOrigin |> rz ! |> rz 0.5
+let motor2 = tx 0.5 fiveBarOrigin |> rz ! |> rz -0.5
 
 motor1 |> linkage_section |> linkage_section
 motor2 |> linkage_section |> linkage_section
@@ -543,18 +548,18 @@ let m2 = tz (-diam1) newOrigin |> fork (rz PI >> mesh "/assets/dc12.gltf") (rz a
 m1 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
 m2 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
 
-m1 |> ty diam1 |> tz diam2 |> rzfree |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
+m1 |> ty diam1 |> tz diam2 |> rz ! |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
 
-let endchain1 = pop |> rxfree |> tx (-diam2)
+let endchain1 = pop |> rx ! |> tx (-diam2)
 
 m2 |> tz diam1 |> ty diam1
-let endchain2 = pop |> ty (-diam1) |> ryfree
+let endchain2 = pop |> ty (-diam1) |> ry !
 
 collapse endchain1 endchain2
 
 let arm_end = pop |> fork (rx (-PI/2) >> mesh "/assets/arm.gltf") (ry PI/4 >> tx 0.3)
 
-newOrigin |> txy |> tzfree |> (rxyz)
+newOrigin |> txy [!; !] |> tz ! |> rxyz [!; !; !]
 
 collapse arm_end pop
 
