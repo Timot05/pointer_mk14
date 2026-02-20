@@ -1,0 +1,117 @@
+printfn "# Modeling Disney's Spherical Five Bar Linkage"
+
+printfn "![Olaf robot](/assets/olaf.png)"
+
+printfn "## A normal five bar linkage"
+
+let fiveBarOrigin = tx 0.0 origin
+
+let linkage_length = 1
+
+let linkage_section = fun atPos ->
+    ty linkage_length atPos |> rz !
+end
+
+let motor1 = tx (-linkage_length/2) >> rz !0.5
+let motor2 = tx (linkage_length/2) >> rz !-0.5
+
+fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
+fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
+collapse pop pop
+let x = 0
+let y = 1.5
+fiveBarOrigin |> tx x |> ty y
+collapse pop pop
+
+let cam = ty (-1) origin |> tz 1.5
+show fiveBarOrigin cam [x; y]
+
+printfn "## The spherical five bar linkage"
+
+let newOrigin = tx 0.0 origin
+
+let angle1 = 0
+let angle2 = 0
+
+let diam1 = 0.035
+let diam2 = 0.03
+
+let reaction1 = ?
+let reaction2 = ?
+
+let spherical_linkage = fun rad ->
+    tangent_arc rad PI/2 0 >> racross !0.1
+end
+
+let m1_origin = ty (-diam1)
+let m2_origin = tz (-diam1)
+
+let m1_effector = newOrigin |> m1_origin |> ralong (active reaction1 angle1)
+let m2_effector = newOrigin |> m2_origin |> ralong (active reaction2 angle2)
+
+let m1_l2 = m1_effector |> racross PI/2 |> spherical_linkage diam1 |> along (diam1 - diam2)
+m1_l2 |> racross PI/2 |> spherical_linkage diam2 |> along diam2 |> ralong PI
+m2_effector |> rthrough 0 |> spherical_linkage diam1 |> along diam1 |> racross (PI/2)
+
+let arm = collapse pop pop
+
+let cam2 = tx 0.08 origin |> ty 0.08 |> tz 0.08
+show newOrigin cam2 [angle1; angle2]
+
+printfn "## Adding parts"
+
+// arm end effector
+let arm_end = arm |> ry (-PI/4) |> tz 0.3
+
+newOrigin |> txy [!; !] |> tz (active 1.0 !) |> rxyz [!; !; !]
+collapse arm_end pop
+
+// Meshes
+newOrigin |> m1_origin |> rz PI |> rx (PI/2) |> mesh "/assets/dc12.gltf"
+newOrigin |> m2_origin |> rz PI |> mesh "/assets/dc12.gltf"
+m1_effector |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
+m2_effector |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
+m1_l2 |> mesh "/assets/in.gltf"
+arm |> rthrough (PI/2) |> rthrough (-PI/2) |> mesh "/assets/arm.gltf"
+
+show newOrigin cam2 [angle1; angle2]
+
+printfn "## Animation"
+
+animate (fun t ->
+    let phase = t * PI * 2
+    let angle1 = -0.4 + (sin (phase * 2)) * 0.4
+    let angle2 = (sin phase) * 0.4
+    solve ()
+    show newOrigin cam2 []
+end) 90
+
+printfn "## Reaction torques"
+
+let torque_m1 = fun a1 a2 ->
+    let reaction1 = ?
+    let reaction2 = ?
+    let angle1 = a1
+    let angle2 = a2
+    solve ()
+    solve_load [angle1; angle2]
+    (a1, a2, -reaction1)
+end
+
+let torque_m2 = fun a1 a2 ->
+    let reaction1 = ?
+    let reaction2 = ?
+    let angle1 = a1
+    let angle2 = a2
+    solve ()
+    solve_load [angle1; angle2]
+    (a1, a2, reaction2)
+end
+
+let angles = range -0.3 0.3 10
+
+let row1 = fun a1 -> map (torque_m1 a1) angles end
+map row1 angles |> plot ["Motor 1 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+
+let row2 = fun a1 -> map (torque_m2 a1) angles end
+map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
