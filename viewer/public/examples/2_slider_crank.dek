@@ -25,27 +25,23 @@ printfn "Here is the underlying design:"
 
 let crank_origin = tx 0.0 origin
 
-let crank_angle = 0.9
 let reaction = ?
+let crank_angle = 0.9
 
-let slider_origin = tx ! crank_origin |> active [1.0]
+let slider_origin = tx (active 1.0 !) crank_origin
 let rod_origin = rz ! slider_origin
 
 tx 1.1 rod_origin
 rz ! pop
 
-let co = tx 2 crank_origin |> rz crank_angle |> active [reaction]
+let co = tx 2 crank_origin |> rz (active reaction crank_angle)
 ty 1 co
 rz ! pop
 
 collapse pop pop
 
-let crank_angle = 0.2
-
 let cam = tx 4.5 origin |> tz 2.5 |> ty 1.5
 show crank_origin cam [crank_angle]
-
-printfn "And here, the same design driving a mechanical assembly"
 
 mesh "/assets/piston.gltf" crank_origin
 mesh "/assets/crank.gltf" co

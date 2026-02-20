@@ -760,3 +760,64 @@ map f (range 0.5 1.5 5) |> printfn
     assert!(!all_same,
         "all reaction values are the same ({:?}), name-based lookup failed", reactions);
 }
+
+/// printfn inside a mapped function should produce Text sections.
+#[test]
+fn printfn_inside_map_produces_output() {
+    let src = r#"
+let f = fun x ->
+    printfn x
+    x
+end
+map f [1; 2; 3]
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    assert_eq!(texts.len(), 3, "expected 3 printfn outputs, got {:?}", texts);
+}
+
+/// printfn reaction inside nested map (solve_load pattern) should produce output.
+#[test]
+fn printfn_reaction_inside_nested_map() {
+    let src = r#"
+let a = origin
+let tx_val = 1
+let reaction = ?
+let b = rz (active 1.0 !) a
+let c = tx 1.0 b
+let d = rz (active reaction !) c
+let e = tx 1.0 d
+collapse e (tx tx_val a |> ty 1.0)
+solve ()
+solve_load []
+
+let somefun = fun a1 a2 ->
+    let reaction = ?
+    let tx_val = (1.0 + a1)
+    solve ()
+    solve_load []
+    printfn reaction
+    (a1, a2, reaction)
+end
+
+let angles = range -0.1 0.1 3
+let row = fun a1 -> map (somefun a1) angles end
+map row angles
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    eprintln!("nested map printfn output ({} sections): {:?}", texts.len(), texts);
+    // 3x3 = 9 printfn calls
+    assert_eq!(texts.len(), 9, "expected 9 printfn outputs, got {}: {:?}", texts.len(), texts);
+    // Values should not all be "0"
+    let non_zero = texts.iter().filter(|t| {
+        t.parse::<f64>().map(|v| v.abs() > 1e-6).unwrap_or(false)
+    }).count();
+    assert!(non_zero > 0, "expected some non-zero reactions, all are: {:?}", texts);
+}
