@@ -2,23 +2,25 @@ printfn "# Your Turn"
 
 printfn "Try writing your own mechanism in the editor on the left. Here are some ideas to get you started:"
 
-printfn "**Simple linkage:**
+printfn "**Slider crank:**
 ```
-let base = tx 0.0 origin
+let crank_origin = tx 0.0 origin
+let crank_angle = 0.9
 
-// A crank arm rotating freely
-let crank = rz ! base |> ty 0.5
+// define a free moving slider with a free rotation at the end
+crank_origin |> tx ! |> rz !
 
-// A connecting rod
-let rod = rz ! crank |> ty 0.5
+// attach the connecting rod
+pop |> tx 1.1 |> rz !
 
-// Pin the end to a slider
-let slider = tx ! base |> ty 1.0
-collapse rod slider
+// define the crank position, angle and length
+crank_origin |> tx 2.0 |> rz crank_angle |> ty 1.0 |> rz !
 
-solve ()
-let cam = tz 2 origin |> ty 0.5
-show base cam []
+// connect the crank and the connecting rod
+collapse pop pop
+
+let cam = tx 4.5 origin |> tz 2.5 |> ty 1.5
+show crank_origin cam [crank_angle]
 ```"
 
 printfn "Press **Shift+Enter** to evaluate your code. Click and drag on variable values to interact with your mechanism.

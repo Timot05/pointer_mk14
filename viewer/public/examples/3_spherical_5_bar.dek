@@ -44,7 +44,7 @@ end
 let motor1 = tx (-linkage_length/2) >> rz !0.5
 let motor2 = tx (linkage_length/2) >> rz !-0.5
 
-// create the branches
+// create the two branches
 fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
 fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
 
@@ -64,29 +64,21 @@ printfn "Disney's five bar linkage is actually not much more complicated."
 
 let newOrigin = tx 0.0 origin // a new origin so we only show that part of the program
 
-printfn "Here is the code for the spherical five bar linkage.
-Not exactly as clean as the normal five bar linkage,
-so that is something we will have to improve in the future. But it works!
+printfn "Here is the code for the spherical five bar linkage:
 ```
-let angle1 = 0
-let angle2 = 0
+let r = 1.0
+let linkage = tangent_arc r PI/2 0 >> racross !0.1
 
-let m1 = ty -0.2 newOrigin |> ry angle1
-let m2 = tz -0.2 newOrigin |> rz angle2
+// two motors
+let m1 = newOrigin |> ty (-r) |> ralong angle1
+let m2 = newOrigin |> tz (-r) |> ralong angle2
 
-// m1 chain
-m1 |> ty 0.2 |> tz 0.1 |> rz ! |> tz -0.1 |> tx 0.1
+// creating the two branches
+let m1_l2 = m1 |> racross PI/2 |> linkage |> racross PI/2 |> linkage |> along r |> ralong PI
+m2 |> rthrough 0 |> linkage |> along r |> racross (PI/2)
 
-let endchain1 = pop |> rx ! |> tx -0.1
-
-// m2 chain
-m2 |> tz 0.2 |> ty 0.1
-let endchain2 = pop |> ty -0.1 |> ry !
-
-collapse endchain1 endchain2
-
-// arm
-pop |> tx 0.3 |> tz 0.03
+// merging them
+let arm = collapse pop pop
 ```
 "
 
@@ -99,38 +91,40 @@ let diam2 = 0.03
 let reaction1 = ?
 let reaction2 = ?
 
-let m1 = ty (-diam1) newOrigin |> fork (rz PI >> rx (PI/2) >> mesh "/assets/dc12.gltf") (ry angle1)
-let m2 = tz (-diam1) newOrigin |> fork (rz PI >> mesh "/assets/dc12.gltf") (rz angle2)
+let spherical_linkage = fun rad ->
+    tangent_arc rad PI/2 0 >> racross !0.1
+end
 
-m1 |> active[reaction1]
-m2 |> active[reaction2]
+let m1_origin = ty (-diam1)
+let m2_origin = tz (-diam1)
 
-m1 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
-m2 |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
+let m1_effector = newOrigin |> m1_origin |> ralong (active reaction1 angle1)
+let m2_effector = newOrigin |> m2_origin |> ralong (active reaction2 angle2)
 
-// m1 chain
-m1 |> ty diam1 |> tz diam2 |> rz ! |> fork (ry (PI/2) >> rx (PI/2) >> mesh "/assets/in.gltf") (tz (-diam2) >> tx diam2)
+let m1_l2 = m1_effector |> racross PI/2 |> spherical_linkage diam1 |> along (diam1 - diam2) 
+m1_l2 |> racross PI/2 |> spherical_linkage diam2 |> along diam2 |> ralong PI
+m2_effector |> rthrough 0 |> spherical_linkage diam1 |> along diam1 |> racross (PI/2)
 
-let endchain1 = pop |> rx ! |> tx (-diam2)
-
-// m2 chain
-m2 |> tz diam1 |> ty diam1
-let endchain2 = pop |> ty (-diam1) |> ry !
-
-collapse endchain1 endchain2
+let arm = collapse pop pop
 
 // arm
-let arm_end = pop |> fork (rx (-PI/2) >> mesh "/assets/arm.gltf") (ry PI/4 >> tx 0.3)
+let arm_end = arm |> ry (-PI/4) |> tz 0.3
 
-newOrigin |> txy [!; !] |> tz ! |> fork (active [1.0]) (rxyz [!; !; !])
+newOrigin |> txy [!; !] |> tz (active 1.0 !) |> rxyz [!; !; !]
 
 collapse arm_end pop
 
-let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
-let angle1 = - PI /4
-show newOrigin cam2 [angle1; angle2]
+// Meshes
+newOrigin |> m1_origin |> rz PI |> rx (PI/2) |> mesh "/assets/dc12.gltf"
+newOrigin |> m2_origin |> rz PI |> mesh "/assets/dc12.gltf"
+m1_effector |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/ext.gltf"
+m2_effector |> rz (PI/2) |> ry (PI/2) |> mesh "/assets/mid.gltf"
+m1_l2 |> mesh "/assets/in.gltf"
+arm |> rthrough (PI/2) |> rthrough (-PI/2) |> mesh "/assets/arm.gltf"
 
-solve_load [angle1; angle2]
+
+let cam2 = tx 0.5 origin |> tz 0.3 |> ty 0.1
+show newOrigin cam2 [angle1; angle2]
 
 printfn "## Reaction torques"
 printfn "The plots below show the reaction torque each motor must produce
@@ -156,7 +150,7 @@ let torque_m2 = fun a1 a2 ->
     (a1, a2, reaction2)
 end
 
-let angles = range -0.3 0.3 5
+let angles = range -0.3 0.3 10
 
 printfn "**Motor 1 reaction torque:**"
 let row1 = fun a1 -> map (torque_m1 a1) angles end
@@ -165,3 +159,4 @@ map row1 angles |> plot ["Motor 1 reaction torque for 1Nm load at arm end"; "ang
 printfn "**Motor 2 reaction torque:**"
 let row2 = fun a1 -> map (torque_m2 a1) angles end
 map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+
