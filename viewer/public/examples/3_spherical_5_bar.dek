@@ -11,19 +11,21 @@ Play around with the X and Y values to see how it moves."
 
 let fiveBarOrigin = tx 0.0 origin
 
+let linkage_length = 1
+
 let linkage_section = fun atPos ->
-    ty 1.0 atPos |> rz !
+    ty linkage_length atPos |> rz !
 end
 
-let motor1 = tx -0.5 fiveBarOrigin |> rz ! |> rz 0.5
-let motor2 = tx 0.5 fiveBarOrigin |> rz ! |> rz -0.5
+let motor1 = tx (-linkage_length/2) >> rz !0.5
+let motor2 = tx (linkage_length/2) >> rz !-0.5
 
-motor1 |> linkage_section |> linkage_section
-motor2 |> linkage_section |> linkage_section
+fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
+fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
 collapse pop pop
 let x = 0
 let y = 1.5
-tx x fiveBarOrigin |> ty y
+fiveBarOrigin |> tx x |> ty y
 collapse pop pop
 
 let cam = tx 0.5 origin |> tz 3 |> ty 0.5
@@ -31,18 +33,20 @@ show fiveBarOrigin cam [x; y]
 
 printfn "And the code that produced it:
 ```
+let linkage_length = 1
+
 // A function for the linkage section
 let linkage_section = fun atPos ->
-    ty 1.0 atPos |> rz !
+    ty linkage_length atPos |> rz !
 end
 
 // two rotating origins for each branch (additional rz 0.5 are for convergence stability)
-let motor1 = tx -0.5 origin |> rz ! |> rz 0.5
-let motor2 = tx 0.5 origin |> rz ! |> rz -0.5
+let motor1 = tx (-linkage_length/2) >> rz !0.5
+let motor2 = tx (linkage_length/2) >> rz !-0.5
 
 // create the branches
-motor1 |> linkage_section |> linkage_section
-motor2 |> linkage_section |> linkage_section
+fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
+fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
 
 // merging them
 collapse pop pop
@@ -50,7 +54,7 @@ collapse pop pop
 // drive the end effector using cartesian coordinates
 let x = 0
 let y = 1.5
-tx x origin |> ty y
+fiveBarOrigin |> tx x |> ty y
 
 // merging that branch too
 collapse pop pop
