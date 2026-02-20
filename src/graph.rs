@@ -265,7 +265,9 @@ pub enum Op {
     /// Load annotation: marks a kinematic DOF as having an associated force.
     /// `(Scalar, Scalar) → Scalar`  — inputs: [dof_eid, force_eid]
     /// Eval: passthrough (returns value of dof_eid).
-    Active,
+    /// `force_name` allows solve_load to look up the current binding by name,
+    /// so shadowing `let reaction = ?` inside a function works correctly.
+    Active { force_name: Option<String> },
 }
 
 // ---------------------------------------------------------------------------
@@ -608,8 +610,8 @@ impl GraphBuilder {
 
     /// Mark a DOF as having an associated force (load annotation).
     /// Returns a passthrough node that evaluates to the DOF's value.
-    pub fn active(&mut self, dof: ExprId, force: ExprId) -> ExprId {
-        self.push(Op::Active, vec![dof, force], DType::Scalar)
+    pub fn active(&mut self, dof: ExprId, force: ExprId, force_name: Option<String>) -> ExprId {
+        self.push(Op::Active { force_name }, vec![dof, force], DType::Scalar)
     }
 
     // === Outputs ===
@@ -953,7 +955,7 @@ impl Graph {
                 }
 
                 // -- Load annotation (passthrough) --
-                Op::Active => vals[inp[0].0].clone(),
+                Op::Active { .. } => vals[inp[0].0].clone(),
             };
             vals.push(v);
         }
@@ -1374,7 +1376,7 @@ fn reverse_pass(nodes: &[Expr], values: &[Value], seed_id: ExprId) -> Vec<Vec<f6
             // =================================================================
             // Load annotation (passthrough)
             // =================================================================
-            Op::Active => {
+            Op::Active { .. } => {
                 adj[inp[0].0][0] += a[0];
             }
         }

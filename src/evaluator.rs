@@ -1649,13 +1649,16 @@ fn builtin_animate() -> RtValue {
 /// Returns the DOF value (passthrough).
 fn builtin_active() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, force_arg: RtValue| {
-        let (force_eid, _) = as_graph_scalar(force_arg, "active: force")?;
+        let (force_eid, force_name) = match force_arg {
+            RtValue::Scalar(eid, _, name) => (eid, name),
+            _ => return Err("active: force must be a scalar".into()),
+        };
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, dof_arg: RtValue| {
             let (dof_eid, dof_val, dof_name) = match dof_arg {
                 RtValue::Scalar(eid, val, name) => (eid, val, name),
                 _ => return Err("active: dof must be a scalar".into()),
             };
-            let active_eid = ctx.graph.active(dof_eid, force_eid);
+            let active_eid = ctx.graph.active(dof_eid, force_eid, force_name.clone());
             Ok(RtValue::Scalar(active_eid, dof_val, dof_name))
         })))
     }))
@@ -1715,13 +1718,20 @@ fn do_solve_loads(ctx: &mut Ctx, extra_eids: &[ExprId]) -> Result<(), String> {
         })
         .collect();
 
-    // Scan for Op::Active nodes → build map: dof_eid.0 → force_eid
-    let mut active_map: HashMap<usize, EId> = HashMap::new();
+    // Scan for Op::Active nodes → build map: dof_eid.0 → (force_eid, force_name)
+    struct ActiveInfo {
+        force_eid: EId,
+        force_name: Option<String>,
+    }
+    let mut active_map: HashMap<usize, ActiveInfo> = HashMap::new();
     for node in &load_graph.nodes {
-        if let Op::Active = &node.op {
+        if let Op::Active { force_name } = &node.op {
             let dof_eid = node.inputs[0];
             let force_eid = node.inputs[1];
-            active_map.insert(dof_eid.0, force_eid);
+            active_map.insert(dof_eid.0, ActiveInfo {
+                force_eid,
+                force_name: force_name.clone(),
+            });
         }
     }
 
@@ -1730,17 +1740,36 @@ fn do_solve_loads(ctx: &mut Ctx, extra_eids: &[ExprId]) -> Result<(), String> {
 
     // Build var classification for each DOF
     let mut var_classes: Vec<VarClass> = Vec::new();
-    let mut reaction_writebacks: Vec<(EId, usize)> = Vec::new(); // (force_eid, var_index)
+    // (force_name or force_eid, var_index) for reaction writebacks
+    let mut reaction_writebacks: Vec<(Option<String>, EId, usize)> = Vec::new();
 
     for (var_idx, &var_eid) in load_graph.free_vars.iter().enumerate() {
-        if let Some(&force_eid) = active_map.get(&var_eid.0) {
-            if frozen_unknown_set.contains(&force_eid.0) {
-                // Force was an unknown var (now frozen) → reaction query
-                var_classes.push(VarClass::Constrained);
-                reaction_writebacks.push((force_eid, var_idx));
+        if let Some(info) = active_map.get(&var_eid.0) {
+            // Determine if this is a reaction query:
+            // 1. If force has a name, look up the CURRENT binding in ctx.env —
+            //    if it's an unknown var (frozen or not), it's a reaction query.
+            // 2. Fall back to the original frozen_unknown_set check by ExprId.
+            let is_reaction = if let Some(ref name) = info.force_name {
+                // Name-based lookup: check if the current env binding for this
+                // name is an unknown var (will have cached=None for unsolved,
+                // or its ExprId is in frozen_unknown_set for previously solved)
+                ctx.env.get(name).is_some_and(|v| {
+                    if let RtValue::Scalar(eid, cached, _) = v {
+                        // Still unsolved (cached=None) means it's an unknown
+                        cached.is_none() || frozen_unknown_set.contains(&eid.0)
+                    } else {
+                        false
+                    }
+                })
             } else {
-                // Force is a known value
-                let force_val = values[force_eid.0].as_scalar();
+                frozen_unknown_set.contains(&info.force_eid.0)
+            };
+
+            if is_reaction {
+                var_classes.push(VarClass::Constrained);
+                reaction_writebacks.push((info.force_name.clone(), info.force_eid, var_idx));
+            } else {
+                let force_val = values[info.force_eid.0].as_scalar();
                 var_classes.push(VarClass::Active(force_val));
             }
         } else {
@@ -1752,14 +1781,22 @@ fn do_solve_loads(ctx: &mut Ctx, extra_eids: &[ExprId]) -> Result<(), String> {
     let result = loads::solve_loads(&load_graph, &var_values, &var_classes)?;
 
     // Write reaction values back to env
-    for &(force_eid, var_idx) in &reaction_writebacks {
+    for (force_name, force_eid, var_idx) in &reaction_writebacks {
         if let Some(&(_, reaction_val)) = result.constrained_reactions.iter()
-            .find(|&&(idx, _)| idx == var_idx)
+            .find(|&&(idx, _)| idx == *var_idx)
         {
-            for v in ctx.env.values_mut() {
-                if let RtValue::Scalar(eid, cached, _) = v {
-                    if eid.0 == force_eid.0 {
-                        *cached = Some(reaction_val);
+            if let Some(name) = force_name {
+                // Name-based writeback: update the current env entry for this name
+                if let Some(RtValue::Scalar(_, cached, _)) = ctx.env.get_mut(name) {
+                    *cached = Some(reaction_val);
+                }
+            } else {
+                // Legacy ExprId-based writeback
+                for v in ctx.env.values_mut() {
+                    if let RtValue::Scalar(eid, cached, _) = v {
+                        if eid.0 == force_eid.0 {
+                            *cached = Some(reaction_val);
+                        }
                     }
                 }
             }
@@ -1839,8 +1876,14 @@ fn do_solve(ctx: &mut Ctx) -> Result<(), String> {
     // Reset next_free_var to n_free (only free vars remain)
     ctx.next_free_var = n_free;
 
-    // Save unknown var ExprIds before freezing (for load solver)
-    let frozen_unknown_eids = graph.unknown_vars.clone();
+    // Save unknown var ExprIds before freezing (for load solver).
+    // If this solve has no unknowns of its own, carry forward from previous solve
+    // so that solve_load can still identify reaction queries after map restores state.
+    let frozen_unknown_eids = if graph.unknown_vars.is_empty() {
+        ctx.solved.as_ref().map_or_else(Vec::new, |s| s.frozen_unknown_eids.clone())
+    } else {
+        graph.unknown_vars.clone()
+    };
 
     // Also freeze unknowns on the built graph for the snapshot
     graph.freeze_unknowns(&result.variables);

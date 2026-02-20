@@ -707,3 +707,56 @@ printfn (f 0.5)
     assert_ne!(texts[0], texts[1],
         "expected different outputs, got same: {:?}", texts[0]);
 }
+
+/// Shadowing `reaction = ?` inside a function called from map should produce
+/// varying reaction values (name-based Active lookup).
+#[test]
+fn load_solver_shadow_reaction_in_map() {
+    // Two-link arm: rz→tx1→rz→tx1, target at (tx, 1).
+    // First joint has applied torque 1.0, second has reaction query.
+    // Sweeping tx via map should give varying reaction torques.
+    let src = r#"
+let a = origin
+let tx_val = 1
+let reaction = ?
+let b = rz (active 1.0 !) a
+let c = tx 1.0 b
+let d = rz (active reaction !) c
+let e = tx 1.0 d
+collapse e (tx tx_val a |> ty 1.0)
+solve ()
+solve_load []
+
+let f = fun t ->
+    let reaction = ?
+    let tx_val = t
+    solve ()
+    solve_load []
+    (t, reaction)
+end
+
+map f (range 0.5 1.5 5) |> printfn
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    assert_eq!(texts.len(), 1, "expected 1 printfn output, got {:?}", texts);
+    let text = &texts[0];
+    // Extract reaction values from tuples like (0.5, -1.23)
+    // Find all "(...)" groups and take the last comma-separated value
+    let reactions: Vec<f64> = text.split('(')
+        .filter_map(|s| s.find(')').map(|end| &s[..end]))
+        .filter_map(|inner| {
+            let last_comma = inner.rfind(',')?;
+            inner[last_comma+1..].trim().parse::<f64>().ok()
+        })
+        .collect();
+    assert!(reactions.len() >= 3,
+        "expected at least 3 reaction values, got {:?} from text: {:?}", reactions, text);
+    // Not all values should be the same
+    let all_same = reactions.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-12);
+    assert!(!all_same,
+        "all reaction values are the same ({:?}), name-based lookup failed", reactions);
+}

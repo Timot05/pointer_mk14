@@ -80,15 +80,15 @@ end
 let reaction1 = ?
 let reaction2 = ?
 
-let motor1 = tx -0.5 five_bar_origin |> rz ! |> active [reaction1] |> rz 0.5
-let motor2 = tx 0.5 five_bar_origin |> rz ! |> active [reaction2] |> rz -0.5
+let motor1 = tx -0.5 five_bar_origin |> rz (active reaction1 !0.5)
+let motor2 = tx 0.5 five_bar_origin |> rz (active reaction2 !-0.5)
 
 motor1 |> linkage_section |> linkage_section
 motor2 |> linkage_section |> linkage_section
 collapse pop pop
 let x = 0
-let y = 1.5
-tx x five_bar_origin |> active [0.0] |> ty y |> active [1.0]
+let y = 1.9
+tx (active 0.0 x) five_bar_origin |> ty (active 1.0 y)
 collapse pop pop
 
 let fiveBarCam = ty (-1) origin |> tz 0.75
@@ -104,7 +104,7 @@ let somefun = fun a1 a2 ->
       (a1, a2, reaction2)
 end
 
-let angles = range -0.3 0.3 5
+let angles = range -0.3 0.3 10
 let row = fun a1 -> map (somefun a1) angles end
 
 
