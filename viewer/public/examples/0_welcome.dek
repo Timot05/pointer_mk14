@@ -87,7 +87,7 @@ motor1 |> linkage_section |> linkage_section
 motor2 |> linkage_section |> linkage_section
 collapse pop pop
 let x = 0
-let y = 1.9
+let y = 1.5
 tx (active 0.0 x) five_bar_origin |> ty (active 1.0 y)
 collapse pop pop
 

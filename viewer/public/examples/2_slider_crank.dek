@@ -47,7 +47,8 @@ mesh "/assets/piston.gltf" crank_origin
 mesh "/assets/crank.gltf" co
 mesh "/assets/slider.gltf" slider_origin
 mesh "/assets/rod.gltf" rod_origin
-show crank_origin cam [crank_angle]
+let cam2 = tx 4.5 origin |> tz 2.5 |> ty 1.5
+show crank_origin cam2 [crank_angle]
 
 printfn "It also acts as a 'program' so you can pass variables into it and solve it on the fly, for example to create animations:"
 animate (fun t ->
@@ -56,15 +57,7 @@ animate (fun t ->
     show crank_origin cam []
 end) 60
 
-printfn "Lastly, the program defines a directed acyclic graph
-that you can differentiate through.
-Basically this means that you can compute the derivative of the whole program.
-The same concept is used to train neural nets, but they call it back propagation.
-In the future, this will mean that if we can define a function that defines the fitness of our design,
-we'll be able to find automatically find the set of parameters where our design performs best.
-Again, this is the same concept used to train neural nets and it's called gradient descent."
-
-printfn "In the meantime, this also let's us compute interesting facts about our design.
+printfn "Lastly, since the solver is differentiable, we ca compute interesting facts about our design.
 For example, here is the reaction torque from the crank to keep the system static if the
 slider applies 1Nm of force"
 

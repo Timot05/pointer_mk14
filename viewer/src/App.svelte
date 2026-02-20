@@ -232,6 +232,7 @@
                 page = 'main';
             } else if (editorRef) {
                 editorRef.setCode(code);
+                evalCode(code);
             }
         } catch (error) {
             console.error('Error loading example:', error);
