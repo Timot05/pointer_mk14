@@ -130,7 +130,6 @@ pub struct ArcMeta {
     pub parent_expr_id: ExprId,
     pub radius_expr_id: ExprId,
     pub sweep_expr_id: ExprId,
-    pub plane_angle_expr_id: ExprId,
     pub along: [f64; 3],
     pub across: [f64; 3],
     pub through: [f64; 3],
@@ -502,84 +501,68 @@ fn builtin_radial() -> RtValue {
     }))
 }
 
-/// Tangent arc: `tangent_arc radius sweep plane_angle base`
-/// Creates a circular arc tangent to the current "along" direction.
+/// Tangent arc: `tangent_arc radius sweep base`
+/// Creates a circular arc that leaves along local X, curving in the XY plane.
 fn builtin_tangent_arc() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (radius_id, _) = as_graph_scalar(value, "tangent_arc radius")?;
         Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, value| {
             let (sweep_id, _) = as_graph_scalar(value, "tangent_arc sweep")?;
-            Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, value| {
-                let (plane_angle_id, _) = as_graph_scalar(value, "tangent_arc plane_angle")?;
-                Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
-                    let pose = as_pose_auto(ctx, base, "tangent_arc base")?;
-                    let axis = ctx.last_op_axis.get(&pose.0)
-                        .ok_or_else(|| "tangent_arc: no previous operation axis on this pose".to_string())?;
-                    let triad = compute_triad(*axis)?;
-                    let (along, across, through) = triad;
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
+                let pose = as_pose_auto(ctx, base, "tangent_arc base")?;
+                // Fixed triad: along=X, center=Y, rot_axis=Z
+                let along = [1.0, 0.0, 0.0];
+                let across = [0.0, 1.0, 0.0];
+                let through = [0.0, 0.0, 1.0];
 
-                    // center = cos(φ)·across + sin(φ)·through
-                    let cos_phi = ctx.graph.cos(plane_angle_id);
-                    let sin_phi = ctx.graph.sin(plane_angle_id);
-                    let across_v = ctx.graph.const_vec3(across);
-                    let through_v = ctx.graph.const_vec3(through);
-                    let ca = ctx.graph.vec3_scale(cos_phi, across_v);
-                    let st = ctx.graph.vec3_scale(sin_phi, through_v);
-                    let center_v = ctx.graph.vec3_add(ca, st);
+                let center_v = ctx.graph.const_vec3(across);
+                let rot_axis_v = ctx.graph.const_vec3(through);
 
-                    // rot_axis = cos(φ)·through - sin(φ)·across
-                    let ct = ctx.graph.vec3_scale(cos_phi, through_v);
-                    let sa = ctx.graph.vec3_scale(sin_phi, across_v);
-                    let rot_axis_v = ctx.graph.vec3_sub(ct, sa);
+                // displacement = r·sin(θ)·along + r·(1-cos(θ))·center
+                let sin_theta = ctx.graph.sin(sweep_id);
+                let cos_theta = ctx.graph.cos(sweep_id);
+                let one = ctx.graph.constant(1.0);
+                let one_minus_cos = ctx.graph.sub(one, cos_theta);
+                let r_sin = ctx.graph.mul(radius_id, sin_theta);
+                let r_omc = ctx.graph.mul(radius_id, one_minus_cos);
+                let along_v = ctx.graph.const_vec3(along);
+                let disp_along = ctx.graph.vec3_scale(r_sin, along_v);
+                let disp_center = ctx.graph.vec3_scale(r_omc, center_v);
+                let disp = ctx.graph.vec3_add(disp_along, disp_center);
 
-                    // displacement = r·sin(θ)·along + r·(1-cos(θ))·center
-                    let sin_theta = ctx.graph.sin(sweep_id);
-                    let cos_theta = ctx.graph.cos(sweep_id);
-                    let one = ctx.graph.constant(1.0);
-                    let one_minus_cos = ctx.graph.sub(one, cos_theta);
-                    let r_sin = ctx.graph.mul(radius_id, sin_theta);
-                    let r_omc = ctx.graph.mul(radius_id, one_minus_cos);
-                    let along_v = ctx.graph.const_vec3(along);
-                    let disp_along = ctx.graph.vec3_scale(r_sin, along_v);
-                    let disp_center = ctx.graph.vec3_scale(r_omc, center_v);
-                    let disp = ctx.graph.vec3_add(disp_along, disp_center);
+                // Translation from displacement
+                let trans = ctx.graph.trans_from_vec(disp);
 
-                    // Translation from displacement
-                    let trans = ctx.graph.trans_from_vec(disp);
+                // Rotation: rot_exp(θ · rot_axis)
+                let rot_vec = ctx.graph.vec3_scale(sweep_id, rot_axis_v);
+                let rot = ctx.graph.rot_exp(rot_vec);
+                let rot_t = ctx.graph.rot_to_transform(rot);
 
-                    // Rotation: rot_exp(θ · rot_axis)
-                    let rot_vec = ctx.graph.vec3_scale(sweep_id, rot_axis_v);
-                    let rot = ctx.graph.rot_exp(rot_vec);
-                    let rot_t = ctx.graph.rot_to_transform(rot);
+                // arc_t = trans * rot, result = pose * arc_t
+                let arc_t = ctx.graph.compose(trans, rot_t);
+                let result = ctx.graph.compose(pose, arc_t);
 
-                    // arc_t = trans * rot, result = pose * arc_t
-                    let arc_t = ctx.graph.compose(trans, rot_t);
-                    let result = ctx.graph.compose(pose, arc_t);
+                // Store along as last_op_axis
+                ctx.last_op_axis.insert(result.0, along);
 
-                    // Store along as last_op_axis (tangent at start; symbolic θ prevents computing rotated tangent)
-                    ctx.last_op_axis.insert(result.0, along);
+                register_kinematic_node(ctx, result, Some(pose), "tangent_arc",
+                    vec![
+                        KinematicVarMeta { label: "radius".into(), expr_id: radius_id, is_free: false },
+                        KinematicVarMeta { label: "sweep".into(), expr_id: sweep_id, is_free: false },
+                    ]);
 
-                    register_kinematic_node(ctx, result, Some(pose), "tangent_arc",
-                        vec![
-                            KinematicVarMeta { label: "radius".into(), expr_id: radius_id, is_free: false },
-                            KinematicVarMeta { label: "sweep".into(), expr_id: sweep_id, is_free: false },
-                            KinematicVarMeta { label: "plane_angle".into(), expr_id: plane_angle_id, is_free: false },
-                        ]);
+                // Set arc_meta on the just-registered node
+                let knode_idx = ctx.kinematic_nodes.len() - 1;
+                ctx.kinematic_nodes[knode_idx].arc_meta = Some(ArcMeta {
+                    parent_expr_id: pose,
+                    radius_expr_id: radius_id,
+                    sweep_expr_id: sweep_id,
+                    along,
+                    across,
+                    through,
+                });
 
-                    // Set arc_meta on the just-registered node
-                    let knode_idx = ctx.kinematic_nodes.len() - 1;
-                    ctx.kinematic_nodes[knode_idx].arc_meta = Some(ArcMeta {
-                        parent_expr_id: pose,
-                        radius_expr_id: radius_id,
-                        sweep_expr_id: sweep_id,
-                        plane_angle_expr_id: plane_angle_id,
-                        along,
-                        across,
-                        through,
-                    });
-
-                    Ok(RtValue::Pose(result))
-                })))
+                Ok(RtValue::Pose(result))
             })))
         })))
     }))
@@ -654,6 +637,44 @@ fn builtin_rz() -> RtValue {
     }))
 }
 
+fn builtin_ra() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, axis_val| {
+        let items = match axis_val {
+            RtValue::List(v) if v.len() == 3 => v,
+            _ => return Err("ra expects a list of 3 scalars for the axis, e.g. ra [1; 0; 0]".into()),
+        };
+        let ax = as_const(items[0].clone(), "ra axis[0]")?;
+        let ay = as_const(items[1].clone(), "ra axis[1]")?;
+        let az = as_const(items[2].clone(), "ra axis[2]")?;
+        let len = (ax * ax + ay * ay + az * az).sqrt();
+        if len < 1e-12 {
+            return Err("ra: axis vector must be non-zero".into());
+        }
+        let axis = [ax / len, ay / len, az / len];
+        Ok(RtValue::Func(RtFunc::new(move |_ctx: &mut Ctx, angle_val| {
+            let (angle_id, angle_val_opt) = as_graph_scalar(angle_val, "ra angle")?;
+            let is_free = angle_val_opt.is_none();
+            let axis = axis;
+            Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
+                match base {
+                    RtValue::Rotation(rot_id) => {
+                        let r = emit_pure_rotation(ctx, axis, angle_id);
+                        let result = ctx.graph.rot_compose(rot_id, r);
+                        Ok(RtValue::Rotation(result))
+                    }
+                    _ => {
+                        let pose = as_pose_auto(ctx, base, "ra base")?;
+                        let result = emit_axis_rotation(ctx, axis, angle_id, pose);
+                        register_kinematic_node(ctx, result, Some(pose), "one_dof_rot",
+                            vec![KinematicVarMeta { label: "angle".into(), expr_id: angle_id, is_free }]);
+                        Ok(RtValue::Pose(result))
+                    }
+                }
+            })))
+        })))
+    }))
+}
+
 fn builtin_tx() -> RtValue {
     RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
         let (dist_id, dist_val) = as_graph_scalar(value, "tx dist")?;
@@ -689,6 +710,52 @@ fn builtin_tz() -> RtValue {
         Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
             let pose = as_pose_auto(ctx, base, "tz base")?;
             let result = emit_axis_translation(ctx, [0.0, 0.0, 1.0], dist_id, pose);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free }]);
+            Ok(RtValue::Pose(result))
+        })))
+    }))
+}
+
+/// t1: rotate to face Y (Rz(π/2)), then translate along X by dist
+fn builtin_t1() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
+        let (dist_id, dist_val) = as_graph_scalar(value, "t1 dist")?;
+        let is_free = dist_val.is_none();
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
+            let pose = as_pose_auto(ctx, base, "t1 base")?;
+            // Rz(π/2) to face Y
+            let half_pi = ctx.graph.constant(std::f64::consts::FRAC_PI_2);
+            let rot = ctx.graph.rot_z(half_pi);
+            let rot_t = ctx.graph.rot_to_transform(rot);
+            let rotated = ctx.graph.compose(pose, rot_t);
+            // Translate along X
+            let trans = ctx.graph.trans_x(dist_id);
+            let result = ctx.graph.compose(rotated, trans);
+            ctx.last_op_axis.insert(result.0, [1.0, 0.0, 0.0]);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free }]);
+            Ok(RtValue::Pose(result))
+        })))
+    }))
+}
+
+/// t2: rotate to face Z (Ry(-π/2)), then translate along X by dist
+fn builtin_t2() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
+        let (dist_id, dist_val) = as_graph_scalar(value, "t2 dist")?;
+        let is_free = dist_val.is_none();
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
+            let pose = as_pose_auto(ctx, base, "t2 base")?;
+            // Ry(-π/2) to face Z
+            let neg_half_pi = ctx.graph.constant(-std::f64::consts::FRAC_PI_2);
+            let rot = ctx.graph.rot_y(neg_half_pi);
+            let rot_t = ctx.graph.rot_to_transform(rot);
+            let rotated = ctx.graph.compose(pose, rot_t);
+            // Translate along X
+            let trans = ctx.graph.trans_x(dist_id);
+            let result = ctx.graph.compose(rotated, trans);
+            ctx.last_op_axis.insert(result.0, [1.0, 0.0, 0.0]);
             register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
                 vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free }]);
             Ok(RtValue::Pose(result))
@@ -1961,15 +2028,8 @@ fn build_model_nodes(
         let arc_points = meta.arc_meta.as_ref().map(|am| {
             let r = values[am.radius_expr_id.0].as_scalar();
             let theta = values[am.sweep_expr_id.0].as_scalar();
-            let phi = values[am.plane_angle_expr_id.0].as_scalar();
-            let (along, across, through) = (am.along, am.across, am.through);
-            let cos_phi = phi.cos();
-            let sin_phi = phi.sin();
-            let center_dir = [
-                cos_phi * across[0] + sin_phi * through[0],
-                cos_phi * across[1] + sin_phi * through[1],
-                cos_phi * across[2] + sin_phi * through[2],
-            ];
+            let along = am.along;
+            let center_dir = am.across;
             // Get parent transform
             let (parent_rot, parent_trans) = values[am.parent_expr_id.0].rot_and_trans();
             let parent_mat = parent_rot.to_rotation_matrix();
@@ -2278,9 +2338,13 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("txy".into(), builtin_two_dof_translation());
     ctx.env.insert("three_dof_translation".into(), builtin_three_dof_translation());
     ctx.env.insert("txyz".into(), builtin_three_dof_translation());
+    ctx.env.insert("t".into(), builtin_tx());
+    ctx.env.insert("t1".into(), builtin_t1());
+    ctx.env.insert("t2".into(), builtin_t2());
     ctx.env.insert("tx".into(), builtin_tx());
     ctx.env.insert("ty".into(), builtin_ty());
     ctx.env.insert("tz".into(), builtin_tz());
+    ctx.env.insert("ra".into(), builtin_ra());
     ctx.env.insert("along".into(), builtin_along());
     ctx.env.insert("across".into(), builtin_across());
     ctx.env.insert("through".into(), builtin_through());
@@ -2289,8 +2353,11 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("rthrough".into(), builtin_rthrough());
     ctx.env.insert("radial".into(), builtin_radial());
     ctx.env.insert("tangent_arc".into(), builtin_tangent_arc());
+    ctx.env.insert("r".into(), builtin_rx());
     ctx.env.insert("rx".into(), builtin_rx());
+    ctx.env.insert("r1".into(), builtin_ry());
     ctx.env.insert("ry".into(), builtin_ry());
+    ctx.env.insert("r2".into(), builtin_rz());
     ctx.env.insert("rz".into(), builtin_rz());
     ctx.env.insert("collapse".into(), builtin_collapse());
     ctx.env.insert("try_collapse".into(), builtin_try_collapse());

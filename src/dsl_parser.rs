@@ -234,10 +234,51 @@ impl Parser {
             Some(Token::LeftBracket) |
             Some(Token::Pop) |
             Some(Token::Question) |
-            Some(Token::QuestionVal(_)) |
-            Some(Token::Bang) |
-            Some(Token::BangVal(_))
+            Some(Token::Bang)
         )
+    }
+
+    /// Check if the previous token is directly adjacent to the next token (no whitespace).
+    fn prev_adjacent_to_next(&self) -> bool {
+        if self.index == 0 { return false; }
+        let prev_end = self.tokens[self.index - 1].2;
+        match self.tokens.get(self.index) {
+            Some((_, next_start, _)) => prev_end == *next_start,
+            None => false,
+        }
+    }
+
+    /// Check if the next token can start a simple atom (number, identifier, paren group)
+    /// AND is directly adjacent to the previous token (no whitespace).
+    /// Used by ?/! to decide whether to grab an argument.
+    fn is_start_of_atom(&self) -> bool {
+        self.prev_adjacent_to_next() && matches!(self.peek(),
+            Some(Token::Identifier(_)) |
+            Some(Token::Float(_)) |
+            Some(Token::Integer(_)) |
+            Some(Token::LeftParen)
+        )
+    }
+
+    /// Parse a single atom: number literal, identifier, or parenthesized expression.
+    fn parse_atom(&mut self) -> Option<Expr> {
+        match self.peek()?.clone() {
+            Token::Float(v) => { self.next(); Some(Expr::Literal(Literal::Number(v))) }
+            Token::Integer(v) => { self.next(); Some(Expr::Literal(Literal::Number(v as f64))) }
+            Token::Identifier(name) => {
+                let start = self.tokens.get(self.index).map(|(_, s, _)| *s).unwrap_or(0);
+                self.next();
+                let end = self.tokens.get(self.index.saturating_sub(1)).map(|(_, _, e)| *e).unwrap_or(0);
+                Some(Expr::Variable(Ident { name, span: Span { start, end } }))
+            }
+            Token::LeftParen => {
+                self.next(); // consume '('
+                let expr = self.parse_expr()?;
+                self.expect(Token::RightParen).ok()?;
+                Some(expr)
+            }
+            _ => None,
+        }
     }
     
     // Parse function application: f arg1 arg2 arg3
@@ -375,50 +416,35 @@ impl Parser {
                 self.parse_fun_expr()
             }
             Token::Question => {
-                // ? is syntactic sugar for unknown ()
+                // ? is syntactic sugar for unknown; ?expr is unknown expr
                 self.next(); // consume '?'
-                let unknown_ident = Ident {
-                    name: "unknown".to_string(),
-                    span: self.get_current_span(),
-                };
-                let unit_literal = Expr::Literal(Literal::Unit);
-                let unit_span = self.get_current_span();
-                // Build: Apply(unknown, ())
-                Some(Expr::Apply(
-                    Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
-                    Box::new(S { node: unit_literal, span: unit_span }),
-                ))
-            }
-            Token::QuestionVal(val) => {
-                // ?2.4 is syntactic sugar for unknown 2.4
-                let val = val;
-                self.next(); // consume '?N'
                 let span = self.get_current_span();
                 let unknown_ident = Ident { name: "unknown".to_string(), span };
+                let arg = if self.is_start_of_atom() {
+                    let a = self.parse_atom()?;
+                    S { node: a, span: self.get_current_span() }
+                } else {
+                    S { node: Expr::Literal(Literal::Unit), span }
+                };
                 Some(Expr::Apply(
                     Box::new(S { node: Expr::Variable(unknown_ident.clone()), span: unknown_ident.span }),
-                    Box::new(S { node: Expr::Literal(Literal::Number(val)), span }),
+                    Box::new(arg),
                 ))
             }
             Token::Bang => {
-                // ! is syntactic sugar for free ()
+                // ! is syntactic sugar for free; !expr is free expr
                 self.next(); // consume '!'
                 let span = self.get_current_span();
                 let free_ident = Ident { name: "free".to_string(), span };
+                let arg = if self.is_start_of_atom() {
+                    let a = self.parse_atom()?;
+                    S { node: a, span: self.get_current_span() }
+                } else {
+                    S { node: Expr::Literal(Literal::Unit), span }
+                };
                 Some(Expr::Apply(
                     Box::new(S { node: Expr::Variable(free_ident.clone()), span: free_ident.span }),
-                    Box::new(S { node: Expr::Literal(Literal::Unit), span }),
-                ))
-            }
-            Token::BangVal(val) => {
-                // !3.3 is syntactic sugar for free 3.3
-                let val = val;
-                self.next(); // consume '!N'
-                let span = self.get_current_span();
-                let free_ident = Ident { name: "free".to_string(), span };
-                Some(Expr::Apply(
-                    Box::new(S { node: Expr::Variable(free_ident.clone()), span: free_ident.span }),
-                    Box::new(S { node: Expr::Literal(Literal::Number(val)), span }),
+                    Box::new(arg),
                 ))
             }
             Token::LeftParen => {
@@ -973,6 +999,52 @@ mod tests {
                 }
             } else {
                 panic!("Expected Apply expression");
+            }
+        }
+    }
+
+    #[test]
+    fn test_parse_question_mark_with_expr() {
+        // ?PI (no space) should parse as unknown(PI)
+        let input = "let x = ?PI";
+        let result = parse(input);
+        assert!(result.is_ok());
+        let program = result.unwrap();
+
+        if let Item::Let(binding) = &program.items[0] {
+            if let Expr::Apply(func, arg) = &binding.node.value.node {
+                if let Expr::Variable(var) = &func.node {
+                    assert_eq!(var.name, "unknown");
+                } else {
+                    panic!("Expected Variable(unknown)");
+                }
+                if let Expr::Variable(var) = &arg.node {
+                    assert_eq!(var.name, "PI");
+                } else {
+                    panic!("Expected Variable(PI), got {:?}", arg.node);
+                }
+            } else {
+                panic!("Expected Apply expression");
+            }
+        }
+
+        // ?(PI/2) should parse as unknown(PI/2)
+        let input2 = "let x = ?(PI/2)";
+        let result2 = parse(input2);
+        assert!(result2.is_ok());
+        let program2 = result2.unwrap();
+
+        if let Item::Let(binding) = &program2.items[0] {
+            if let Expr::Apply(func, arg) = &binding.node.value.node {
+                if let Expr::Variable(var) = &func.node {
+                    assert_eq!(var.name, "unknown");
+                }
+                // arg should be Infix(PI / 2)
+                if let Expr::Infix { op: InfixOp::Div, .. } = &arg.node {
+                    // Success
+                } else {
+                    panic!("Expected Infix(PI / 2), got {:?}", arg.node);
+                }
             }
         }
     }

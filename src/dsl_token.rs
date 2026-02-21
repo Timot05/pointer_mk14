@@ -47,22 +47,8 @@ pub enum Token {
     Semicolon,
     #[token(",")]
     Comma,
-    // ?2.4 — unknown with initial value
-    #[regex(r"\?-?[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice()[1..].parse().ok())]
-    #[regex(r"\?-?[0-9]+\.[0-9]*", |lex| lex.slice()[1..].parse().ok())]
-    #[regex(r"\?-?\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice()[1..].parse().ok())]
-    #[regex(r"\?-?[0-9]+", |lex| lex.slice()[1..].parse::<f64>().ok())]
-    QuestionVal(f64),
-
     #[token("?")]
     Question,
-
-    // !3.3 — free with initial value
-    #[regex(r"!-?[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice()[1..].parse().ok())]
-    #[regex(r"!-?[0-9]+\.[0-9]*", |lex| lex.slice()[1..].parse().ok())]
-    #[regex(r"!-?\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice()[1..].parse().ok())]
-    #[regex(r"!-?[0-9]+", |lex| lex.slice()[1..].parse::<f64>().ok())]
-    BangVal(f64),
 
     #[token("!")]
     Bang,
