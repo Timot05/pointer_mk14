@@ -2,28 +2,45 @@ printfn "# Modeling Disney's Spherical Five Bar Linkage"
 
 printfn "![Olaf robot](/assets/olaf.png)"
 
+printfn "![](https://youtu.be/EhDIXmGVHPs?si=hXg9rVHH2UHYfcKD&t=12)"
+
 printfn "## A normal five bar linkage"
 
 let fiveBarOrigin = tx 0.0 origin
+let cam = ty (-1) origin |> tz 1.5
+
+let m_angle1 = !0.5
+let m_angle2 = !-0.5
 
 let linkage_length = 1
+
+let motor1 = tx (-linkage_length/2) >> rz m_angle1
+let motor2 = tx (linkage_length/2) >> rz m_angle2
+
+
+// Define linkage
 
 let linkage_section = fun atPos ->
     ty linkage_length atPos |> rz !
 end
 
-let motor1 = tx (-linkage_length/2) >> rz !0.5
-let motor2 = tx (linkage_length/2) >> rz !-0.5
-
 fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
 fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
-collapse pop pop
+let end_effector = collapse pop pop
+
+show fiveBarOrigin cam [m_angle1; m_angle2]
+
+
+
+
+
+
+
 let x = 0
 let y = 1.5
 fiveBarOrigin |> tx x |> ty y
-collapse pop pop
+collapse pop end_effector
 
-let cam = ty (-1) origin |> tz 1.5
 show fiveBarOrigin cam [x; y]
 
 printfn "## The spherical five bar linkage"
@@ -81,7 +98,7 @@ printfn "## Animation"
 animate (fun t ->
     let phase = t * PI * 2
     let angle1 = -0.4 + (sin (phase * 2)) * 0.4
-    let angle2 = (sin phase) * 0.4
+    let angle2 = (sin phase)
     solve ()
     show newOrigin cam2 []
 end) 90

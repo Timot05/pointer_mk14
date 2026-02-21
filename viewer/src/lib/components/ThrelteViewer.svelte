@@ -16,8 +16,15 @@
     const cameraPosition = writable(camera ? cadToThreePos(camera.pos) : defaultPos);
     const cameraTarget = writable([0, 0, 0]);
 
-    // Update camera store when the camera prop changes
-    $: if (camera) { cameraPosition.set(cadToThreePos(camera.pos)); }
+    // Update camera store only when the camera prop actually changes
+    let prevCameraJson = camera ? JSON.stringify(camera.pos) : '';
+    $: {
+        const newJson = camera ? JSON.stringify(camera.pos) : '';
+        if (newJson && newJson !== prevCameraJson) {
+            prevCameraJson = newJson;
+            cameraPosition.set(cadToThreePos(camera.pos));
+        }
+    }
 
     // Extract position nodes and operation nodes from compiled model
     $: positionNodes = (compiledModel?.nodes || []).filter((n: any) => n.node_type === 'position')

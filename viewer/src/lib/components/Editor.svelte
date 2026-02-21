@@ -15,6 +15,7 @@
         view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: code },
         });
+        dirty = false;
     }
 
     export function getCode(): string {

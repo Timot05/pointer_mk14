@@ -7,6 +7,19 @@
     import SurfacePlot3D from './lib/components/SurfacePlot3D.svelte';
     import { marked } from 'marked';
     import { onMount, onDestroy } from 'svelte';
+
+    // Custom renderer: auto-embed YouTube videos from image syntax
+    const renderer = new marked.Renderer();
+    const defaultImage = renderer.image.bind(renderer);
+    renderer.image = function({ href, title, text }) {
+        const ytMatch = href?.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+        if (ytMatch) {
+            const id = ytMatch[1];
+            return `<iframe width="100%" height="315" src="https://www.youtube.com/embed/${id}" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen style="border-radius: 6px; margin: 8px 0;"></iframe>`;
+        }
+        return defaultImage({ href, title, text });
+    };
+    marked.use({ renderer });
     import { initWasm, wasmEvalCode, wasmResolveModel, cancelPending } from './lib/wasm';
 
     let useWasm = false;
@@ -56,7 +69,7 @@
     };
 
     let sections: OutputSection[] = [];
-    $: warnings = sections.filter((s): s is { type: 'warning'; content: string } => s.type === 'warning');
+    $: warnings = sections.filter((s): s is { type: 'warning'; content: string } => s.type === 'warning').slice(0, 1);
     let mainEl: HTMLElement;
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
@@ -339,7 +352,7 @@
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div class="page">
     <header>
-        <span class="logo" on:click={() => { page = 'main'; loadDropdownOpen = false; }}>Dekal</span>
+        <a class="logo" href="https://dekal.sh">Dekal</a>
         <nav>
             <div class="nav-item">
                 <span class="nav-link" on:click={() => { loadDropdownOpen = !loadDropdownOpen; }}>Load</span>
@@ -495,6 +508,7 @@
         cursor: pointer;
         user-select: none;
         color: #55775C;
+        text-decoration: none;
     }
 
     .logo:hover {
