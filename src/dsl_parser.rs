@@ -195,7 +195,7 @@ impl Parser {
     // Parse pipe (|>) and compose (>>) operators — lowest precedence above semicolons
     fn parse_pipe_expr(&mut self) -> Option<Expr> {
         let start = self.get_token_span().start;
-        let mut left = self.parse_application()?;
+        let mut left = self.parse_additive_expr()?;
         let mut left_end = self.get_current_span().end;
 
         loop {
@@ -207,7 +207,7 @@ impl Parser {
             self.next(); // consume |> or >>
             self.skip_newlines();
             let right_start = self.get_token_span().start;
-            let right = self.parse_application()?;
+            let right = self.parse_additive_expr()?;
             let right_end = self.get_current_span().end;
             let left_span = Span { start, end: left_end };
             let right_span = Span { start: right_start, end: right_end };
@@ -236,6 +236,14 @@ impl Parser {
             Some(Token::Question) |
             Some(Token::Bang)
         )
+    }
+
+    /// Check if the current token is directly adjacent to the following token (no whitespace).
+    fn curr_adjacent_to_next(&self) -> bool {
+        match (self.tokens.get(self.index), self.tokens.get(self.index + 1)) {
+            (Some((_, _, curr_end)), Some((_, next_start, _))) => *curr_end == *next_start,
+            _ => false,
+        }
     }
 
     /// Check if the previous token is directly adjacent to the next token (no whitespace).
@@ -281,11 +289,36 @@ impl Parser {
         }
     }
     
+    // Parse additive expressions (+, -) — binds looser than application
+    fn parse_additive_expr(&mut self) -> Option<Expr> {
+        let left = self.parse_application()?;
+
+        let ops_and_rights: Vec<_> = std::iter::from_fn(|| {
+            let op = match self.peek()? {
+                Token::Plus => { self.next(); InfixOp::Add }
+                Token::Minus => { self.next(); InfixOp::Sub }
+                _ => return None,
+            };
+            let right = self.parse_application()?;
+            Some((op, right))
+        })
+        .collect();
+
+        Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
+            let span = self.get_current_span();
+            Expr::Infix {
+                op,
+                lhs: Box::new(S { node: left, span }),
+                rhs: Box::new(S { node: right, span }),
+            }
+        }))
+    }
+
     // Parse function application: f arg1 arg2 arg3
     // This handles space-separated function arguments and converts to nested Apply
     fn parse_application(&mut self) -> Option<Expr> {
         let func_start = self.get_token_span().start;
-        let mut func_expr = self.parse_binary_expr()?;
+        let mut func_expr = self.parse_mul_expr()?;
         let mut func_end = self.get_current_span().end;
 
         // Collect space-separated arguments
@@ -302,7 +335,12 @@ impl Parser {
                 Some(&Token::Arrow) |
                 Some(&Token::Newline) |
                 Some(&Token::Pipe) |
-                Some(&Token::Compose) => break,  // Stop at separators, newlines and pipe/compose
+                Some(&Token::Compose) |
+                Some(&Token::Plus) => break,  // Stop at separators, newlines, pipe/compose, and additive ops
+
+                // Minus: only treat as negated argument if adjacent to next token (e.g. -PI),
+                // otherwise stop and let parse_additive_expr handle it as subtraction
+                Some(&Token::Minus) if !self.curr_adjacent_to_next() => break,
 
                 // Stop at item-starters at top-level
                 Some(&Token::Let) |
@@ -321,7 +359,7 @@ impl Parser {
             // Try to parse an argument
             let saved_index = self.index;
             let arg_start = self.get_token_span().start;
-            if let Some(arg_expr) = self.parse_binary_expr() {
+            if let Some(arg_expr) = self.parse_mul_expr() {
                 let arg_end = self.get_current_span().end;
                 // Convert to nested Apply: Apply(Apply(f, arg1), arg2)
                 let func_span = Span { start: func_start, end: func_end };
@@ -339,30 +377,6 @@ impl Parser {
         }
 
         Some(func_expr)
-    }
-
-    fn parse_binary_expr(&mut self) -> Option<Expr> {
-        let left = self.parse_mul_expr()?;
-
-        let ops_and_rights: Vec<_> = std::iter::from_fn(|| {
-            let op = match self.peek()? {
-                Token::Plus => { self.next(); InfixOp::Add }
-                Token::Minus => { self.next(); InfixOp::Sub }
-                _ => return None,
-            };
-            let right = self.parse_mul_expr()?;
-            Some((op, right))
-        })
-        .collect();
-
-        Some(ops_and_rights.into_iter().fold(left, |left, (op, right)| {
-            let span = self.get_current_span();
-            Expr::Infix {
-                op,
-                lhs: Box::new(S { node: left, span }),
-                rhs: Box::new(S { node: right, span }),
-            }
-        }))
     }
 
     fn parse_mul_expr(&mut self) -> Option<Expr> {
