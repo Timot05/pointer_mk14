@@ -821,3 +821,52 @@ map row angles
     }).count();
     assert!(non_zero > 0, "expected some non-zero reactions, all are: {:?}", texts);
 }
+
+#[test]
+fn let_tuple_destructuring() {
+    let src = r#"
+let a, b = (1, 2)
+printfn a
+printfn b
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    assert_eq!(texts.len(), 2, "expected 2 printfn outputs, got {:?}", texts);
+    let a: f64 = texts[0].parse().expect("a should be a number");
+    let b: f64 = texts[1].parse().expect("b should be a number");
+    assert!((a - 1.0).abs() < 1e-9, "expected a=1, got {}", a);
+    assert!((b - 2.0).abs() < 1e-9, "expected b=2, got {}", b);
+}
+
+#[test]
+fn let_tuple_destructuring_from_list() {
+    let src = r#"
+let x, y, z = [10; 20; 30]
+printfn x
+printfn y
+printfn z
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let sections = evaluator::eval_to_sections(&program).unwrap();
+    let texts: Vec<String> = sections.iter().filter_map(|s| {
+        if let OutputSection::Text { content, .. } = s { Some(content.clone()) } else { None }
+    }).collect();
+    assert_eq!(texts.len(), 3);
+    let vals: Vec<f64> = texts.iter().map(|t| t.parse().unwrap()).collect();
+    assert!((vals[0] - 10.0).abs() < 1e-9);
+    assert!((vals[1] - 20.0).abs() < 1e-9);
+    assert!((vals[2] - 30.0).abs() < 1e-9);
+}
+
+#[test]
+fn let_tuple_destructuring_length_mismatch() {
+    let src = "let a, b = (1, 2, 3)";
+    let program = dsl_parser::parse(src).unwrap();
+    let result = evaluator::eval_to_sections(&program);
+    assert!(result.is_err(), "expected error for length mismatch");
+    let err = result.unwrap_err();
+    assert!(err.contains("expected 2 elements, got 3"), "error was: {}", err);
+}

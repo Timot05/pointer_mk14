@@ -3,7 +3,8 @@
   {"name": "1 slider crank", "file": "2_slider_crank.dek"},
   {"name": "2 spherical 5 bar", "file": "3_spherical_5_bar.dek"},
   {"name": "3 optimus leg", "file": "4_optimus_leg.dek"},
-  {"name": "4 how dek works", "file": "4_how_dek_works.dek"},
-  {"name": "5 your turn", "file": "5_your_turn.dek"},
-  {"name": "6 video", "file": "6_video.dek"}
+  {"name": "4 parakite risers", "file": "5_parakite_risers.dek"},
+  {"name": "5 how dek works", "file": "4_how_dek_works.dek"},
+  {"name": "6 your turn", "file": "5_your_turn.dek"},
+  {"name": "7 video", "file": "6_video.dek"}
 ]

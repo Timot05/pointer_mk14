@@ -105,27 +105,37 @@ impl Parser {
                 self.next(); // consume 'let'
                 let name_str = self.parse_identifier_string()?;
                 let name_span = self.get_current_span();
-                let name = Ident { name: name_str, span: name_span };
+                let first_name = Ident { name: name_str, span: name_span };
+
+                // Parse comma-separated names for tuple destructuring: let a, b = ...
+                let mut names = vec![first_name];
+                while matches!(self.peek(), Some(&Token::Comma)) {
+                    self.next(); // consume ','
+                    let n = self.parse_identifier_string()?;
+                    let sp = self.get_current_span();
+                    names.push(Ident { name: n, span: sp });
+                }
+
                 self.expect(Token::Equals).ok()?;
                 self.skip_newlines();
-                
+
                 // Handle function definition: let name = fun params -> body end
                 if let Some(&Token::Fun) = self.peek() {
                     self.next(); // consume 'fun'
                     let lambda_expr = self.parse_fun_expr()?;
                     let value_span = Span { start, end: self.get_current_span().end };
                     let value = S { node: lambda_expr, span: value_span };
-                    let binding = LetBinding { name, value };
+                    let binding = LetBinding { names, value };
                     let binding_span = Span { start, end: self.get_current_span().end };
                     return Some(Item::Let(S { node: binding, span: binding_span }));
                 }
-                
+
                 // Parse the value expression
                 let value_start = self.get_token_span().start;
                 let value_expr = self.parse_expr()?;
                 let value_end = self.get_current_span().end;
                 let value = S { node: value_expr, span: Span { start: value_start, end: value_end } };
-                let binding = LetBinding { name, value };
+                let binding = LetBinding { names, value };
                 let binding_span = Span { start, end: self.get_current_span().end };
                 Some(Item::Let(S { node: binding, span: binding_span }))
             }

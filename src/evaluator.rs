@@ -48,7 +48,7 @@ pub enum Literal {
 pub enum InfixOp { Add, Sub, Mul, Div, Pipe, Compose }
 
 #[derive(Clone, Debug)]
-pub struct LetBinding { pub name: Ident, pub value: S<Expr> }
+pub struct LetBinding { pub names: Vec<Ident>, pub value: S<Expr> }
 
 pub type Block = Program;
 
@@ -750,6 +750,52 @@ fn builtin_t2() -> RtValue {
             // Ry(-π/2) to face Z
             let neg_half_pi = ctx.graph.constant(-std::f64::consts::FRAC_PI_2);
             let rot = ctx.graph.rot_y(neg_half_pi);
+            let rot_t = ctx.graph.rot_to_transform(rot);
+            let rotated = ctx.graph.compose(pose, rot_t);
+            // Translate along X
+            let trans = ctx.graph.trans_x(dist_id);
+            let result = ctx.graph.compose(rotated, trans);
+            ctx.last_op_axis.insert(result.0, [1.0, 0.0, 0.0]);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free }]);
+            Ok(RtValue::Pose(result))
+        })))
+    }))
+}
+
+/// t1o: rotate to face -Y (Rz(-π/2)), then translate along X by dist
+fn builtin_t1o() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
+        let (dist_id, dist_val) = as_graph_scalar(value, "t1o dist")?;
+        let is_free = dist_val.is_none();
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
+            let pose = as_pose_auto(ctx, base, "t1o base")?;
+            // Rz(-π/2) to face -Y
+            let neg_half_pi = ctx.graph.constant(-std::f64::consts::FRAC_PI_2);
+            let rot = ctx.graph.rot_z(neg_half_pi);
+            let rot_t = ctx.graph.rot_to_transform(rot);
+            let rotated = ctx.graph.compose(pose, rot_t);
+            // Translate along X
+            let trans = ctx.graph.trans_x(dist_id);
+            let result = ctx.graph.compose(rotated, trans);
+            ctx.last_op_axis.insert(result.0, [1.0, 0.0, 0.0]);
+            register_kinematic_node(ctx, result, Some(pose), "one_dof_trans",
+                vec![KinematicVarMeta { label: "dist".into(), expr_id: dist_id, is_free }]);
+            Ok(RtValue::Pose(result))
+        })))
+    }))
+}
+
+/// t2o: rotate to face -Z (Ry(π/2)), then translate along X by dist
+fn builtin_t2o() -> RtValue {
+    RtValue::Func(RtFunc::new(|_ctx: &mut Ctx, value| {
+        let (dist_id, dist_val) = as_graph_scalar(value, "t2o dist")?;
+        let is_free = dist_val.is_none();
+        Ok(RtValue::Func(RtFunc::new(move |ctx: &mut Ctx, base| {
+            let pose = as_pose_auto(ctx, base, "t2o base")?;
+            // Ry(π/2) to face -Z
+            let half_pi = ctx.graph.constant(std::f64::consts::FRAC_PI_2);
+            let rot = ctx.graph.rot_y(half_pi);
             let rot_t = ctx.graph.rot_to_transform(rot);
             let rotated = ctx.graph.compose(pose, rot_t);
             // Translate along X
@@ -2341,6 +2387,8 @@ pub fn initial_ctx() -> Ctx {
     ctx.env.insert("t".into(), builtin_tx());
     ctx.env.insert("t1".into(), builtin_t1());
     ctx.env.insert("t2".into(), builtin_t2());
+    ctx.env.insert("t1o".into(), builtin_t1o());
+    ctx.env.insert("t2o".into(), builtin_t2o());
     ctx.env.insert("tx".into(), builtin_tx());
     ctx.env.insert("ty".into(), builtin_ty());
     ctx.env.insert("tz".into(), builtin_tz());
@@ -2613,62 +2661,87 @@ pub fn eval_program(ctx: &mut Ctx, prog: &Program) -> Result<(), String> {
     Ok(())
 }
 
+/// Apply naming side-effects for a let-bound value (graph output names,
+/// kinematic node names, named-param promotion for literal scalars).
+fn bind_let_value(ctx: &mut Ctx, name: &str, val: RtValue) -> RtValue {
+    match &val {
+        RtValue::Pose(eid) => {
+            ctx.graph.name_output(name.to_string(), *eid);
+            if let Some(&knode_idx) = ctx.pose_to_knode.get(&eid.0) {
+                ctx.kinematic_nodes[knode_idx].name = Some(name.to_string());
+            }
+            val
+        }
+        RtValue::Rotation(eid) => {
+            ctx.graph.name_output(name.to_string(), *eid);
+            val
+        }
+        RtValue::Translation(eid) => {
+            ctx.graph.name_output(name.to_string(), *eid);
+            val
+        }
+        RtValue::Scalar(eid, Some(value), _) if {
+            let is_literal = eid.0 + 1 == ctx.graph.nodes.len()
+                && matches!(ctx.graph.nodes[eid.0].op, crate::graph::Op::Constant(_));
+            is_literal
+        } => {
+            let final_eid = ctx.graph.named_param(name, *value);
+            ctx.graph.name_output(name.to_string(), final_eid);
+            RtValue::Scalar(final_eid, Some(*value), Some(name.to_string()))
+        }
+        RtValue::Scalar(eid, value, _) => {
+            let final_eid = if let (Some(v), Some(&nameref_eid)) =
+                (value, ctx.graph.named_params.get(name))
+            {
+                if let crate::graph::Op::NameRef { value: ref mut nv, .. } =
+                    ctx.graph.nodes[nameref_eid.0].op
+                {
+                    *nv = *v;
+                }
+                nameref_eid
+            } else {
+                *eid
+            };
+            ctx.graph.name_output(name.to_string(), final_eid);
+            RtValue::Scalar(final_eid, *value, Some(name.to_string()))
+        }
+        _ => val,
+    }
+}
+
 fn eval_item(ctx: &mut Ctx, item: &Item) -> Result<(), String> {
     match item {
         Item::Let(lb) => {
             let val = eval_expr(ctx, &lb.node.value)?;
-            let name = lb.node.name.name.clone();
+            let names = &lb.node.names;
 
-            let val = match &val {
-                RtValue::Pose(eid) => {
-                    ctx.graph.name_output(name.clone(), *eid);
-                    if let Some(&knode_idx) = ctx.pose_to_knode.get(&eid.0) {
-                        ctx.kinematic_nodes[knode_idx].name = Some(name.clone());
-                    }
-                    val
+            if names.len() == 1 {
+                // Single binding: let name = expr
+                let name = names[0].name.clone();
+                let val = bind_let_value(ctx, &name, val);
+                ctx.env.insert(name, val);
+            } else {
+                // Tuple destructuring: let a, b = (x, y)
+                let items = match val {
+                    RtValue::Tuple(items) => items,
+                    RtValue::List(items) => items,
+                    other => return Err(format!(
+                        "let destructuring expected a tuple/list of {} elements, got {:?}",
+                        names.len(), other
+                    )),
+                };
+                if items.len() != names.len() {
+                    return Err(format!(
+                        "let destructuring: expected {} elements, got {}",
+                        names.len(), items.len()
+                    ));
                 }
-                RtValue::Rotation(eid) => {
-                    ctx.graph.name_output(name.clone(), *eid);
-                    val
+                for (ident, item) in names.iter().zip(items.into_iter()) {
+                    let name = ident.name.clone();
+                    let val = bind_let_value(ctx, &name, item);
+                    ctx.env.insert(name, val);
                 }
-                RtValue::Translation(eid) => {
-                    ctx.graph.name_output(name.clone(), *eid);
-                    val
-                }
-                RtValue::Scalar(eid, Some(value), _) if {
-                    // Detect literal constants: the ExprId is the last-pushed
-                    // node and it's an Op::Constant (not Var, not computed).
-                    let is_literal = eid.0 + 1 == ctx.graph.nodes.len()
-                        && matches!(ctx.graph.nodes[eid.0].op, crate::graph::Op::Constant(_));
-                    is_literal
-                } => {
-                    let final_eid = ctx.graph.named_param(&name, *value);
-                    ctx.graph.name_output(name.clone(), final_eid);
-                    RtValue::Scalar(final_eid, Some(*value), Some(name.clone()))
-                }
-                RtValue::Scalar(eid, value, _) => {
-                    // If this name already has a NameRef and we have a known
-                    // concrete value (e.g. computed from animation parameter),
-                    // update the existing NameRef in-place so the mechanism
-                    // graph stays connected.
-                    let final_eid = if let (Some(v), Some(&nameref_eid)) =
-                        (value, ctx.graph.named_params.get(&name))
-                    {
-                        if let crate::graph::Op::NameRef { value: ref mut nv, .. } =
-                            ctx.graph.nodes[nameref_eid.0].op
-                        {
-                            *nv = *v;
-                        }
-                        nameref_eid
-                    } else {
-                        *eid
-                    };
-                    ctx.graph.name_output(name.clone(), final_eid);
-                    RtValue::Scalar(final_eid, *value, Some(name.clone()))
-                }
-                _ => val,
-            };
-            ctx.env.insert(name, val);
+            }
             Ok(())
         }
         Item::Expr(e) => {

@@ -1,0 +1,65 @@
+printfn "# Parakite Risers"
+
+printfn "![Paraglider](https://crickhowellparagliding.com/wp-content/uploads/2023/05/Flare-Details-Bordeaux21-miriamjoanna-72dpi-DSC07312.jpg)"
+
+printfn "In paragliding, pilots typically control the wing by pulling brake lines which deflect the trailing edge.
+Parakite risers take a different approach: instead of brakes, they use a pulley and loop system
+to control the **pitch attitude** of the entire wing. By adjusting the riser geometry,
+the pilot changes the angle of attack across the whole canopy."
+
+printfn "![Kite Risers](https://xcmag.com/wp-content/uploads/2023/12/KiteRisers_NARROW_850px.jpeg)"
+
+printfn "Below is a parametric model of such a riser system.
+Each pulley redirects the line through a half-turn arc, and the segment lengths
+are constrained to sum to a total line length."
+
+let riserOrigin = tx 0.0 origin
+
+let ltot = 1
+let ori = riserOrigin
+
+let pulley = fun ltot ori attach ->
+    let rad = 0.01
+
+    let s1 = !
+    let s2 = !
+    let s3 = !
+    collapse ltot (s1 + s2 + s3)
+
+    let s = ori |> t 0.03 |> t1 0.01
+    let center = s |> t1o s1
+    let i1 = s |> r2 PI/2 |> tangent_arc rad !PI |> t s2
+    collapse (translation center) (translation (i1 |> t1 rad))
+
+    i1 |> tangent_arc rad !PI |> t s3
+    collapse (translation attach) (translation pop)
+    center |> t 0.03
+end
+
+let loop = fun ltot ori attach ->
+    let s1 = !
+    let s2 = !
+    collapse ltot (s1 + s2)
+
+    let center = ori |> t s1
+    center |> r2 !PI/2 |> t s2
+    collapse (translation attach) (translation pop)
+    center |> t 0.03
+end
+
+
+let dist = 0
+
+let fns = [pulley 1.0] |> snoc (pulley 0.6) |> snoc (loop 0.2)
+
+
+t 0.25 |> repeat 2 |> scan app ori
+map (r2 0.3) pop
+
+zip_with app pop fns
+
+riserOrigin |> t1 0.1 |> t1 dist |> scan app |> app pop
+map (tx 0.1) pop
+
+let cam = origin |> tz (-0.8)
+show riserOrigin cam [dist]
