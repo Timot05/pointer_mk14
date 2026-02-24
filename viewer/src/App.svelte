@@ -460,7 +460,7 @@
                             }}
                         />
                         {#if modelWarnings[section.id]}
-                            <div class="viewer-warning">{modelWarnings[section.id]}</div>
+                            <div class="viewer-warning-dot" title={modelWarnings[section.id]}>●</div>
                         {/if}
                     </div>
                 {/if}
@@ -471,11 +471,7 @@
             {#if evaluating}
                 <div class="eval-toast">{spinnerChars[spinnerFrame]} Evaluating</div>
             {:else if warnings.length > 0}
-                <div class="warning-toast">
-                    {#each warnings as w}
-                        <span>{w.content}</span>
-                    {/each}
-                </div>
+                <!-- warnings shown as dots on individual 3D views -->
             {/if}
         </div>
     </div>
@@ -849,39 +845,14 @@
         pointer-events: none;
     }
 
-    .warning-toast {
+    .viewer-warning-dot {
         position: absolute;
-        bottom: 12px;
-        left: 50%;
-        transform: translateX(-50%);
-        background: #8B4513;
-        color: #fff;
-        font-family: 'IBM Plex Mono', monospace;
+        top: 6px;
+        right: 10px;
+        z-index: 10;
+        color: #c49b2a;
         font-size: 12px;
-        padding: 6px 16px;
-        border-radius: 4px;
-        opacity: 0.9;
         pointer-events: none;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        white-space: nowrap;
-    }
-
-    .viewer-warning {
-        position: absolute;
-        bottom: 8px;
-        left: 50%;
-        transform: translateX(-50%);
-        background: #8B4513;
-        color: #fff;
-        font-family: 'IBM Plex Mono', monospace;
-        font-size: 11px;
-        padding: 4px 12px;
-        border-radius: 4px;
-        opacity: 0.9;
-        pointer-events: none;
-        white-space: nowrap;
         z-index: 10;
     }
 </style>

@@ -2,118 +2,130 @@ printfn "# Modeling Disney's Spherical Five Bar Linkage"
 
 printfn "![Olaf robot](/assets/olaf.png)"
 
-printfn "![](https://youtu.be/EhDIXmGVHPs?si=hXg9rVHH2UHYfcKD&t=12)"
+// // ===================================================
 
-printfn "## A normal five bar linkage"
+// printfn "## A normal five bar linkage"
+// printfn "![5 bar](https://orenanderson.com/wp-content/uploads/2023/05/five_bar_kinematics-1024x694.png)"
 
-let fiveBarOrigin = tx 0.0 origin
-let cam = origin |> tz 1.5
+// // ===================================================
 
-let m_angle1 = !(PI/3)
-let m_angle2 = !(-PI/3)
+// let fiveBarOrigin = tx 0.0 origin
+// let cam = origin |> tz 1.5 |> tx -1
 
-let linkage_length = 1
+// let m_angle1 = !(PI/3)
+// let m_angle2 = !(-PI/3)
 
-let motor1 = t1o (linkage_length/2) >> rz m_angle1
-let motor2 = t1 (linkage_length/2) >> rz m_angle2
+// let length = 1
 
+// let motor1 = t1o (length/2) >> rz m_angle1
+// let motor2 = t1 (length/2) >> rz m_angle2
 
-// Define linkage
+// // Define linkage
 
-let linkage_section = fun atPos ->
-    t linkage_length atPos |> r2 !
-end
+// let section = fun atPos ->
+//     atPos
+// end
 
-fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
-fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
-let end_effector = collapse (translation pop) (translation pop)
+// let b1 = fiveBarOrigin |> motor1
+// let b2 = fiveBarOrigin |> motor2
 
+// // let end_effector = collapse
 
+// show fiveBarOrigin cam [m_angle1; m_angle2]
 
-let x = 1.5
-let y = 0
-fiveBarOrigin |> t x |> t1 y
-collapse (translation pop) (translation end_effector)
+// // ===================================================
 
-show fiveBarOrigin cam [x; y]
+// let x = 1.5
+// let y = 0
+// fiveBarOrigin |> t x |> t1 y
+// collapse (translation pop) (translation end_effector)
 
-printfn "## The spherical five bar linkage"
+// show fiveBarOrigin cam [x; y]
 
-let newOrigin = t 0 origin
+// // ===================================================
 
-let angle1 = 0
-let angle2 = 0
+// printfn "## The spherical five bar linkage"
 
-let diam1 = 0.035
-let diam2 = 0.03
+// let newOrigin = t 0 origin
 
-let reaction1 = ?
-let reaction2 = ?
+// let angle1 = 0
+// let angle2 = 0
 
-let spherical_linkage = fun rad ->
-    tangent_arc rad PI/2 >> r1 !(-PI/2)
-end
+// let diam1 = 0.035
+// let diam2 = 0.03
 
-let m1_origin = newOrigin |> r2 (-PI/2) |> t diam1 |> r (active reaction1 angle1) |> ra [1; -1; 1] (2*PI/3)
-let m2_origin = newOrigin |> r1 PI/2 |> t diam1 |> r (active reaction2 angle2) |> r2 PI/2
+// let reaction1 = ?
+// let reaction2 = ?
 
-let l11 = m1_origin |> spherical_linkage diam1
-let l12 = l11 |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
-let l2 = m2_origin |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
+// let spherical_linkage = fun rad ->
+//     tangent_arc rad PI/2 >> r1 !(-PI/2)
+// end
 
-let center = collapse l12 (l2 |> ra [1; -1; 0] PI)
+// let m1_origin = newOrigin |> r2 (-PI/2) |> t diam1 |> r (active reaction1 angle1) |> ra [1; -1; 1] (2*PI/3)
+// let m2_origin = newOrigin |> r1 PI/2 |> t diam1 |> r (active reaction2 angle2) |> r2 PI/2
 
-// arm
-let arm = center |> r1 (PI/4) |> t 0.3
+// let l11 = m1_origin |> spherical_linkage diam1
+// let l12 = l11 |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
+// let l2 = m2_origin |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
 
-newOrigin |> t ! |> t1 ! |> t2 (active 1 !) |> rxyz [!; !; !]
-collapse arm pop
+// let center = collapse l12 (l2 |> ra [1; -1; 0] PI)
 
-// Meshes
-newOrigin |> t1o diam1 |> r2 -PI/2 |> r PI/2 |> mesh "/assets/dc12.gltf"
-newOrigin |> t2o diam1 |> r2 PI |> r1 PI/2 |> mesh "/assets/dc12.gltf"
-m1_origin |> r -PI/2 |> r2 PI |> mesh "/assets/ext.gltf"
-l11 |> t1 (diam1 - diam2) |> mesh "/assets/in.gltf"
-m2_origin |> r1 PI/2 |> r2 -PI/2|> mesh "/assets/mid.gltf"
-center |> r -PI/2 |> mesh "/assets/arm.gltf"
+// // arm
+// let arm = center |> r1 (PI/4) |> t 0.3
 
-let cam2 = tx 0.08 origin |> ty 0.08 |> tz 0.08
-show newOrigin cam2 [angle1; angle2]
+// origin |> t ! |> t1 ! |> t2 (active 1 !) |> rxyz [!; !; !]
+// collapse arm pop
 
-printfn "## Animation"
+// // // Meshes
+// // newOrigin |> t1o diam1 |> r2 -PI/2 |> r PI/2 |> mesh "/assets/dc12.gltf"
+// // newOrigin |> t2o diam1 |> r2 PI |> r1 PI/2 |> mesh "/assets/dc12.gltf"
+// // m1_origin |> r -PI/2 |> r2 PI |> mesh "/assets/ext.gltf"
+// // l11 |> t1 (diam1 - diam2) |> mesh "/assets/in.gltf"
+// // m2_origin |> r1 PI/2 |> r2 -PI/2|> mesh "/assets/mid.gltf"
+// // center |> r -PI/2 |> mesh "/assets/arm.gltf"
 
-animate (fun t ->
-    let phase = t * PI * 2
-    let angle1 = 0.4 + (sin (phase * 2)) * 0.4
-    let angle2 = (sin phase)
-    solve ()
-    show newOrigin cam2 []
-end) 90
+// let cam2 = tx 0.08 origin |> ty 0.08 |> tz 0.08
+// show newOrigin cam2 [angle1; angle2]
 
-printfn "## Reaction torques"
+// // ===================================================
 
-let torques = fun a1 a2 ->
-    let reaction1 = ?
-    let reaction2 = ?
-    let angle1 = a1
-    let angle2 = a2
-    solve ()
-    solve_load [angle1; angle2]
-    ((a1, a2, -reaction1), (a1, a2, reaction2))
-end
+// printfn "## Animation"
 
-let sweep_range = 0.2
-let angles = range (-sweep_range) sweep_range 10
+// let sweep_range = 0.2
 
-let row1 = fun a1 -> map (fun a2 ->
-    let t1, t2 = torques a1 a2
-    t1
-end) angles end
-map row1 angles |> plot ["Motor 1 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+// animate (fun t ->
+//     let phase = t * PI * 2
+//     let angle1 = 0.4 + (sin (phase * 2)) * sweep_range
+//     let angle2 = (sin phase) * sweep_range
+//     solve ()
+//     show newOrigin cam2 []
+// end) 90
 
-let row2 = fun a1 -> map (fun a2 ->
-    let t1, t2 = torques a1 a2
-    t2
-end) angles end
-map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+// // ===================================================
+
+// printfn "## Reaction torques"
+
+// let torques = fun a1 a2 ->
+//     let reaction1 = ?
+//     let reaction2 = ?
+//     let angle1 = a1
+//     let angle2 = a2
+//     solve ()
+//     solve_load [angle1; angle2]
+//     ((a1, a2, -reaction1), (a1, a2, reaction2))
+// end
+
+// let angles = range (-sweep_range) sweep_range 5
+
+// let row1 = fun a1 -> map (fun a2 ->
+//     let t1, t2 = torques a1 a2
+//     t1
+// end) angles end
+// map row1 angles |> plot ["Motor 1 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+
+// let row2 = fun a1 -> map (fun a2 ->
+//     let t1, t2 = torques a1 a2
+//     t2
+// end) angles end
+// map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
 
