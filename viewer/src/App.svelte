@@ -213,22 +213,34 @@
         return v.id;
     }
 
-    function startDrag(modelId: number, v: ModelVariable, startX: number) {
+    function startDrag(modelId: number, v: ModelVariable, startX: number, isTouch: boolean = false) {
         const startVal = getDisplayValue(modelId, v);
         const sensitivity = 0.005;
 
-        function onMove(e: MouseEvent) {
-            const dx = e.clientX - startX;
-            setVarValue(modelId, varId(v), startVal + dx * sensitivity);
+        if (isTouch) {
+            function onTouchMove(e: TouchEvent) {
+                e.preventDefault();
+                const dx = e.touches[0].clientX - startX;
+                setVarValue(modelId, varId(v), startVal + dx * sensitivity);
+            }
+            function onTouchEnd() {
+                window.removeEventListener('touchmove', onTouchMove);
+                window.removeEventListener('touchend', onTouchEnd);
+            }
+            window.addEventListener('touchmove', onTouchMove, { passive: false });
+            window.addEventListener('touchend', onTouchEnd);
+        } else {
+            function onMove(e: MouseEvent) {
+                const dx = e.clientX - startX;
+                setVarValue(modelId, varId(v), startVal + dx * sensitivity);
+            }
+            function onUp() {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+            }
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
         }
-
-        function onUp() {
-            window.removeEventListener('mousemove', onMove);
-            window.removeEventListener('mouseup', onUp);
-        }
-
-        window.addEventListener('mousemove', onMove);
-        window.addEventListener('mouseup', onUp);
     }
 
     let examples: { name: string; file: string }[] = [];
@@ -461,6 +473,7 @@
                                         class="control-value"
                                         class:disabled={isFree}
                                         on:mousedown={(e) => { if (!isFree) startDrag(section.id, v, e.clientX); }}
+                                        on:touchstart={(e) => { if (!isFree) { e.preventDefault(); startDrag(section.id, v, e.touches[0].clientX, true); } }}
                                     >{v.value.toFixed(4)}</span>
                                     <label class="free-toggle" title="Unknown (let the solver decide)">
                                         <input
