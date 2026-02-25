@@ -164,3 +164,6 @@ let row2 = fun a1 -> map (fun a2 ->
 end) angles end
 map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
 
+printfn "### Let me walk you through this demo"
+printfn "![Demo walkthrough](https://youtu.be/1yJvec7x_Nk)"
+
