@@ -244,10 +244,12 @@
     }
 
     let examples: { name: string; file: string }[] = [];
+    let activeExample: string = '';
 
     let scrollToTopOnEval = false;
 
     async function loadExample(file: string) {
+        activeExample = file;
         loadDropdownOpen = false;
         modelConfigs = {};
         configVersion = 0;
@@ -381,16 +383,6 @@
     <header>
         <a class="logo" href="https://dekal.sh">Dekal</a>
         <nav>
-            <div class="nav-item">
-                <span class="nav-link" on:click={() => { loadDropdownOpen = !loadDropdownOpen; }}>Load</span>
-                {#if loadDropdownOpen}
-                    <div class="dropdown">
-                        {#each examples as ex}
-                            <div class="dropdown-item" on:click={() => loadExample(ex.file)}>{ex.name}</div>
-                        {/each}
-                    </div>
-                {/if}
-            </div>
             <span class="nav-link" on:click={() => { if (editorRef) initialCode = editorRef.getCode(); navigateTo('help'); loadDropdownOpen = false; }}>Help</span>
         </nav>
         <label class="theme-toggle" title="Toggle dark mode">
@@ -403,6 +395,11 @@
     {#if page === 'help'}
         <HelpPage />
     {:else}
+    <div class="example-tabs">
+        {#each examples as ex}
+            <button class="example-tab" class:active={activeExample === ex.file} on:click={() => loadExample(ex.file)}>{ex.name}</button>
+        {/each}
+    </div>
     <div class="mobile-tabs">
         <button class="mobile-tab" class:active={mobileTab === 'output'} on:click={() => mobileTab = 'output'}>Output</button>
         <button class="mobile-tab" class:active={mobileTab === 'code'} on:click={() => mobileTab = 'code'}>Code</button>
@@ -414,10 +411,6 @@
             {/if}
         </aside>
         <div class="output-pane" class:mobile-hidden={mobileTab !== 'output'}>
-            <label class="verbose-toggle">
-                <input type="checkbox" bind:checked={showVerbose} />
-                <span>verbose</span>
-            </label>
         <main bind:this={mainEl}>
           <div class="main-inner">
             {#if sections.length === 0}
@@ -464,6 +457,7 @@
                     </div>
                 {:else if section.type === '3d'}
                     {#if section.controls.length > 0}
+                        <div class="controls-hint">click and drag those values:</div>
                         <div class="controls-strip">
                             {#each section.controls as v (v.id)}
                                 {@const isFree = v.status === 'free' || v.status === 'solved' || isToggledFree(section.id, v.id)}
@@ -611,27 +605,39 @@
         transform: translateX(14px);
     }
 
-    .dropdown {
-        position: absolute;
-        top: 100%;
-        left: 0;
-        margin-top: 6px;
-        background: var(--bg-page);
-        border: 1px solid var(--border);
-        border-radius: 3px;
-        min-width: 180px;
-        z-index: 100;
-        box-shadow: 0 2px 8px var(--shadow);
+    .example-tabs {
+        display: flex;
+        gap: 0;
+        overflow-x: auto;
+        background: var(--bg-surface);
+        border-bottom: 1px solid var(--border);
+        scrollbar-width: none;
     }
 
-    .dropdown-item {
-        padding: 6px 12px;
+    .example-tabs::-webkit-scrollbar {
+        display: none;
+    }
+
+    .example-tab {
+        padding: 6px 14px;
+        border: none;
+        background: none;
+        font-family: 'IBM Plex Sans', sans-serif;
+        font-size: 12px;
+        color: var(--text-muted);
         cursor: pointer;
         white-space: nowrap;
+        border-bottom: 2px solid transparent;
+        letter-spacing: 0.03em;
     }
 
-    .dropdown-item:hover {
-        background: var(--bg-surface);
+    .example-tab:hover {
+        color: var(--text-primary);
+    }
+
+    .example-tab.active {
+        color: var(--text-primary);
+        border-bottom-color: #80BE8C;
     }
 
     .content {
@@ -746,6 +752,19 @@
         border-radius: 2px;
     }
 
+    .controls-hint {
+        font-size: 12px;
+        color: var(--text-secondary);
+        font-weight: 500;
+        padding: 6px 8px;
+        margin-top: 12px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        border-bottom: none;
+        border-radius: 2px 2px 0 0;
+        letter-spacing: 0.03em;
+    }
+
     .controls-strip {
         display: flex;
         flex-wrap: wrap;
@@ -754,8 +773,8 @@
         background: var(--bg-surface);
         border: 1px solid var(--border);
         border-bottom: none;
-        border-radius: 2px 2px 0 0;
-        margin-top: 12px;
+        border-radius: 0;
+        margin-top: 0;
         font-size: 13px;
     }
 
