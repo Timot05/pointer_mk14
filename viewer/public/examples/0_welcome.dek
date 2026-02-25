@@ -83,15 +83,24 @@ let reaction2 = ?
 let motor1 = tx -0.5 five_bar_origin |> rz (active reaction1 !0.5)
 let motor2 = tx 0.5 five_bar_origin |> rz (active reaction2 !-0.5)
 
-motor1 |> linkage_section |> linkage_section
-motor2 |> linkage_section |> linkage_section
+let l1 = motor1 |> linkage_section
+let l2 = motor2 |> linkage_section
+l1 |> linkage_section
+l2 |> linkage_section
 collapse pop pop
 let x = 0
 let y = 1.5
 tx (active 0.0 x) five_bar_origin |> ty (active 1.0 y)
-collapse pop pop
+let end_effector = collapse pop pop
 
 let fiveBarCam = ty (-1) origin |> tz 0.75
+mesh "/assets/m.gltf" motor1
+mesh "/assets/m.gltf" motor2
+mesh "/assets/lb1.gltf" motor1
+mesh "/assets/lb1.gltf" motor2
+mesh "/assets/lb2.gltf" (l1 |> tz 0.025)
+mesh "/assets/lb2.gltf" (l2 |> tz -0.025)
+mesh "/assets/ef.gltf" end_effector
 show five_bar_origin fiveBarCam [x; y]
 
 let somefun = fun a1 a2 ->
