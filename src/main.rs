@@ -13,7 +13,7 @@ use rand::Rng;
 use serde::Deserialize;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 use pointer_mk14::dsl_parser;
 use pointer_mk14::evaluator::eval_to_sections;
@@ -150,7 +150,7 @@ async fn main() {
         .route("/eval", post(post_eval))
         .layer(CorsLayer::permissive())
         .with_state(state)
-        .fallback_service(ServeDir::new("static"));
+        .fallback_service(ServeDir::new("static").fallback(ServeFile::new("static/index.html")));
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "2014".to_string());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))

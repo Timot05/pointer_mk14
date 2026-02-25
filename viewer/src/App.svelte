@@ -74,7 +74,7 @@
     let initialCode = '';
     let highlightSpans: [number, number][] | null = null;
 
-    let page: 'main' | 'help' = 'main';
+    let page: 'main' | 'help' = window.location.pathname === '/help' ? 'help' : 'main';
     let loadDropdownOpen = false;
     let editorRef: Editor;
     let showVerbose = false;
@@ -242,7 +242,7 @@
             const code = await response.text();
             if (page !== 'main') {
                 initialCode = code;
-                page = 'main';
+                navigateTo('main');
             } else if (editorRef) {
                 editorRef.setCode(code);
                 evalCode(code);
@@ -305,6 +305,15 @@
         evaluating = false;
     }
 
+    function navigateTo(p: 'main' | 'help') {
+        page = p;
+        history.pushState(null, '', p === 'help' ? '/help' : '/');
+    }
+
+    function handlePopState() {
+        page = window.location.pathname === '/help' ? 'help' : 'main';
+    }
+
     function handleWindowClick(e: MouseEvent) {
         if (loadDropdownOpen) {
             const target = e.target as HTMLElement;
@@ -316,6 +325,7 @@
 
     onMount(async () => {
         window.addEventListener('click', handleWindowClick);
+        window.addEventListener('popstate', handlePopState);
         try {
             await initWasm();
             useWasm = true;
@@ -345,6 +355,7 @@
 
     onDestroy(() => {
         window.removeEventListener('click', handleWindowClick);
+        window.removeEventListener('popstate', handlePopState);
     });
 </script>
 
@@ -364,7 +375,7 @@
                     </div>
                 {/if}
             </div>
-            <span class="nav-link" on:click={() => { if (editorRef) initialCode = editorRef.getCode(); page = 'help'; loadDropdownOpen = false; }}>Help</span>
+            <span class="nav-link" on:click={() => { if (editorRef) initialCode = editorRef.getCode(); navigateTo('help'); loadDropdownOpen = false; }}>Help</span>
         </nav>
     </header>
     {#if page === 'help'}
