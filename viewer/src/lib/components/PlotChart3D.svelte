@@ -207,7 +207,7 @@
         width: 100%;
         max-width: 600px;
         margin: 12px 0;
-        background: #FEFCF3;
+        background: var(--bg-page);
     }
 
     svg {
@@ -217,7 +217,7 @@
     }
 
     .grid {
-        stroke: #E8E3D6;
+        stroke: var(--border);
         stroke-width: 0.5;
     }
 
@@ -240,13 +240,13 @@
         font-family: 'IBM Plex Mono', monospace;
         font-size: 11px;
         font-weight: bold;
-        fill: #666;
+        fill: var(--text-muted);
     }
 
     .tick-label {
         font-family: 'IBM Plex Mono', monospace;
         font-size: 10px;
-        fill: #888;
+        fill: var(--text-faint);
     }
 
     .data-dot {
@@ -260,7 +260,7 @@
     }
 
     .tooltip-bg {
-        fill: #333;
+        fill: var(--toast-bg);
         fill-opacity: 0.85;
         pointer-events: none;
     }
@@ -268,7 +268,7 @@
     .tooltip-text {
         font-family: 'IBM Plex Mono', monospace;
         font-size: 11px;
-        fill: #fff;
+        fill: var(--toast-text);
         pointer-events: none;
     }
 
@@ -276,6 +276,6 @@
         font-family: 'IBM Plex Sans', sans-serif;
         font-size: 12px;
         font-weight: 600;
-        fill: #444;
+        fill: var(--text-secondary);
     }
 </style>

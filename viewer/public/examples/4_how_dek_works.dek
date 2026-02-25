@@ -35,4 +35,3 @@ solve ()
 let xyCam = tx 0.3 origin |> tz 0.3 |> ty 0.1
 show xyOrigin xyCam []
 
-printfn "**Why is this better** than conventional solvers you might ask? Load the **slider crank** example to see three concrete benefits of this approach."

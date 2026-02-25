@@ -10,6 +10,7 @@
     export let onNodeHoverEnd: () => void = () => {}
     export let onNodeClick: (node: any) => void = () => {}
     export let selectedNodeIds: Set<number> = new Set()
+    export let dark: boolean = false
 
     // Per-viewer camera state
     const defaultPos = [0.1, 0.1, 0.1];
@@ -56,6 +57,7 @@
             {selectedNodeIds}
             dslMeshes={compiledModel.meshes || []}
             dslGeometries={compiledModel.geometries || []}
+            {dark}
         />
     </Canvas>
 </div>

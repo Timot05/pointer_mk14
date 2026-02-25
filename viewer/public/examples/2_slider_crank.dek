@@ -1,7 +1,7 @@
 printfn "# Slider-crank mechanism"
 
-printfn "Your design is more than just a sketch that defines a structure.
-It's a program that can be reused at many stages of the development process.
+printfn "In `dek`, your design is more than just a sketch that defines a structure, as is typically the case in conventional CAD.
+Here, it's a program that can be executed at many stages of the development process.
 For example, below we are defining a slider crank mechanism and later using that same program to generate the mechanical assembly."
 
 printfn "Here is the code for it:
@@ -48,18 +48,21 @@ mesh "/assets/crank.gltf" co
 mesh "/assets/slider.gltf" slider_origin
 mesh "/assets/rod.gltf" rod_origin
 let cam2 = tx 4.5 origin |> tz 2.5 |> ty 1.5
+
+printfn "And here it is with a few parts added to the assembly:"
+
 show crank_origin cam2 [crank_angle]
 
-printfn "It also acts as a 'program' so you can pass variables into it and solve it on the fly, for example to create animations:"
+printfn "Since your design is a 'program', you can pass variables into it and solve it on the fly, for example to create animations:"
 animate (fun t ->
     let crank_angle = t * PI * 2
     solve ()
     show crank_origin cam []
 end) 60
 
-printfn "Lastly, since the solver is differentiable, we ca compute interesting facts about our design.
+printfn "Lastly, the solver is differentiable, which we can use to compute interesting facts about our design.
 For example, here is the reaction torque from the crank to keep the system static if the
-slider applies 1Nm of force"
+slider applies 1 Newton of force"
 
 let somefun = fun a ->
     let reaction = ?

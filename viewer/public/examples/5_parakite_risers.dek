@@ -2,10 +2,10 @@ printfn "# Parakite Risers"
 
 printfn "![Paraglider](https://crickhowellparagliding.com/wp-content/uploads/2023/05/Flare-Details-Bordeaux21-miriamjoanna-72dpi-DSC07312.jpg)"
 
-printfn "In paragliding, pilots typically control the wing by pulling brake lines which deflect the trailing edge.
-Parakite risers take a different approach: instead of brakes, they use a pulley and loop system
-to control the **pitch attitude** of the entire wing. By adjusting the riser geometry,
-the pilot changes the angle of attack across the whole canopy."
+printfn "In paragliding, pilots typically control the wing by pulling brake lines which deflect the trailing edge of the wing.
+Parakite risers take a different approach: instead of brakes, they use a pulley system
+to control the **pitch attitude** of the entire wing. By pulling the brake lines,
+the pilot changes the angle of attack across the whole canopy giving much more dynamic control to the pilot."
 
 printfn "![Kite Risers](https://xcmag.com/wp-content/uploads/2023/12/KiteRisers_NARROW_850px.jpeg)"
 

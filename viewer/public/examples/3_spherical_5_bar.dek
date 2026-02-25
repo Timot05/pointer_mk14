@@ -28,7 +28,7 @@ let y = 1.5
 fiveBarOrigin |> tx x |> ty y
 collapse pop pop
 
-let cam = tx 0.5 origin |> tz 3 |> ty 0.5
+let cam = ty -0.5 origin |> tz 3
 show fiveBarOrigin cam [x; y]
 
 printfn "And the code that produced it:
@@ -75,12 +75,11 @@ let m1_origin = newOrigin |> r2 (-PI/2) |> t diam1 |> r angle1
 let m2_origin = newOrigin |> r1 PI/2 |> t diam1 |> r angle2
 
 // creating the two branches
-let l11 = m1_origin |> spherical_linkage diam1
-let l12 = l11 |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
+let l1 = m1_origin |> spherical_linkage diam1 |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
 let l2 = m2_origin |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
 
 // merging them
-let center = collapse l12 (l2 |> ra [1; -1; 0] PI)
+collapse l1 (l2 |> ra [1; -1; 0] PI)
 ```
 "
 
@@ -109,7 +108,7 @@ let center = collapse l12 (l2 |> ra [1; -1; 0] PI)
 // arm
 let arm = center |> r1 (PI/4) |> t 0.3
 
-newOrigin |> t ! |> t1 ! |> t2 (active 1 !) |> rxyz [!; !; !]
+origin |> t ! |> t1 ! |> t2 (active 1 !) |> rxyz [!; !; !]
 collapse arm pop
 
 // Meshes
@@ -124,6 +123,7 @@ let cam2 = tx 0.08 origin |> ty 0.08 |> tz 0.08
 show newOrigin cam2 [angle1; angle2]
 
 printfn "## Animation"
+printfn "Here is the system forming a figure 8"
 
 animate (fun t ->
     let phase = t * PI * 2
@@ -135,7 +135,7 @@ end) 90
 
 printfn "## Reaction torques"
 printfn "The plots below show the reaction torque each motor must produce
-to counteract a 1 Nm load at the end of the arm, as a function of both motor angles."
+to counteract a 1 N load at the end of the arm in the vertical direction, as a function of both motor angles."
 
 let torques = fun a1 a2 ->
     let reaction1 = ?

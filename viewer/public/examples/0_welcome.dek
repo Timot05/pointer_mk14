@@ -113,13 +113,13 @@ to compute the loads going through a given structure."
 
 map row angles |> plot ["Motor 2 reaction torque for 1N X-force at effector"; "effector x"; "effector y"; "torque (Nm)"]
 
-printfn "Above is the reaction torque that one of the motor
+printfn "Above is the reaction torque that one of the motor at the base of the structure
 has to produce to counteract 
 a 1 Newton force applied in the X direction at the effector force"
 
 
 printfn "Lastly, dekal is **differentiable**, 
 which means that it can be embedded in complex optimization pipelines.
-This is something we'll have to explore together in the future."
+This is something we'll have to explore in the future."
 
-printfn "If you are interested to learn how dekal works, please open the first demo by clicking on 'load' above and selecting '1_first_demo'."
+printfn "If you are interested to learn how dekal works, please open the first demo by clicking on 'load' above and selecting '1_slider_crank'."

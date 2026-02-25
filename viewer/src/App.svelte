@@ -75,7 +75,11 @@
     let highlightSpans: [number, number][] | null = null;
 
     let page: 'main' | 'help' = window.location.pathname === '/help' ? 'help' : 'main';
+    let dark = new URLSearchParams(window.location.search).has('dark');
+    $: document.documentElement.classList.toggle('dark', dark);
+
     let loadDropdownOpen = false;
+    let mobileTab: 'output' | 'code' = 'output';
     let editorRef: Editor;
     let showVerbose = false;
     let evaluating = false;
@@ -377,17 +381,27 @@
             </div>
             <span class="nav-link" on:click={() => { if (editorRef) initialCode = editorRef.getCode(); navigateTo('help'); loadDropdownOpen = false; }}>Help</span>
         </nav>
+        <label class="theme-toggle" title="Toggle dark mode">
+            <input type="checkbox" bind:checked={dark} />
+            <span class="toggle-track">
+                <span class="toggle-thumb"></span>
+            </span>
+        </label>
     </header>
     {#if page === 'help'}
         <HelpPage />
     {:else}
+    <div class="mobile-tabs">
+        <button class="mobile-tab" class:active={mobileTab === 'output'} on:click={() => mobileTab = 'output'}>Output</button>
+        <button class="mobile-tab" class:active={mobileTab === 'code'} on:click={() => mobileTab = 'code'}>Code</button>
+    </div>
     <div class="content">
-        <aside class="editor-pane">
+        <aside class="editor-pane" class:mobile-hidden={mobileTab !== 'code'}>
             {#if initialCode !== undefined}
                 <Editor bind:this={editorRef} {initialCode} onEval={evalCode} {highlightSpans} />
             {/if}
         </aside>
-        <div class="output-pane">
+        <div class="output-pane" class:mobile-hidden={mobileTab !== 'output'}>
             <label class="verbose-toggle">
                 <input type="checkbox" bind:checked={showVerbose} />
                 <span>verbose</span>
@@ -433,6 +447,7 @@
                                 meshes: section.frames[animationFrame[i] || 0]?.meshes || []
                             }}
                             camera={section.frames[0]?.camera}
+                            {dark}
                         />
                     </div>
                 {:else if section.type === '3d'}
@@ -469,6 +484,7 @@
                             onNodeHoverEnd={() => {
                                 highlightSpans = null;
                             }}
+                            {dark}
                         />
                         {#if modelWarnings[section.id]}
                             <div class="viewer-warning-dot" title={modelWarnings[section.id]}>●</div>
@@ -495,8 +511,8 @@
         flex-direction: column;
         height: 100vh;
         font-family: 'IBM Plex Sans', sans-serif;
-        background: #FEFCF3;
-        color: #333;
+        background: var(--bg-page);
+        color: var(--text-primary);
     }
 
     header {
@@ -505,8 +521,8 @@
         gap: 24px;
         padding: 8px 16px;
         font-size: 14px;
-        border-bottom: 1px solid #D5D0C4;
-        background: #F5F0E4;
+        border-bottom: 1px solid var(--border);
+        background: var(--bg-surface);
         letter-spacing: 0.05em;
     }
 
@@ -526,6 +542,7 @@
         display: flex;
         align-items: center;
         gap: 16px;
+        flex: 1;
     }
 
     .nav-item {
@@ -535,11 +552,50 @@
     .nav-link {
         cursor: pointer;
         font-weight: normal;
-        color: #666;
+        color: var(--text-muted);
     }
 
     .nav-link:hover {
-        color: #333;
+        color: var(--text-primary);
+    }
+
+    .theme-toggle {
+        display: flex;
+        align-items: center;
+        cursor: pointer;
+        user-select: none;
+    }
+
+    .theme-toggle input {
+        display: none;
+    }
+
+    .toggle-track {
+        position: relative;
+        width: 32px;
+        height: 18px;
+        background: var(--border);
+        border-radius: 9px;
+        transition: background 0.2s;
+    }
+
+    .theme-toggle input:checked ~ .toggle-track {
+        background: #80BE8C;
+    }
+
+    .toggle-thumb {
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 14px;
+        height: 14px;
+        background: var(--bg-page);
+        border-radius: 50%;
+        transition: transform 0.2s;
+    }
+
+    .theme-toggle input:checked ~ .toggle-track .toggle-thumb {
+        transform: translateX(14px);
     }
 
     .dropdown {
@@ -547,12 +603,12 @@
         top: 100%;
         left: 0;
         margin-top: 6px;
-        background: #FEFCF3;
-        border: 1px solid #D5D0C4;
+        background: var(--bg-page);
+        border: 1px solid var(--border);
         border-radius: 3px;
         min-width: 180px;
         z-index: 100;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+        box-shadow: 0 2px 8px var(--shadow);
     }
 
     .dropdown-item {
@@ -562,7 +618,7 @@
     }
 
     .dropdown-item:hover {
-        background: #F5F0E4;
+        background: var(--bg-surface);
     }
 
     .content {
@@ -574,7 +630,7 @@
     .editor-pane {
         width: 40%;
         min-width: 300px;
-        border-right: 1px solid #D5D0C4;
+        border-right: 1px solid var(--border);
         overflow: hidden;
     }
 
@@ -599,13 +655,13 @@
     }
 
     pre.empty {
-        color: #999;
+        color: var(--text-faint);
     }
 
     .markdown-body {
         font-size: 14px;
         line-height: 1.6;
-        color: #333;
+        color: var(--text-primary);
         word-wrap: break-word;
     }
 
@@ -646,25 +702,25 @@
     .markdown-body :global(code) {
         font-family: 'IBM Plex Mono', monospace;
         font-size: 13px;
-        background: #F5F0E4;
+        background: var(--bg-surface);
         padding: 1px 4px;
         border-radius: 2px;
     }
 
     .markdown-body :global(pre) {
-        background: #F5F0E4;
+        background: var(--bg-surface);
         padding: 8px 12px;
         border-radius: 4px;
         overflow-x: auto;
     }
 
     .markdown-body :global(a) {
-        color: #2563eb;
+        color: var(--link-color);
     }
 
     .section-divider {
         border: none;
-        border-top: 1px solid #D5D0C4;
+        border-top: 1px solid var(--border);
         margin: 12px 0;
     }
 
@@ -673,7 +729,7 @@
         width: 100%;
         height: 500px;
         margin: 12px 0;
-        border: 1px solid #D5D0C4;
+        border: 1px solid var(--border);
         border-radius: 2px;
     }
 
@@ -682,8 +738,8 @@
         flex-wrap: wrap;
         gap: 4px 16px;
         padding: 6px 8px;
-        background: #F5F0E4;
-        border: 1px solid #D5D0C4;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
         border-bottom: none;
         border-radius: 2px 2px 0 0;
         margin-top: 12px;
@@ -695,8 +751,8 @@
         align-items: center;
         gap: 8px;
         padding: 6px 8px;
-        background: #F5F0E4;
-        border: 1px solid #D5D0C4;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
         border-bottom: none;
         border-radius: 2px 2px 0 0;
         margin-top: 12px;
@@ -706,16 +762,17 @@
 
     .animation-controls button {
         background: none;
-        border: 1px solid #D5D0C4;
+        border: 1px solid var(--border);
         border-radius: 3px;
         cursor: pointer;
         padding: 2px 8px;
         font-size: 14px;
         line-height: 1;
+        color: var(--text-primary);
     }
 
     .animation-controls button:hover {
-        background: #E8E3D6;
+        background: var(--bg-surface-hover);
     }
 
     .animation-controls input[type="range"] {
@@ -724,7 +781,7 @@
         height: 4px;
         -webkit-appearance: none;
         appearance: none;
-        background: #D5D0C4;
+        background: var(--border);
         border-radius: 2px;
         outline: none;
     }
@@ -750,12 +807,12 @@
 
     .animation-controls input[type="range"]::-moz-range-track {
         height: 4px;
-        background: #D5D0C4;
+        background: var(--border);
         border-radius: 2px;
     }
 
     .animation-controls span {
-        color: #666;
+        color: var(--text-muted);
         white-space: nowrap;
     }
 
@@ -771,7 +828,7 @@
         gap: 3px;
         cursor: pointer;
         font-size: 11px;
-        color: #999;
+        color: var(--text-faint);
         user-select: none;
     }
 
@@ -782,12 +839,12 @@
     }
 
     .control-name {
-        color: #555;
+        color: var(--text-secondary);
         font-weight: bold;
     }
 
     .control-value {
-        color: #333;
+        color: var(--text-primary);
         cursor: ew-resize;
         user-select: none;
         padding: 1px 4px;
@@ -795,11 +852,11 @@
     }
 
     .control-value:hover {
-        background: #E8E3D6;
+        background: var(--bg-surface-hover);
     }
 
     .control-value.disabled {
-        color: #bbb;
+        color: var(--text-disabled);
         cursor: default;
     }
 
@@ -822,17 +879,17 @@
         align-items: center;
         gap: 4px;
         font-size: 12px;
-        color: #999;
+        color: var(--text-faint);
         cursor: pointer;
         user-select: none;
-        background: #F5F0E4;
-        border: 1px solid #D5D0C4;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
         border-radius: 3px;
         padding: 3px 8px;
     }
 
     .verbose-toggle:hover {
-        color: #666;
+        color: var(--text-muted);
     }
 
     .verbose-toggle input {
@@ -846,8 +903,8 @@
         bottom: 12px;
         left: 50%;
         transform: translateX(-50%);
-        background: #333;
-        color: #fff;
+        background: var(--toast-bg);
+        color: var(--toast-text);
         font-family: 'IBM Plex Mono', monospace;
         font-size: 12px;
         padding: 6px 16px;
@@ -865,5 +922,53 @@
         font-size: 12px;
         pointer-events: none;
         z-index: 10;
+    }
+
+    .mobile-tabs {
+        display: none;
+    }
+
+    @media (max-width: 768px) {
+        .mobile-tabs {
+            display: flex;
+            border-bottom: 1px solid var(--border);
+            background: var(--bg-surface);
+        }
+
+        .mobile-tab {
+            flex: 1;
+            padding: 8px;
+            border: none;
+            background: none;
+            font-family: 'IBM Plex Sans', sans-serif;
+            font-size: 13px;
+            color: var(--text-muted);
+            cursor: pointer;
+            border-bottom: 2px solid transparent;
+        }
+
+        .mobile-tab.active {
+            color: var(--text-primary);
+            border-bottom-color: #80BE8C;
+        }
+
+        .content {
+            flex-direction: column;
+        }
+
+        .editor-pane {
+            width: 100%;
+            min-width: 0;
+            flex: 1;
+            border-right: none;
+        }
+
+        .output-pane {
+            flex: 1;
+        }
+
+        .mobile-hidden {
+            display: none !important;
+        }
     }
 </style>

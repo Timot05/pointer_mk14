@@ -92,27 +92,30 @@
         '&': {
             height: '100%',
             fontSize: '13px',
+            backgroundColor: 'var(--bg-page)',
+            color: 'var(--text-primary)',
         },
         '.cm-content': {
             fontFamily: 'monospace',
             padding: '8px 0',
+            caretColor: 'var(--text-primary)',
         },
         '.cm-gutters': {
-            background: '#F5F0E4',
-            borderRight: '1px solid #D5D0C4',
-            color: '#999',
+            background: 'var(--bg-surface)',
+            borderRight: '1px solid var(--border)',
+            color: 'var(--text-faint)',
         },
         '.cm-activeLineGutter': {
-            background: '#EDE8D8',
+            background: 'var(--bg-surface-active)',
         },
         '.cm-activeLine': {
-            background: '#F5F0E410',
+            background: 'transparent',
         },
         '&.cm-focused .cm-cursor': {
-            borderLeftColor: '#333',
+            borderLeftColor: 'var(--text-primary)',
         },
         '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-            background: '#D5D0C480',
+            background: 'var(--selection)',
         },
     });
 
@@ -221,14 +224,14 @@
     }
 
     .editor-container :global(.cm-highlight) {
-        background: #FFE08C;
+        background: var(--highlight);
     }
 
     .editor-container :global(.cm-comment) {
-        color: #999;
+        color: var(--text-faint);
     }
 
     .editor-container :global(.cm-string) {
-        color: #7a6332;
+        color: var(--string-color);
     }
 </style>

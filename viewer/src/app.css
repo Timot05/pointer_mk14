@@ -1,15 +1,55 @@
 @import "tailwindcss";
 
 :root {
+  --bg-page: #FEFCF3;
+  --bg-surface: #F5F0E4;
+  --bg-surface-hover: #E8E3D6;
+  --bg-surface-active: #EDE8D8;
+  --border: #D5D0C4;
+  --text-primary: #333;
+  --text-secondary: #555;
+  --text-muted: #666;
+  --text-faint: #999;
+  --text-disabled: #bbb;
+  --selection: #D5D0C480;
+  --highlight: #FFE08C;
+  --string-color: #7a6332;
+  --warning: #c49b2a;
+  --shadow: rgba(0,0,0,0.08);
+  --toast-bg: #333;
+  --toast-text: #fff;
+  --link-color: #2563eb;
   color-scheme: light;
+}
+
+:root.dark {
+  --bg-page: #1a1b23;
+  --bg-surface: #252630;
+  --bg-surface-hover: #2e2f3a;
+  --bg-surface-active: #2a2b35;
+  --border: #3a3b48;
+  --text-primary: #d4d4d8;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --text-faint: #52525b;
+  --text-disabled: #3f3f46;
+  --selection: #3a3b4880;
+  --highlight: #554a20;
+  --string-color: #d4a862;
+  --warning: #c49b2a;
+  --shadow: rgba(0,0,0,0.3);
+  --toast-bg: #d4d4d8;
+  --toast-text: #1a1b23;
+  --link-color: #60a5fa;
+  color-scheme: dark;
 }
 
 html, body {
   margin: 0;
   padding: 0;
   font-family: monospace;
-  background: #FEFCF3;
-  color: #333;
+  background: var(--bg-page);
+  color: var(--text-primary);
   height: 100%;
   overflow: hidden;
 }

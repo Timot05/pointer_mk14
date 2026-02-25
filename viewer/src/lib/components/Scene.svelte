@@ -32,6 +32,7 @@
     export let selectedNodeIds = new Set()
     export let dslMeshes = []
     export let dslGeometries = []
+    export let dark = false
     export let cameraPosition = sharedCameraPosition
     export let cameraTarget = sharedCameraTarget
     export let showNames = false
@@ -614,7 +615,7 @@
 </T.PerspectiveCamera>
 
 <!-- Background -->
-<T.Color attach="background" args={["#E8E4D8"]} />
+<T.Color attach="background" args={[dark ? "#1a1b23" : "#E8E4D8"]} />
 
 <!-- Lights -->
 <T.AmbientLight intensity={0.45} />
@@ -904,7 +905,7 @@
                     ]} 
                 />
             </T.BufferGeometry>
-            <T.LineBasicMaterial color="#aaaaaa" linewidth={10}  />
+            <T.LineBasicMaterial color={dark ? "#80BE8C" : "#aaaaaa"} linewidth={10}  />
         </T.Line>
     {/if}
 {/each}
@@ -971,7 +972,7 @@
     {@const prevNode = node.previous !== null ? nodeMap.get(node.previous) : null}
     {@const isHovered = hoveredNodeId === node.id}
     {@const isSelected = selectedNodeIds.has(node.id)}
-    {@const baseColor = isSelected ? '#9ACD32' : isHovered ? '#ffd54f' : '#ffaa00'}
+    {@const baseColor = isSelected ? '#9ACD32' : isHovered ? (dark ? '#b8e6b8' : '#ffd54f') : (dark ? '#80BE8C' : '#ffaa00')}
     {@const emissiveIntensity = isSelected ? 0.5 : isHovered ? 0.5 : 0.2}
     {@const isRotation = node.node_type.includes('rot')}
 
