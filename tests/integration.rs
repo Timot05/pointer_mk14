@@ -870,3 +870,151 @@ fn let_tuple_destructuring_length_mismatch() {
     let err = result.unwrap_err();
     assert!(err.contains("expected 2 elements, got 3"), "error was: {}", err);
 }
+
+#[test]
+fn debug_arm_minimal() {
+    let src = r#"
+let phase = 0.5 * PI * 2
+let px = 0.2 + 0.1 * (cos phase)
+let py = 0.15 * (sin phase)
+let pz = 0.3 + 0.1 * (sin (phase * 2))
+
+let r1 = ?
+let r2 = ?
+
+let arm = origin |> rz (active r1 !0.3) |> tx 0.1 |> ry (active r2 !0.5) |> tx 0.1
+
+origin |> tx px |> ty py |> tz (active 1 pz) |> rxyz [!; !; !]
+collapse arm pop
+solve ()
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let result = evaluator::eval_to_sections(&program);
+    assert!(result.is_ok(), "Error: {:?}", result.err());
+}
+
+#[test]
+fn debug_arm_in_map() {
+    let src = r#"
+let compute_torques = fun t ->
+    let phase = t * PI * 2
+    let px = 0.2 + 0.1 * (cos phase)
+    let py = 0.15 * (sin phase)
+    let pz = 0.3 + 0.1 * (sin (phase * 2))
+
+    let r1 = ?
+    let r2 = ?
+    let r3 = ?
+    let r4 = ?
+    let r5 = ?
+    let r6 = ?
+
+    let arm = origin |> rz (active r1 !0.3) |> tx 0.1 |> ry (active r2 !0.5) |> tx 0.1 |> rz (active r3 !(-0.3)) |> tx 0.1 |> ry (active r4 !0.4) |> tx 0.1 |> rz (active r5 !(-0.2)) |> tx 0.1 |> ry (active r6 !0.3) |> tx 0.1
+
+    origin |> tx px |> ty py |> tz (active 1 pz) |> rxyz [!; !; !]
+    collapse arm pop
+
+    solve ()
+    solve_load []
+    (t, r1, r2, r3, r4, r5, r6)
+end
+
+let steps = range 0.0 1.0 5
+
+map (fun t -> let s, t1, t2, t3, t4, t5, t6 = compute_torques t
+    (s, t1)
+end) steps |> plot ["Joint 1"; "t"; "torque (Nm)"]
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let result = evaluator::eval_to_sections(&program);
+    assert!(result.is_ok(), "Error: {:?}", result.err());
+}
+
+#[test]
+fn debug_arm_animate() {
+    let src = r#"
+animate (fun t ->
+    let phase = t * PI * 2
+    let px = 0.2 + 0.1 * (cos phase)
+    let py = 0.15 * (sin phase)
+    let pz = 0.3 + 0.1 * (sin (phase * 2))
+
+    let r1 = ?
+    let r2 = ?
+    let r3 = ?
+    let r4 = ?
+    let r5 = ?
+    let r6 = ?
+
+    let arm = origin |> rz (active r1 !0.3) |> tx 0.1 |> ry (active r2 !0.5) |> tx 0.1 |> rz (active r3 !(-0.3)) |> tx 0.1 |> ry (active r4 !0.4) |> tx 0.1 |> rz (active r5 !(-0.2)) |> tx 0.1 |> ry (active r6 !0.3) |> tx 0.1
+
+    origin |> tx px |> ty py |> tz (active 1 pz) |> rxyz [!; !; !]
+    collapse arm pop
+
+    let cam = tx 0.3 origin |> ty 0.3 |> tz 0.3
+    show origin cam []
+end) 10
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let result = evaluator::eval_to_sections(&program);
+    assert!(result.is_ok(), "Error: {:?}", result.err());
+}
+
+#[test]
+fn debug_arm_full() {
+    let src = r#"
+animate (fun t ->
+    let phase = t * PI * 2
+    let px = 0.2 + 0.1 * (cos phase)
+    let py = 0.15 * (sin phase)
+    let pz = 0.3 + 0.1 * (sin (phase * 2))
+
+    let r1 = ?
+    let r2 = ?
+    let r3 = ?
+    let r4 = ?
+    let r5 = ?
+    let r6 = ?
+
+    let arm = origin |> rz (active r1 !0.3) |> tx 0.1 |> ry (active r2 !0.5) |> tx 0.1 |> rz (active r3 !(-0.3)) |> tx 0.1 |> ry (active r4 !0.4) |> tx 0.1 |> rz (active r5 !(-0.2)) |> tx 0.1 |> ry (active r6 !0.3) |> tx 0.1
+
+    origin |> tx px |> ty py |> tz (active 1 pz) |> rxyz [!; !; !]
+    collapse arm pop
+
+    let cam = tx 0.3 origin |> ty 0.3 |> tz 0.3
+    show origin cam []
+end) 10
+
+let compute_torques = fun t ->
+    let phase = t * PI * 2
+    let px = 0.2 + 0.1 * (cos phase)
+    let py = 0.15 * (sin phase)
+    let pz = 0.3 + 0.1 * (sin (phase * 2))
+
+    let r1 = ?
+    let r2 = ?
+    let r3 = ?
+    let r4 = ?
+    let r5 = ?
+    let r6 = ?
+
+    let arm = origin |> rz (active r1 !0.3) |> tx 0.1 |> ry (active r2 !0.5) |> tx 0.1 |> rz (active r3 !(-0.3)) |> tx 0.1 |> ry (active r4 !0.4) |> tx 0.1 |> rz (active r5 !(-0.2)) |> tx 0.1 |> ry (active r6 !0.3) |> tx 0.1
+
+    origin |> tx px |> ty py |> tz (active 1 pz) |> rxyz [!; !; !]
+    collapse arm pop
+
+    solve ()
+    solve_load []
+    (t, r1, r2, r3, r4, r5, r6)
+end
+
+let steps = range 0.0 1.0 5
+
+map (fun t -> let s, t1, t2, t3, t4, t5, t6 = compute_torques t
+    (s, t1)
+end) steps |> plot ["Joint 1"; "t"; "torque (Nm)"]
+"#;
+    let program = dsl_parser::parse(src).unwrap();
+    let result = evaluator::eval_to_sections(&program);
+    assert!(result.is_ok(), "Error: {:?}", result.err());
+}

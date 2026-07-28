@@ -4,127 +4,136 @@ which features a **spherical 5 bar linkage** to drive the arm. See below:"
 
 printfn "![Olaf robot](/assets/olaf.png)"
 
+// ==============================
+// Shared setup
+// ==============================
+
+let root = t 0 origin
+
+let reaction1 = ?
+let reaction2 = ?
+
+// effector target offsets, driven by the pipeline (sliders, animation, load sweeps)
+let x = 0
+let y = 0
+
+// ==============================
+// Design: normal 5 bar linkage
+// ==============================
+
+let cam = ty -1 origin |> tz 0.75
+
+let link = fun atPos -> ty 1 atPos |> rz ! end
+
+let dof1 = !0.5
+let dof2 = !-0.5
+
+let motor1 = tx -0.5 root |> rz (active reaction1 dof1)
+let motor2 = tx 0.5 root |> rz (active reaction2 dof2)
+
+let l1 = motor1 |> link
+let l2 = motor2 |> link
+l1 |> link
+l2 |> link
+let effector = collapse pop pop
+
+// the target: x/y drive the effector in the plane (1 N applied along x)
+// (attached to origin, not root, so the chain is not rendered)
+origin |> tx (active 1 x) |> ty 1.3 |> ty (active 0 y) |> tz ! |> rxyz [!; !; !]
+collapse pop effector
+
+let amplitude = 0.4
+
+mesh "/assets/m.gltf" motor1
+mesh "/assets/m.gltf" motor2
+mesh "/assets/lb1.gltf" motor1
+mesh "/assets/lb1.gltf" motor2
+mesh "/assets/lb2.gltf" (l1 |> tz 0.025)
+mesh "/assets/lb2.gltf" (l2 |> tz -0.025)
+mesh "/assets/ef.gltf" effector
+
 // // ==============================
-// // Normal 5 bar linkage
+// // Design: spherical 5 bar linkage
+// // (live swap: comment out the normal 5 bar above, uncomment this block)
 // // ==============================
 
-// let fiveBarOrigin = tx 0.0 origin
-// let cam = ty -0.5 origin |> tz 3
-
-// let linkage_length = 1
-
-// let linkage_section = fun atPos ->
-//     atPos |> ty linkage_length |> rz !
-// end
-
-// let mot1 = !0.5
-// let mot2 = !-0.5
-
-// let motor1 = tx (-linkage_length/2) >> rz mot1
-// let motor2 = tx (linkage_length/2) >> rz mot2
-
-// fiveBarOrigin |> motor1 |> linkage_section |> linkage_section
-// fiveBarOrigin |> motor2 |> linkage_section |> linkage_section
-// let end_effector = collapse pop pop
-// show fiveBarOrigin cam [mot1; mot2]
-
-// // ==============================
-// // Inverse kinematics
-// // ==============================
-
-// let x = 0
-// let y = 1.5
-// fiveBarOrigin |> tx x |> ty y
-// collapse pop end_effector
-
-// show fiveBarOrigin cam [x; y]
-
-// // ==============================
-// // Spherical 5 bar linkage
-// // ==============================
-
-// let newOrigin = t 0 origin
-// let angle1 = 0
-// let angle2 = 0
+// let cam = tx 0.12 origin |> ty 0.12 |> tz 0.12
 
 // let diam1 = 0.035
 // let diam2 = 0.03
-
-// let reaction1 = ?
-// let reaction2 = ?
 
 // let spherical_linkage = fun rad ->
 //     tangent_arc rad PI/2 >> r1 !(-PI/2)
 // end
 
-// let m1_origin = newOrigin |> r2 (-PI/2) |> t diam1 |> r (active reaction1 angle1) |> ra [1; -1; 1] (2*PI/3)
-// let m2_origin = newOrigin |> r1 PI/2 |> t diam1 |> r (active reaction2 angle2) |> r2 PI/2
+// let dof1 = !0
+// let dof2 = !0
+
+// let m1_origin = root |> r2 (-PI/2) |> t diam1 |> r (active reaction1 dof1) |> ra [1; -1; 1] (2*PI/3)
+// let m2_origin = root |> r1 PI/2 |> t diam1 |> r (active reaction2 dof2) |> r2 PI/2
 
 // let l11 = m1_origin |> spherical_linkage diam1
 // let l12 = l11 |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
 // let l2 = m2_origin |> spherical_linkage diam1 |> r2 PI/2 |> t diam1
 
 // let center = collapse l12 (l2 |> ra [1; -1; 0] PI)
+// let effector = center |> r1 (PI/4) |> t 0.3
 
-// // arm
-// let arm = center |> r1 (PI/4) |> t 0.3
+// // the target: x drives the effector's VERTICAL (z) motion, y the sideways motion (1 N along z)
+// // (attached to origin, not root, so the chain is not rendered)
+// origin |> tx ! |> ty (active 0 y) |> tz -0.15 |> tz (active 1 x) |> rxyz [!; !; !]
+// collapse pop effector
 
-// origin |> t ! |> t1 ! |> t2 (active 1 !) |> rxyz [!; !; !]
-// collapse arm pop
+// let amplitude = 0.08
 
-// // Meshes
-// newOrigin |> t1o diam1 |> r2 -PI/2 |> r PI/2 |> mesh "/assets/dc12.gltf"
-// newOrigin |> t2o diam1 |> r2 PI |> r1 PI/2 |> mesh "/assets/dc12.gltf"
+// root |> t1o diam1 |> r2 -PI/2 |> r PI/2 |> mesh "/assets/dc12.gltf"
+// root |> t2o diam1 |> r2 PI |> r1 PI/2 |> mesh "/assets/dc12.gltf"
 // m1_origin |> r -PI/2 |> r2 PI |> mesh "/assets/ext.gltf"
 // l11 |> t1 (diam1 - diam2) |> mesh "/assets/in.gltf"
-// m2_origin |> r1 PI/2 |> r2 -PI/2|> mesh "/assets/mid.gltf"
+// m2_origin |> r1 PI/2 |> r2 -PI/2 |> mesh "/assets/mid.gltf"
 // center |> r -PI/2 |> mesh "/assets/arm.gltf"
 
-// let cam2 = tx 0.08 origin |> ty 0.08 |> tz 0.08
-// show newOrigin cam2 [angle1; angle2]
+// ==============================
+// Pipeline: never changes
+// ==============================
 
-// // ==============================
-// // Animation
-// // ==============================
+// drive the effector: drag x/y and the motors follow
+show root cam [x; y]
 
-// let amplitude = 0.1
-// let nb_samples = 5
+let nb_samples = 10
 
-// animate (fun t ->
-//     let phase = t * PI * 2
-//     let angle1 = 0.4 + (sin (phase * 2)) * amplitude
-//     let angle2 = (sin phase) * amplitude
-//     solve ()
-//     show newOrigin cam2 []
-// end) 90
+animate (fun t ->
+    let phase = t * PI * 2
+    let x = (sin (phase * 2)) * amplitude
+    let y = (sin phase) * amplitude
+    solve ()
+    show root cam []
+end) 90
 
-// // ==============================
-// // Reaction torques
-// // ==============================
+printfn "**Load analysis:** motor reaction torques for the 1 N side load at the effector"
 
-// let torques = fun a1 a2 ->
-//     let reaction1 = ?
-//     let reaction2 = ?
-//     let angle1 = a1
-//     let angle2 = a2
-//     solve ()
-//     solve_load [angle1; angle2]
-//     ((a1, a2, -reaction1), (a1, a2, reaction2))
-// end
+let torques = fun a b ->
+    let reaction1 = ?
+    let reaction2 = ?
+    let x = a
+    let y = b
+    solve ()
+    solve_load [x; y]
+    ((a, b, -reaction1), (a, b, -reaction2))
+end
 
-// let sweep_range = amplitude
-// let angles = range (-sweep_range) sweep_range nb_samples
+let offsets = range (-amplitude) amplitude nb_samples
+let sweep = fun f -> map f offsets end
+let grid = fun f -> sweep (fun a -> sweep (f a) end) end
 
-// printfn "**Motor 1 reaction torque:**"
-// let row1 = fun a1 -> map (fun a2 ->
-//     let t1, t2 = torques a1 a2
-//     t1
-// end) angles end
-// map row1 angles |> plot ["Motor 1 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+printfn "**Motor 1:**"
+grid (fun a b ->
+    let t1, t2 = torques a b
+    t1
+end) |> plot ["Motor 1 reaction torque"; "target x (m)"; "target y (m)"; "torque (Nm)"]
 
-// printfn "**Motor 2 reaction torque:**"
-// let row2 = fun a1 -> map (fun a2 ->
-//     let t1, t2 = torques a1 a2
-//     t2
-// end) angles end
-// map row2 angles |> plot ["Motor 2 reaction torque for 1Nm load at arm end"; "angle1 (rad)"; "angle2 (rad)"; "torque (Nm)"]
+printfn "**Motor 2:**"
+grid (fun a b ->
+    let t1, t2 = torques a b
+    t2
+end) |> plot ["Motor 2 reaction torque"; "target x (m)"; "target y (m)"; "torque (Nm)"]
