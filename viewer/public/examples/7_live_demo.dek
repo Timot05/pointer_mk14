@@ -77,6 +77,10 @@ mesh "/assets/ef.gltf" effector
 
 show root cam [x; y]
 
+printfn ""
+printfn "## Animation"
+printfn ""
+
 let nb_samples = 10
 
 animate (fun t ->
@@ -86,6 +90,10 @@ animate (fun t ->
     solve ()
     show root cam []
 end) 90
+
+printfn ""
+printfn "## Loads"
+printfn ""
 
 printfn "**Load analysis:** motor reaction torques for the 1 N side load at the effector"
 
